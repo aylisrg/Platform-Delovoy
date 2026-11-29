@@ -24,16 +24,20 @@ export interface WebAppProfileEntry {
 
 export interface WebAppNavigation {
   tabs: WebAppTab[];
+  services: WebAppTab[];
   profileEntries: WebAppProfileEntry[];
 }
 
 const BASE_TABS: WebAppTab[] = [
   { href: "/webapp", label: "Главная", icon: "home" },
-  { href: "/webapp/cafe", label: "Кафе", icon: "coffee" },
-  { href: "/webapp/gazebos", label: "Барбекю", icon: "tent" },
-  { href: "/webapp/ps-park", label: "Плей Парк", icon: "gamepad" },
-  { href: "/webapp/bookings", label: "Мои брони", icon: "calendar" },
+  { href: "/webapp/services", label: "Услуги", icon: "building" },
+  { href: "/webapp/bookings", label: "Мои визиты", icon: "calendar" },
   { href: "/webapp/profile", label: "Профиль", icon: "user" },
+];
+const SERVICES: WebAppTab[] = [
+  { href: "/webapp/cafe", label: "Кафе", icon: "coffee" },
+  { href: "/webapp/gazebos", label: "Барбекю Парк", icon: "tent" },
+  { href: "/webapp/ps-park", label: "Плей Парк", icon: "gamepad" },
 ];
 
 export function buildNavigation(_caps: WebAppCapabilities): WebAppNavigation {
@@ -49,5 +53,5 @@ export function buildNavigation(_caps: WebAppCapabilities): WebAppNavigation {
     icon: "settings",
   });
 
-  return { tabs: BASE_TABS, profileEntries };
+  return { tabs: BASE_TABS, services: SERVICES, profileEntries };
 }

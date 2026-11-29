@@ -286,9 +286,9 @@ export default function WebAppHome() {
   const [nowMs, setNowMs] = useState(0);
 
   const quickLinks = useMemo(() => {
-    const { tabs } = buildNavigation(capabilities);
+    const { services } = buildNavigation(capabilities);
     return QUICK_LINK_HREFS.flatMap((href) => {
-      const tab = tabs.find((candidate) => candidate.href === href);
+      const tab = services.find((candidate) => candidate.href === href);
       return tab ? [tab] : [];
     });
   }, [capabilities]);

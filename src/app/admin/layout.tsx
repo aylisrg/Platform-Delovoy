@@ -1,3 +1,5 @@
+import { AdminScrollRestoration } from "@/components/admin/scroll-restoration";
+import "./responsive.css";
 import type { Metadata } from "next";
 import { Sidebar } from "@/components/admin/sidebar";
 import { MobileTopBar } from "@/components/admin/mobile-top-bar";
@@ -31,8 +33,8 @@ export default function AdminLayout({
       <Sidebar />
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <MobileTopBar />
-        <main className="flex-1 overflow-auto bg-zinc-50 flex flex-col">
-          <div className="flex-1">{children}</div>
+        <main data-admin-scroll className="min-w-0 flex-1 overflow-auto bg-zinc-50 flex flex-col">
+          <AdminScrollRestoration /><div className="flex-1">{children}</div>
           <VersionFooter />
         </main>
       </div>

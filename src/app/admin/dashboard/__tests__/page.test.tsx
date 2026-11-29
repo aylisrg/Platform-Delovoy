@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 
+vi.mock("@/components/admin/workday", () => ({ Workday: () => null }));
 vi.mock("@/lib/auth", () => ({ auth: async () => ({ user: { id: "manager", role: "MANAGER" } }) }));
 vi.mock("@/lib/permissions", () => ({ getUserAdminSections: async () => ["dashboard", "cafe"] }));
 vi.mock("@/components/admin/header", () => ({ AdminHeader: () => null }));

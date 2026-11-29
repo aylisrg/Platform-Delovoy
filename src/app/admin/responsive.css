@@ -1,0 +1,70 @@
+/* One accessible table, presented as labelled records on a narrow screen. */
+@media (max-width: 767px) {
+  .admin-responsive-table {
+    display: block;
+    width: 100%;
+  }
+  .admin-responsive-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .admin-responsive-table tbody {
+    display: grid;
+    gap: 12px;
+    padding: 8px;
+  }
+  .admin-responsive-table tbody > tr {
+    display: block;
+    min-width: 0;
+    border: 1px solid #e4e4e7;
+    border-radius: 12px;
+    padding: 8px;
+  }
+  .admin-responsive-table td {
+    display: block;
+    max-width: none;
+    padding: 6px 4px;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .admin-responsive-table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 3px;
+    font-size: 12px;
+    font-weight: 500;
+    color: #52525b;
+  }
+  .admin-responsive-table td:first-child {
+    font-size: 16px;
+    font-weight: 600;
+  }
+  .admin-responsive-table td .whitespace-nowrap {
+    white-space: normal;
+  }
+  .admin-responsive-table td .truncate {
+    white-space: normal;
+    overflow: visible;
+  }
+  .admin-responsive-table td > .flex {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+  .admin-responsive-table button:not([role="switch"]),
+  .admin-responsive-table select {
+    min-height: 44px;
+  }
+  .admin-responsive-table td[data-label="Действия"] {
+    border-top: 1px solid #e4e4e7;
+    margin-top: 6px;
+  }
+  main input:not([type="checkbox"]):not([type="radio"]),
+  main select,
+  main textarea {
+    font-size: 16px;
+  }
+}

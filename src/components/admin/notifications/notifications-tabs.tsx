@@ -9,10 +9,10 @@ import Link from "next/link";
 export type NotificationsTab = "routing" | "matrix" | "stats" | "broadcast";
 
 const TABS: Array<{ key: NotificationsTab; label: string; href: string; superadminOnly?: boolean }> = [
-  { key: "routing", label: "Маршрутизация", href: "/admin/notifications" },
-  { key: "matrix", label: "Матрица", href: "/admin/notifications/matrix", superadminOnly: true },
-  { key: "stats", label: "Статистика", href: "/admin/notifications/stats", superadminOnly: true },
-  { key: "broadcast", label: "Рассылка", href: "/admin/notifications/broadcast" },
+  { key: "stats", label: "Проблемы доставки", href: "/admin/notifications/stats", superadminOnly: true },
+  { key: "matrix", label: "Получатели", href: "/admin/notifications/matrix", superadminOnly: true },
+  { key: "routing", label: "Правила", href: "/admin/notifications?view=rules" },
+  { key: "broadcast", label: "Рассылки", href: "/admin/notifications/broadcast", superadminOnly: true },
 ];
 
 export function NotificationsTabs({ active, isSuperadmin }: { active: NotificationsTab; isSuperadmin: boolean }) {
@@ -25,7 +25,7 @@ export function NotificationsTabs({ active, isSuperadmin }: { active: Notificati
             key={tab.key}
             href={tab.href}
             aria-current={current ? "page" : undefined}
-            className={`-mb-px border-b-2 px-3 py-2 text-sm font-medium ${
+            className={`-mb-px inline-flex min-h-11 items-center border-b-2 px-3 py-2 text-sm font-medium ${
               current
                 ? "border-zinc-900 text-zinc-900"
                 : "border-transparent text-zinc-500 hover:border-zinc-300 hover:text-zinc-700"

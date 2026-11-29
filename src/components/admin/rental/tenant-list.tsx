@@ -1,5 +1,6 @@
 "use client";
 
+import { useUrlState, updateUrlState } from "@/hooks/use-url-state";
 import { useState, useMemo } from "react";
 import { Badge } from "@/components/ui/badge";
 import { TenantEditModal } from "./tenant-edit-modal";
@@ -91,8 +92,9 @@ function daysUntil(iso: string): number {
 }
 
 export function TenantList({ tenants }: { tenants: Tenant[] }) {
-  const [search, setSearch] = useState("");
-  const [typeFilter, setTypeFilter] = useState<TenantType | "">("");
+  const query = useUrlState();
+  const search = query.get("tenantSearch") ?? "";
+  const typeFilter = query.get("tenantType") ?? "";
   const [expanded, setExpanded] = useState<string | null>(null);
   const [editing, setEditing] = useState<Tenant | null>(null);
   const [emailing, setEmailing] = useState<Tenant | null>(null);
@@ -127,13 +129,13 @@ export function TenantList({ tenants }: { tenants: Tenant[] }) {
             type="text"
             placeholder="Поиск по имени, телефону, email, ИНН..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => updateUrlState({ tenantSearch: e.target.value }, true)}
             className="w-full pl-10 pr-4 py-2 text-sm border border-zinc-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
           />
         </div>
         <select
           value={typeFilter}
-          onChange={(e) => setTypeFilter(e.target.value as TenantType | "")}
+          onChange={(e) => updateUrlState({ tenantType: e.target.value })}
           className="px-3 py-2 text-sm border border-zinc-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white"
         >
           <option value="">Все типы</option>

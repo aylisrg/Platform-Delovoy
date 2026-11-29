@@ -511,3 +511,10 @@ function taskUrl(publicId: string): string {
 }
 
 export type { TaskWithRelations };
+
+/** Minimal staff directory for assignment controls, after task manage access is checked. */
+export async function listTaskAssigneeOptions(publicId: string, ctx: { actorUserId: string; actorRole: Role }) {
+  const task = await getTaskByPublicId(publicId, ctx);
+  if (!(await canAccessTask(ctx.actorUserId, ctx.actorRole, task.id, "manage"))) return [];
+  return prisma.user.findMany({ where: { role: { in: ["SUPERADMIN", "ADMIN", "MANAGER"] }, mergedIntoUserId: null }, select: { id: true, name: true }, orderBy: { name: "asc" } });
+}

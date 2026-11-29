@@ -36,7 +36,7 @@ export async function getPublicOffices(): Promise<PublicOffice[] | null> {
   try {
     const offices = await prisma.office.findMany({
       where: { parkSlug: "delovoy" },
-      select: { id: true, number: true, building: true, floor: true, area: true, pricePerMonth: true, status: true },
+      select: { id: true, number: true, building: true, floor: true, area: true, pricePerMonth: true, status: true, hasWetPoint: true, hasToilet: true, hasRoofAccess: true },
       orderBy: [{ building: "asc" }, { floor: "asc" }, { number: "asc" }],
     });
     return offices.map((office) => ({ ...office, area: Number(office.area), pricePerMonth: Number(office.pricePerMonth) }));
