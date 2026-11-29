@@ -1,4 +1,6 @@
 "use client";
+import { useScheduleUrl } from "@/hooks/use-schedule-url";
+import { updateUrlState } from "@/hooks/use-url-state";
 
 import { useCallback, useMemo, useState } from "react";
 import { DateNavigator } from "@/components/admin/shared/date-navigator";
@@ -64,6 +66,7 @@ export function GazeboMobileTimeline({ initialData, initialDate }: Props) {
   const slots = generateHalfHourSlots(openHHMM, closeHHMM);
 
   const loadTimeline = useCallback(async (newDate: string) => {
+    updateUrlState({ date: newDate });
     setDate(newDate);
     setLoading(true);
     try {
@@ -86,6 +89,7 @@ export function GazeboMobileTimeline({ initialData, initialDate }: Props) {
       setLoading(false);
     }
   }, []);
+  useScheduleUrl(date, initialDate, loadTimeline);
 
   function getResourceBookings(resourceId: string) {
     return data.bookings

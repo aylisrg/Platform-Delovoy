@@ -471,3 +471,22 @@ async function withCache<T>(
 
   return result;
 }
+
+/** Operational queues. Never query sections absent from the actor's grants. */
+export async function getWorkday(sections: string[], userId: string, role: string, now = new Date()) {
+  const allowed = new Set(sections);
+  const modules = ["gazebos", "ps-park"].filter((slug) => allowed.has(slug));
+  const today = toISODate(now);
+  const start = parseMoscowDateTime(today, "00:00");
+  const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
+  const bookingsWhere: Prisma.BookingWhereInput = { moduleSlug: { in: modules }, deletedAt: null };
+  const result = await Promise.allSettled([
+    modules.length ? prisma.booking.findMany({ where: { ...bookingsWhere, status: "PENDING", endTime: { gt: now } }, select: { id: true, moduleSlug: true, clientName: true, startTime: true, endTime: true, status: true }, orderBy: { startTime: "asc" }, take: 8 }) : Promise.resolve(null),
+    modules.length ? prisma.booking.findMany({ where: { ...bookingsWhere, status: "CONFIRMED", startTime: { gte: start, lt: end }, endTime: { gt: now } }, select: { id: true, moduleSlug: true, clientName: true, startTime: true, endTime: true, status: true }, orderBy: { startTime: "asc" }, take: 8 }) : Promise.resolve(null),
+    modules.length ? prisma.booking.findMany({ where: { ...bookingsWhere, status: "CHECKED_IN" }, select: { id: true, moduleSlug: true, clientName: true, startTime: true, endTime: true, status: true }, orderBy: { endTime: "asc" }, take: 8 }) : Promise.resolve(null),
+    allowed.has("cafe") ? prisma.order.findMany({ where: { moduleSlug: "cafe", status: { in: ["NEW", "PREPARING", "READY"] }, deletedAt: null }, select: { id: true, status: true, createdAt: true, deliveryTo: true }, orderBy: { createdAt: "asc" }, take: 8 }) : Promise.resolve(null),
+    allowed.has("tasks") ? prisma.task.findMany({ where: { deletedAt: null, closedAt: null, ...(!["ADMIN", "SUPERADMIN"].includes(role) ? { OR: [{ reporterUserId: userId }, { assignees: { some: { userId } } }] } : {}) }, select: { publicId: true, title: true, dueAt: true }, orderBy: [{ dueAt: { sort: "asc", nulls: "last" } }, { createdAt: "desc" }], take: 8 }) : Promise.resolve(null),
+  ]);
+  const [pending, upcoming, sessions, orders, tasks] = result;
+  return { today, pending: pending.status === "fulfilled" ? pending.value : undefined, upcoming: upcoming.status === "fulfilled" ? upcoming.value : undefined, sessions: sessions.status === "fulfilled" ? sessions.value : undefined, orders: orders.status === "fulfilled" ? orders.value : undefined, tasks: tasks.status === "fulfilled" ? tasks.value : undefined };
+}

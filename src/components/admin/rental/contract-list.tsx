@@ -1,5 +1,6 @@
 "use client";
 
+import { useUrlState, updateUrlState } from "@/hooks/use-url-state";
 import { useState, useMemo } from "react";
 import { Badge } from "@/components/ui/badge";
 import { ContractActions } from "./contract-actions";
@@ -8,6 +9,7 @@ import type { ContractStatus } from "@prisma/client";
 import { formatDate } from "@/lib/format";
 
 type Contract = {
+  parkSlug?: string;
   id: string;
   tenantId: string;
   officeId: string;
@@ -51,8 +53,9 @@ function fmtMoney(n: number): string {
 }
 
 export function ContractList({ contracts }: { contracts: Contract[] }) {
-  const [statusFilter, setStatusFilter] = useState<ContractStatus | "">("");
-  const [search, setSearch] = useState("");
+  const query = useUrlState();
+  const statusFilter = query.get("contractStatus") ?? "";
+  const search = query.get("contractSearch") ?? "";
   const [editing, setEditing] = useState<Contract | null>(null);
 
   const filtered = useMemo(() => {
@@ -109,13 +112,13 @@ export function ContractList({ contracts }: { contracts: Contract[] }) {
             type="text"
             placeholder="Поиск по арендатору, помещению, номеру договора..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => updateUrlState({ contractSearch: e.target.value }, true)}
             className="w-full pl-10 pr-4 py-2 text-sm border border-zinc-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
           />
         </div>
         <select
           value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value as ContractStatus | "")}
+          onChange={(e) => updateUrlState({ contractStatus: e.target.value })}
           className="px-3 py-2 text-sm border border-zinc-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white"
         >
           <option value="">Все статусы</option>

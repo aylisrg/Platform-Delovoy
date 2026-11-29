@@ -211,7 +211,7 @@ describe("StatsPage (US-D1)", () => {
     expect(block.textContent).toContain("Подписаны, но нет рабочего канала — 1 сотрудник");
     expect(block.textContent).toContain("События, которых лично не получает никто — 1");
     const links = within(block).getAllByRole("link").map((a) => a.getAttribute("href"));
-    expect(links).toEqual(["/admin/users/u_b", "/admin/users/u_a", "/admin/users/u_b", "/admin/notifications/matrix"]);
+    expect(links).toEqual(["/admin/users/u_b", "/admin/users/u_a", "/admin/users/u_b", "/admin/notifications/matrix", "/admin/notifications?view=rules"]);
   });
 
   it("AC-D1.3: employee table is sortable; clicking a name filters by that employee", async () => {

@@ -58,6 +58,9 @@ export type TenantFilter = {
 export type PublicOffice = Pick<Office, "id" | "number" | "building" | "floor" | "status"> & {
   area: number;
   pricePerMonth: number;
+  hasWetPoint?: boolean;
+  hasToilet?: boolean;
+  hasRoofAccess?: boolean;
 };
 
 export type RentalOffice = Pick<

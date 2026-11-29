@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 
 type Contract = {
+  parkSlug?: string;
   id: string;
   startDate: string;
   endDate: string;
@@ -107,6 +108,7 @@ export function ContractEditModal({
             ✕
           </button>
         </div>
+          <p className="text-sm text-zinc-600">{contract.parkSlug === "nedelovoy" ? "НеДеловой" : "Деловой Парк"} · Корпус {contract.office.building}, офис №{contract.office.number}</p>
         <p className="text-xs text-zinc-500 mb-4">
           {contract.tenant.companyName} — К{contract.office.building}·{contract.office.number}
         </p>

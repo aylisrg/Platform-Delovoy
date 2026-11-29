@@ -50,9 +50,9 @@ describe("/admin/notifications/stats gate (AC-D1.1)", () => {
     const links = hrefs(await NotificationStatsPage());
     expect(mockRedirect).not.toHaveBeenCalled();
     expect(links).toEqual([
-      "/admin/notifications",
-      "/admin/notifications/matrix",
       "/admin/notifications/stats",
+      "/admin/notifications/matrix",
+      "/admin/notifications?view=rules",
       "/admin/notifications/broadcast",
     ]);
   });
@@ -61,14 +61,14 @@ describe("/admin/notifications/stats gate (AC-D1.1)", () => {
 describe("notification tabs on /admin/notifications", () => {
   it("SUPERADMIN sees Маршрутизация / Матрица / Статистика / Рассылка", async () => {
     mockAuth.mockResolvedValue({ user: { id: "sa", role: "SUPERADMIN", adminSections: [] } });
-    const html = renderToStaticMarkup(await NotificationsRoutingPage());
-    for (const label of ["Маршрутизация", "Матрица", "Статистика", "Рассылка"]) expect(html).toContain(label);
+    const html = renderToStaticMarkup(await NotificationsRoutingPage({ searchParams: Promise.resolve({}) }));
+    for (const label of ["Проблемы доставки", "Получатели", "Правила", "Рассылки"]) expect(html).toContain(label);
     expect(html).toContain('aria-current="page"');
   });
 
   it("others don't get the SUPERADMIN-only Матрица / Статистика links", async () => {
     mockAuth.mockResolvedValue({ user: { id: "m", role: "MANAGER", adminSections: ["notifications"] } });
-    const links = hrefs(await NotificationsRoutingPage());
-    expect(links).toEqual(["/admin/notifications", "/admin/notifications/broadcast"]);
+    const links = hrefs(await NotificationsRoutingPage({ searchParams: Promise.resolve({}) }));
+    expect(links).toEqual(["/admin/notifications?view=rules", "/dashboard?section=profile"]);
   });
 });

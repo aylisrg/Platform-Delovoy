@@ -22,7 +22,7 @@ export default async function AdminTasksPage() {
       <div className="p-6">
         <h1 className="mb-2 text-2xl font-semibold">Задачи</h1>
         <p className="text-sm text-gray-600">
-          Доска не настроена. Запустите seed: <code>npx tsx scripts/seed-tasks.ts</code>.
+          Доска задач пока не настроена. Обратитесь к администратору платформы.
         </p>
       </div>
     );
@@ -30,7 +30,7 @@ export default async function AdminTasksPage() {
   const board = boards.find((b) => b.isDefault) ?? boards[0];
 
   const tasks = await prisma.task.findMany({
-    where: { boardId: board.id, deletedAt: null },
+    where: { boardId: board.id, deletedAt: null, ...(!hasRole(user, "ADMIN") ? { OR: [{ reporterUserId: user.id }, { assignees: { some: { userId: user.id } } }] } : {}) },
     include: {
       category: true,
       assignees: {
@@ -43,6 +43,7 @@ export default async function AdminTasksPage() {
   return (
     <KanbanBoard
       board={board}
+      currentUserId={user.id}
       tasks={tasks.map((t) => ({
         id: t.id,
         publicId: t.publicId,
@@ -51,6 +52,8 @@ export default async function AdminTasksPage() {
         labels: t.labels,
         columnId: t.columnId,
         sortOrder: t.sortOrder,
+        dueAt: t.dueAt?.toISOString() ?? null,
+        canWrite: hasRole(user, "ADMIN") || t.reporterUserId === user.id || t.assignees.some((a) => a.userId === user.id),
         category: t.category ? { name: t.category.name, color: t.category.color } : null,
         assignees: t.assignees.map((a) => ({
           userId: a.userId,

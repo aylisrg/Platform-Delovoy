@@ -1061,7 +1061,7 @@ describe("публичный каталог", () => {
     expect(await getPublicOffices()).toEqual([{ id: "office", number: "101", building: 2, floor: 1, area: 25.5, pricePerMonth: 0, status: "AVAILABLE" }]);
     expect(prisma.office.findMany).toHaveBeenLastCalledWith({
       where: { parkSlug: "delovoy" },
-      select: { id: true, number: true, building: true, floor: true, area: true, pricePerMonth: true, status: true },
+      select: { id: true, number: true, building: true, floor: true, area: true, pricePerMonth: true, status: true, hasWetPoint: true, hasToilet: true, hasRoofAccess: true },
       orderBy: [{ building: "asc" }, { floor: "asc" }, { number: "asc" }],
     });
   });

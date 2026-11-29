@@ -11,6 +11,7 @@ test.describe("Кафе — гостевой чекаут", () => {
     await expect(heading).toBeVisible();
     const card = heading.locator("xpath=ancestor::div[2]");
     await card.getByRole("button", { name: "В корзину" }).click();
+    await page.getByRole("button", { name: /Корзина ·/ }).click();
 
     // Без онлайн-оплаты (нет YOOKASSA_* в CI, isYooKassaConfigured() === false)
     // кнопка — "Оформить заказ", без редиректа на ЮKassa — Order создаётся

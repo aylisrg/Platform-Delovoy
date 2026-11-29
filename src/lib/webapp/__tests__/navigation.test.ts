@@ -10,16 +10,15 @@ const STAFF_CAPS = {
 };
 
 describe("buildNavigation", () => {
-  it("USER: ровно 6 табов, без «Чатов» (AC-1.4)", () => {
+  it("USER: ровно 4 таба, без «Чатов» (AC-1.4)", () => {
     const nav = buildNavigation(GUEST_CAPABILITIES);
     expect(nav.tabs.map((t) => t.href)).toEqual([
       "/webapp",
-      "/webapp/cafe",
-      "/webapp/gazebos",
-      "/webapp/ps-park",
+      "/webapp/services",
       "/webapp/bookings",
       "/webapp/profile",
     ]);
+    expect(nav.services.map((item) => item.href)).toEqual(["/webapp/cafe", "/webapp/gazebos", "/webapp/ps-park"]);
     expect(nav.tabs.find((t) => t.href.includes("messenger"))).toBeUndefined();
     expect(
       nav.profileEntries.find((e) => e.href === "/webapp/notifications")
