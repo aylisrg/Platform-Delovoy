@@ -28,7 +28,22 @@ import type {
   UpdateDealInput,
   DealFilter,
   ReorderDealInput,
+  PublicOffice,
 } from "./types";
+
+/** null означает недоступность каталога, а не отсутствие свободных офисов. */
+export async function getPublicOffices(): Promise<PublicOffice[] | null> {
+  try {
+    const offices = await prisma.office.findMany({
+      where: { parkSlug: "delovoy" },
+      select: { id: true, number: true, building: true, floor: true, area: true, pricePerMonth: true, status: true },
+      orderBy: [{ building: "asc" }, { floor: "asc" }, { number: "asc" }],
+    });
+    return offices.map((office) => ({ ...office, area: Number(office.area), pricePerMonth: Number(office.pricePerMonth) }));
+  } catch {
+    return null;
+  }
+}
 
 // === ERROR ===
 

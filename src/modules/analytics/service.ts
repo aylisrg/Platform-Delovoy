@@ -1,5 +1,5 @@
 import { redis, redisAvailable } from "@/lib/redis";
-import { toISODate } from "@/lib/format";
+import { toISODate, parseMoscowDateTime } from "@/lib/format";
 import { prisma } from "@/lib/db";
 import { Prisma } from "@prisma/client";
 import { MetrikaClient, type RawGoalConversion, type AdSourceMetrics } from "./metrika-client";
@@ -17,6 +17,35 @@ import type {
 
 const CACHE_TTL = 900; // 15 minutes
 const BALANCE_CACHE_TTL = 300; // 5 minutes
+
+/** Сводка только по выданным разделам. Сбой БД не превращается в нулевые показатели. */
+export async function getDashboardStats(sections: string[], now = new Date()) {
+  const allowed = new Set(sections);
+  const today = toISODate(now);
+  // Booking.date — календарная дата (полночь UTC), Order.createdAt — момент времени.
+  const bookingStart = new Date(today);
+  const bookingEnd = new Date(bookingStart);
+  bookingEnd.setUTCDate(bookingEnd.getUTCDate() + 1);
+  const orderStart = parseMoscowDateTime(today, "00:00");
+  const orderEnd = parseMoscowDateTime(bookingEnd.toISOString().slice(0, 10), "00:00");
+  const countBookings = (moduleSlug: string) => allowed.has(moduleSlug)
+    ? prisma.booking.count({ where: { moduleSlug, date: { gte: bookingStart, lt: bookingEnd }, status: { not: "CANCELLED" }, deletedAt: null } })
+    : Promise.resolve(null);
+
+  try {
+    const [activeModules, totalModules, gazeboBookingsToday, psParkBookingsToday, ordersToday] = await Promise.all([
+      allowed.has("modules") ? prisma.module.count({ where: { isActive: true } }) : null,
+      allowed.has("modules") ? prisma.module.count() : null,
+      countBookings("gazebos"),
+      countBookings("ps-park"),
+      allowed.has("cafe") ? prisma.order.count({ where: { createdAt: { gte: orderStart, lt: orderEnd }, status: { not: "CANCELLED" }, deletedAt: null } }) : null,
+    ]);
+    return { activeModules, totalModules, gazeboBookingsToday, psParkBookingsToday, ordersToday,
+      bookingsToday: (gazeboBookingsToday ?? 0) + (psParkBookingsToday ?? 0) };
+  } catch {
+    return null;
+  }
+}
 
 // Отчёт CAMPAIGN_PERFORMANCE_REPORT в direct-client.ts всегда запрашивается
 // с IncludeVAT: "YES" — это влияет на сверку с кабинетом Директа, где могут

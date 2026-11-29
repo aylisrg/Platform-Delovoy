@@ -94,6 +94,7 @@ import {
   RentalError,
 } from "@/modules/rental/service";
 import { prisma } from "@/lib/db";
+import { Prisma } from "@prisma/client";
 import { createTask } from "@/modules/tasks/service";
 import { enqueueNotification } from "@/modules/notifications/queue";
 
@@ -1050,5 +1051,25 @@ describe("createInquiry", () => {
 
     const calls = vi.mocked(enqueueNotification).mock.calls;
     expect(calls.every((c) => c[0].moduleSlug === "rental-inquiry")).toBe(true);
+  });
+});
+
+describe("публичный каталог", () => {
+  it("отдаёт только публичные поля Делового и преобразует Decimal", async () => {
+    vi.mocked(prisma.office.findMany).mockResolvedValue([{ id: "office", number: "101", building: 2, floor: 1, area: new Prisma.Decimal(25.5), pricePerMonth: new Prisma.Decimal(0), status: "AVAILABLE" }] as never);
+    const { getPublicOffices } = await import("../service");
+    expect(await getPublicOffices()).toEqual([{ id: "office", number: "101", building: 2, floor: 1, area: 25.5, pricePerMonth: 0, status: "AVAILABLE" }]);
+    expect(prisma.office.findMany).toHaveBeenLastCalledWith({
+      where: { parkSlug: "delovoy" },
+      select: { id: true, number: true, building: true, floor: true, area: true, pricePerMonth: true, status: true },
+      orderBy: [{ building: "asc" }, { floor: "asc" }, { number: "asc" }],
+    });
+  });
+  it("отличает недоступность БД от пустого каталога", async () => {
+    const { getPublicOffices } = await import("../service");
+    vi.mocked(prisma.office.findMany).mockRejectedValueOnce(new Error("offline"));
+    expect(await getPublicOffices()).toBeNull();
+    vi.mocked(prisma.office.findMany).mockResolvedValueOnce([]);
+    expect(await getPublicOffices()).toEqual([]);
   });
 });

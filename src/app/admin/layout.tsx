@@ -29,7 +29,7 @@ export default function AdminLayout({
   return (
     <AdminThemeProvider>
       <Sidebar />
-      <div className="flex flex-1 flex-col overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <MobileTopBar />
         <main className="flex-1 overflow-auto bg-zinc-50 flex flex-col">
           <div className="flex-1">{children}</div>

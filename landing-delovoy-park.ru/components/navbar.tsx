@@ -14,7 +14,7 @@ const navLinks = [
   { label: "Контакты", href: "/#contacts" },
 ];
 
-export function Navbar({ dark = false, action = { href: "#offices", label: "Оставить заявку" }, collapseAt = "md" }: {
+export function Navbar({ dark = false, action = { href: "/rental#inquiry-form", label: "Оставить заявку" }, collapseAt = "md" }: {
   dark?: boolean;
   action?: { href: string; label: string };
   collapseAt?: "md" | "xl";

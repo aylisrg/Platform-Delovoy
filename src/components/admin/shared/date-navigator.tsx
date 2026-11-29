@@ -45,6 +45,7 @@ export function DateNavigator({ currentDate, onChange }: DateNavigatorProps) {
       <div className="flex items-center gap-1">
         <button
           onClick={() => shiftDate(-1)}
+          aria-label="Предыдущий день"
           className="rounded-lg px-2 py-1.5 text-sm text-zinc-600 hover:bg-zinc-100 transition-colors"
         >
           &larr;
@@ -54,6 +55,7 @@ export function DateNavigator({ currentDate, onChange }: DateNavigatorProps) {
         </span>
         <button
           onClick={() => shiftDate(1)}
+          aria-label="Следующий день"
           className="rounded-lg px-2 py-1.5 text-sm text-zinc-600 hover:bg-zinc-100 transition-colors"
         >
           &rarr;
@@ -62,8 +64,9 @@ export function DateNavigator({ currentDate, onChange }: DateNavigatorProps) {
 
       <input
         type="date"
+        aria-label="Дата бронирования"
         value={currentDate}
-        onChange={(e) => onChange(e.target.value)}
+        onChange={(e) => { if (e.target.value) onChange(e.target.value); }}
         className="rounded-lg border border-zinc-300 px-2 py-1 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
       />
     </div>

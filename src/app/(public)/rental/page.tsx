@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { after } from "next/server";
 import { headers } from "next/headers";
-import { listOffices } from "@/modules/rental/service";
+import { getPublicOffices } from "@/modules/rental/service";
 import { RentalPageContent } from "@/components/public/rental/rental-page-content";
 import { Navbar } from "@landing/components/navbar";
 import { Footer } from "@landing/components/footer";
@@ -76,7 +76,7 @@ const jsonLd = {
 export const metadata: Metadata = {
   title: "Аренда офисов",
   description:
-    "Аренда офисов в бизнес-парке Деловой, Селятино, Московская область. Офисы от 15 м² с отделкой, интернетом, парковкой. Вступайте в лист ожидания.",
+    "Аренда офисов в бизнес-парке Деловой, Селятино, Московская область. Офисы от 15 м² с отделкой, интернетом, парковкой. Узнайте о свободных помещениях.",
   alternates: {
     canonical: "/rental",
   },
@@ -97,7 +97,7 @@ export default async function RentalPage() {
     });
   }
 
-  const offices = await listOffices();
+  const offices = await getPublicOffices();
 
   return (
     <>
@@ -106,7 +106,7 @@ export default async function RentalPage() {
         dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
       />
       <div className="min-h-screen bg-zinc-50">
-        <Navbar />
+        <Navbar action={{ href: "#inquiry-form", label: "Оставить заявку" }} />
         <div className="pt-14">
           <header className="bg-white border-b border-zinc-200">
             <div className="max-w-5xl mx-auto px-4 py-8">
@@ -124,16 +124,7 @@ export default async function RentalPage() {
           </header>
 
           <main className="max-w-5xl mx-auto px-4 py-8">
-            <RentalPageContent
-              offices={offices.map((o) => ({
-                id: o.id,
-                number: o.number,
-                floor: o.floor,
-                area: Number(o.area),
-                pricePerMonth: Number(o.pricePerMonth),
-                status: o.status,
-              }))}
-            />
+            <RentalPageContent offices={offices} />
           </main>
           <Footer />
         </div>

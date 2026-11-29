@@ -164,6 +164,9 @@ export function OfficeList({ offices }: { offices: Office[] }) {
                   <div className="text-xs text-zinc-500">
                     {Number(o.area)} м² · {typeLabel[o.officeType]}
                   </div>
+                  {o.status === "AVAILABLE" && Number(o.pricePerMonth) <= 0 && (
+                    <p className="mt-1 text-xs text-amber-700">Цена для сайта не указана</p>
+                  )}
                   {o.contracts.length > 0 && (
                     <div className="mt-1.5 text-xs text-zinc-700 truncate" title={o.contracts[0].tenant.companyName}>
                       {o.contracts[0].tenant.companyName}

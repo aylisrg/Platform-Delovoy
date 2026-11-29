@@ -8,6 +8,7 @@ type Office = {
   id: string;
   number: string;
   floor: number;
+  building: number;
   status: string;
 };
 
@@ -165,7 +166,7 @@ export function InquiryForm({
                         onChange={() => onToggleOffice?.(o.id)}
                         className="rounded border-zinc-300 text-blue-600 focus:ring-blue-500"
                       />
-                      Офис №{o.number} ({o.floor} эт.)
+                      Офис №{o.number} · корпус {o.building}, {o.floor} эт.
                     </label>
                   );
                 })}

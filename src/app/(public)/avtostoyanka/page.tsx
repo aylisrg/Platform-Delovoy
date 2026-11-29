@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { getGuardedParkingInfo, getParkingPricing } from "@/modules/parking/service";
 import { getPublicPhone } from "@/modules/telephony/service";
-import { YandexMap } from "@/components/ui/yandex-map";
+import { YandexMap, buildYandexOpenUrl } from "@/components/ui/yandex-map";
 import { CallWidget } from "@/components/public/call-widget";
 import { Navbar } from "@landing/components/navbar";
 import { Footer } from "@landing/components/footer";
@@ -95,7 +95,7 @@ export default async function AvtostoyankaPage() {
         dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
       />
       <div className="bg-white min-h-screen">
-        <Navbar />
+        <Navbar action={{ href: "#directions", label: "Как добраться" }} />
 
         {/* Hero */}
         <section className="relative overflow-hidden pt-28 pb-16 px-6">
@@ -298,7 +298,7 @@ export default async function AvtostoyankaPage() {
         </section>
 
         {/* Как добраться */}
-        <section className="px-6 py-20 border-t border-black/[0.04]">
+        <section id="directions" className="scroll-mt-14 px-6 py-20 border-t border-black/[0.04]">
           <div className="max-w-[1200px] mx-auto">
             <div className="mb-8">
               <h2
@@ -337,7 +337,7 @@ export default async function AvtostoyankaPage() {
                 Нужно оставить машину?
               </h2>
               <p className="text-[#4b4b4f] font-[family-name:var(--font-inter)] text-base mt-3 max-w-xl mx-auto">
-                Позвоните — подскажем свободные места и ответим на вопросы. Или заезжайте сразу, площадка работает круглосуточно.
+                {phoneInfo ? "Позвоните — подскажем свободные места и ответим на вопросы. Или заезжайте сразу, площадка работает круглосуточно." : "Заезжайте круглосуточно. Охрана на въезде подскажет свободное место и условия размещения автомобиля."}
               </p>
               <div className="flex flex-wrap items-center justify-center gap-3 mt-8">
                 {phoneInfo && (
@@ -349,10 +349,12 @@ export default async function AvtostoyankaPage() {
                   </a>
                 )}
                 <Link
-                  href="/gazebos"
+                  href={buildYandexOpenUrl(PARK_LOCATION.lat, PARK_LOCATION.lon, 16)}
+                  target="_blank"
+                  rel="noopener noreferrer"
                   className="inline-flex items-center gap-2 font-[family-name:var(--font-inter)] font-medium text-sm px-6 py-3.5 rounded-full bg-white text-[#1d1d1f] hover:bg-[#f5f5f7] transition-colors"
                 >
-                  Барбекю Парк
+                  Построить маршрут
                 </Link>
               </div>
             </div>

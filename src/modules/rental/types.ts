@@ -54,6 +54,12 @@ export type TenantFilter = {
 
 // === Office Types ===
 
+/** Только публичные поля, без договоров и данных арендаторов. */
+export type PublicOffice = Pick<Office, "id" | "number" | "building" | "floor" | "status"> & {
+  area: number;
+  pricePerMonth: number;
+};
+
 export type RentalOffice = Pick<
   Office,
   | "id"

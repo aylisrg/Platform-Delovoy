@@ -86,12 +86,6 @@ export default function KanbanBoard({ board, tasks: initial }: Props) {
     <div className="p-6">
       <div className="mb-4 flex items-baseline justify-between">
         <h1 className="text-2xl font-semibold">{board.name}</h1>
-        <Link
-          href="/admin/tasks/categories"
-          className="text-sm text-blue-600 underline"
-        >
-          Категории
-        </Link>
       </div>
 
       <DndContext sensors={sensors} onDragEnd={onDragEnd}>
