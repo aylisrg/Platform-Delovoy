@@ -1,5 +1,6 @@
 "use client";
 
+import { SendPreviewButton } from "./send-preview-button";
 import { useState, useEffect, useCallback } from "react";
 
 type RoutingRule = {
@@ -104,8 +105,8 @@ function RoutingCard({
   };
 
   return (
-    <div className="rounded-xl border border-zinc-200 bg-white transition-shadow hover:shadow-sm">
-      <div className="flex items-start gap-4 p-5">
+    <div id={`rule-${rule.key}`} className="scroll-mt-20 rounded-xl border border-zinc-200 bg-white transition-shadow hover:shadow-sm">
+      <div className="flex flex-wrap items-start gap-4 p-5">
         {/* Icon */}
         <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-zinc-100 text-xl flex-shrink-0">
           {rule.icon}
@@ -147,14 +148,7 @@ function RoutingCard({
 
         {/* Actions */}
         <div className="flex items-center gap-2 flex-shrink-0">
-          <button
-            onClick={handleTest}
-            disabled={testing || !effectiveChatId}
-            className="rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-600 hover:bg-zinc-50 disabled:opacity-40 transition-colors"
-            title="Отправить тестовое сообщение"
-          >
-            {testing ? "..." : "Тест"}
-          </button>
+          <SendPreviewButton label={rule.label} destination={editing && chatIdInput.trim() ? chatIdInput.trim() : effectiveTitle || effectiveChatId} disabled={testing || !(editing ? chatIdInput.trim() || effectiveChatId : effectiveChatId)} onSend={handleTest} />
           <button
             onClick={() => {
               setEditing(!editing);

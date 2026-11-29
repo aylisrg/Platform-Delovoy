@@ -1,5 +1,6 @@
 "use client";
 
+import { DurationPicker } from "@/components/public/booking/duration-picker";
 import { useState, useCallback, useRef, useEffect } from "react";
 import { useSession } from "next-auth/react";
 import { reachGoal } from "@/lib/metrika";
@@ -159,7 +160,7 @@ export function BookingFlow() {
 
   function getAvailableSlots(resourceId: string): string[] {
     return availability.find((a) => a.resource.id === resourceId)
-      ?.slots.filter((s) => s.isAvailable).map((s) => s.startTime) ?? [];
+      ?.slots.map((s) => s.startTime) ?? [];
   }
 
   function getSelectedResource() {
@@ -355,10 +356,10 @@ export function BookingFlow() {
           {step === "date" && (
             <div className="space-y-5">
               <div>
-                <p className="text-[#86868b] text-sm font-[family-name:var(--font-inter)]">
+                <p className="text-[#6e6e73] text-sm font-[family-name:var(--font-inter)]">
                   Выберите дату для бронирования
                 </p>
-                <p className="text-[#86868b] text-xs sm:text-sm font-[family-name:var(--font-inter)] mt-1">
+                <p className="text-[#6e6e73] text-xs sm:text-sm font-[family-name:var(--font-inter)] mt-1">
                   Минимальное бронирование — {minBookingHours} часа подряд
                 </p>
               </div>
@@ -366,7 +367,7 @@ export function BookingFlow() {
                 <div>
                   <label
                     htmlFor="booking-date"
-                    className="block text-[#86868b] text-xs font-[family-name:var(--font-inter)] mb-1.5"
+                    className="block text-[#6e6e73] text-xs font-[family-name:var(--font-inter)] mb-1.5"
                   >
                     Дата
                   </label>
@@ -397,7 +398,7 @@ export function BookingFlow() {
           {step === "slots" && (
             <div className="space-y-5">
               <div className="flex flex-wrap items-center gap-3">
-                <p className="text-[#86868b] text-sm font-[family-name:var(--font-inter)]">
+                <p className="text-[#6e6e73] text-sm font-[family-name:var(--font-inter)]">
                   {formatDate(date)}
                 </p>
                 <button
@@ -411,7 +412,7 @@ export function BookingFlow() {
                 </span>
               </div>
 
-              <CleaningBufferHint className="text-[#86868b] font-[family-name:var(--font-inter)]" />
+              <CleaningBufferHint className="text-[#6e6e73] font-[family-name:var(--font-inter)]" />
 
               {[...availability]
                 .sort((a, b) =>
@@ -454,7 +455,7 @@ export function BookingFlow() {
                         {item.resource.name}
                       </h3>
                       {item.resource.capacity && (
-                        <span className="text-[#86868b] text-xs font-[family-name:var(--font-inter)]">
+                        <span className="text-[#6e6e73] text-xs font-[family-name:var(--font-inter)]">
                           до {item.resource.capacity} чел.
                         </span>
                       )}
@@ -478,7 +479,7 @@ export function BookingFlow() {
                         </span>
                       ) : null}
                       {!hasAvailable && (
-                        <span className="text-[#86868b] text-xs font-[family-name:var(--font-inter)] bg-[#f5f5f7] px-2.5 py-0.5 rounded-full">
+                        <span className="text-[#6e6e73] text-xs font-[family-name:var(--font-inter)] bg-[#f5f5f7] px-2.5 py-0.5 rounded-full">
                           Всё занято
                         </span>
                       )}
@@ -511,12 +512,15 @@ export function BookingFlow() {
                       </button>
                     )}
 
+                    <DurationPicker key={`${date}-${item.resource.id}`} name={item.resource.name} slots={item.slots} selected={isSelected ? selectedSlots : []} durations={Array.from(new Set([minBookingHours, 6].filter((hours) => hours >= minBookingHours)))} onSelect={(slots) => { trackSlotSelected(); setSelectedResourceId(item.resource.id); setSelectedSlots(slots); }} />
+                    <p className="mb-2 text-xs text-[#6e6e73]">Минимум {minBookingHours} ч. Можно уточнить время по часам:</p>
                     <div className="flex flex-wrap gap-2">
                       {item.slots.map((slot) => {
                         const isSlotSelected = isSelected && selectedSlots.includes(slot.startTime);
                         return (
                           <button
                             key={slot.startTime}
+                            aria-pressed={isSlotSelected}
                             disabled={!slot.isAvailable}
                             onClick={() => toggleSlot(item.resource.id, slot.startTime)}
                             className={`rounded-lg px-3.5 py-2.5 min-h-[44px] text-sm font-medium transition-all font-[family-name:var(--font-inter)] ${
@@ -549,8 +553,8 @@ export function BookingFlow() {
                     <span className="text-[#1d1d1f] font-medium">
                       {selectedResource?.resource.name}
                     </span>
-                    <span className="text-[#86868b] mx-2">·</span>
-                    <span className={selectedSlots.length < minBookingHours ? "text-amber-600 font-medium" : "text-[#86868b]"}>
+                    <span className="text-[#6e6e73] mx-2">·</span>
+                    <span className={selectedSlots.length < minBookingHours ? "text-amber-600 font-medium" : "text-[#6e6e73]"}>
                       {timeRange.startTime}–{timeRange.endTime}{" "}
                       {selectedSlots.length < minBookingHours
                         ? `(${selectedSlots.length} из ${minBookingHours} ч.)`
@@ -560,7 +564,7 @@ export function BookingFlow() {
                     </span>
                     {totalPrice > 0 && selectedSlots.length >= minBookingHours && (
                       <>
-                        <span className="text-[#86868b] mx-2">·</span>
+                        <span className="text-[#6e6e73] mx-2">·</span>
                         <span className="text-[#1d1d1f] font-semibold">{fmtRub(totalPrice)}</span>
                         {breakdown?.appliedDayRate && (
                           <span
@@ -620,7 +624,7 @@ export function BookingFlow() {
                   ],
                 ].map(([label, val]) => (
                   <div key={label} className="flex justify-between text-sm font-[family-name:var(--font-inter)]">
-                    <span className="text-[#86868b]">{label}</span>
+                    <span className="text-[#6e6e73]">{label}</span>
                     <span className="text-[#1d1d1f] font-medium">{val}</span>
                   </div>
                 ))}
@@ -637,11 +641,11 @@ export function BookingFlow() {
               <div>
                 <label
                   htmlFor="guest-count"
-                  className="block text-[#86868b] text-xs font-[family-name:var(--font-inter)] mb-1.5"
+                  className="block text-[#6e6e73] text-xs font-[family-name:var(--font-inter)] mb-1.5"
                 >
                   Количество гостей
                   {selectedResource.resource.capacity && (
-                    <span className="text-[#86868b]/50"> (макс. {selectedResource.resource.capacity})</span>
+                    <span className="text-[#6e6e73]/50"> (макс. {selectedResource.resource.capacity})</span>
                   )}
                 </label>
                 <input
@@ -652,7 +656,7 @@ export function BookingFlow() {
                   value={guestCount}
                   onChange={(e) => setGuestCount(e.target.value)}
                   placeholder="Необязательно"
-                  className="w-full bg-white border border-black/[0.08] rounded-xl px-4 py-3 text-[#1d1d1f] placeholder-[#86868b]/50 text-sm font-[family-name:var(--font-inter)] focus:outline-none focus:border-[#0071e3] focus:ring-1 focus:ring-[#0071e3]/20 transition-colors"
+                  className="w-full bg-white border border-black/[0.08] rounded-xl px-4 py-3 text-[#1d1d1f] placeholder-[#6e6e73]/50 text-sm font-[family-name:var(--font-inter)] focus:outline-none focus:border-[#0071e3] focus:ring-1 focus:ring-[#0071e3]/20 transition-colors"
                 />
               </div>
 
@@ -660,7 +664,7 @@ export function BookingFlow() {
               <div>
                 <label
                   htmlFor="comment"
-                  className="block text-[#86868b] text-xs font-[family-name:var(--font-inter)] mb-1.5"
+                  className="block text-[#6e6e73] text-xs font-[family-name:var(--font-inter)] mb-1.5"
                 >
                   Комментарий
                 </label>
@@ -670,7 +674,7 @@ export function BookingFlow() {
                   value={comment}
                   onChange={(e) => setComment(e.target.value)}
                   placeholder="Пожелания, особые условия..."
-                  className="w-full bg-white border border-black/[0.08] rounded-xl px-4 py-3 text-[#1d1d1f] placeholder-[#86868b]/50 text-sm font-[family-name:var(--font-inter)] focus:outline-none focus:border-[#0071e3] focus:ring-1 focus:ring-[#0071e3]/20 transition-colors resize-none"
+                  className="w-full bg-white border border-black/[0.08] rounded-xl px-4 py-3 text-[#1d1d1f] placeholder-[#6e6e73]/50 text-sm font-[family-name:var(--font-inter)] focus:outline-none focus:border-[#0071e3] focus:ring-1 focus:ring-[#0071e3]/20 transition-colors resize-none"
                 />
               </div>
 
@@ -682,7 +686,7 @@ export function BookingFlow() {
                       <p className="text-[#1d1d1f] text-sm font-medium font-[family-name:var(--font-inter)]">
                         Бронирование без регистрации
                       </p>
-                      <p className="text-[#86868b] text-xs mt-0.5 font-[family-name:var(--font-inter)]">
+                      <p className="text-[#6e6e73] text-xs mt-0.5 font-[family-name:var(--font-inter)]">
                         На e-mail придёт подтверждение брони и ссылка на её отмену или перенос
                       </p>
                     </div>
@@ -698,7 +702,7 @@ export function BookingFlow() {
                     <div>
                       <label
                         htmlFor="guest-name"
-                        className="block text-[#86868b] text-xs font-[family-name:var(--font-inter)] mb-1.5"
+                        className="block text-[#6e6e73] text-xs font-[family-name:var(--font-inter)] mb-1.5"
                       >
                         Ваше имя
                       </label>
@@ -710,13 +714,13 @@ export function BookingFlow() {
                         placeholder="Иван"
                         required
                         autoComplete="name"
-                        className="w-full bg-white border border-black/[0.08] rounded-xl px-4 py-3 text-[#1d1d1f] placeholder-[#86868b]/50 text-sm font-[family-name:var(--font-inter)] focus:outline-none focus:border-[#0071e3] focus:ring-1 focus:ring-[#0071e3]/20 transition-colors"
+                        className="w-full bg-white border border-black/[0.08] rounded-xl px-4 py-3 text-[#1d1d1f] placeholder-[#6e6e73]/50 text-sm font-[family-name:var(--font-inter)] focus:outline-none focus:border-[#0071e3] focus:ring-1 focus:ring-[#0071e3]/20 transition-colors"
                       />
                     </div>
                     <div>
                       <label
                         htmlFor="guest-phone"
-                        className="block text-[#86868b] text-xs font-[family-name:var(--font-inter)] mb-1.5"
+                        className="block text-[#6e6e73] text-xs font-[family-name:var(--font-inter)] mb-1.5"
                       >
                         Телефон
                       </label>
@@ -728,13 +732,13 @@ export function BookingFlow() {
                         placeholder="+7 (___) ___-__-__"
                         required
                         autoComplete="tel"
-                        className="w-full bg-white border border-black/[0.08] rounded-xl px-4 py-3 text-[#1d1d1f] placeholder-[#86868b]/50 text-sm font-[family-name:var(--font-inter)] focus:outline-none focus:border-[#0071e3] focus:ring-1 focus:ring-[#0071e3]/20 transition-colors"
+                        className="w-full bg-white border border-black/[0.08] rounded-xl px-4 py-3 text-[#1d1d1f] placeholder-[#6e6e73]/50 text-sm font-[family-name:var(--font-inter)] focus:outline-none focus:border-[#0071e3] focus:ring-1 focus:ring-[#0071e3]/20 transition-colors"
                       />
                     </div>
                     <div className="sm:col-span-2">
                       <label
                         htmlFor="guest-email"
-                        className="block text-[#86868b] text-xs font-[family-name:var(--font-inter)] mb-1.5"
+                        className="block text-[#6e6e73] text-xs font-[family-name:var(--font-inter)] mb-1.5"
                       >
                         E-mail
                       </label>
@@ -746,9 +750,9 @@ export function BookingFlow() {
                         placeholder="ivan@example.com"
                         required
                         autoComplete="email"
-                        className="w-full bg-white border border-black/[0.08] rounded-xl px-4 py-3 text-[#1d1d1f] placeholder-[#86868b]/50 text-sm font-[family-name:var(--font-inter)] focus:outline-none focus:border-[#0071e3] focus:ring-1 focus:ring-[#0071e3]/20 transition-colors"
+                        className="w-full bg-white border border-black/[0.08] rounded-xl px-4 py-3 text-[#1d1d1f] placeholder-[#6e6e73]/50 text-sm font-[family-name:var(--font-inter)] focus:outline-none focus:border-[#0071e3] focus:ring-1 focus:ring-[#0071e3]/20 transition-colors"
                       />
-                      <p className="text-[#86868b]/70 text-xs mt-1.5 font-[family-name:var(--font-inter)]">
+                      <p className="text-[#6e6e73]/70 text-xs mt-1.5 font-[family-name:var(--font-inter)]">
                         Сюда придут подтверждение бронирования и кассовый чек.
                       </p>
                     </div>
@@ -781,7 +785,7 @@ export function BookingFlow() {
               >
                 Заявка отправлена!
               </h3>
-              <p className="text-[#86868b] text-sm font-[family-name:var(--font-inter)] max-w-md mx-auto">
+              <p className="text-[#6e6e73] text-sm font-[family-name:var(--font-inter)] max-w-md mx-auto">
                 Ваше бронирование ожидает подтверждения администратора.
                 {isAuthenticated
                   ? " Вы получите уведомление, когда бронь будет подтверждена."
@@ -793,7 +797,7 @@ export function BookingFlow() {
                   <p className="text-[#1d1d1f] text-sm font-medium font-[family-name:var(--font-inter)]">
                     Получайте уведомления автоматически
                   </p>
-                  <p className="text-[#86868b] text-xs mt-1 mb-3 font-[family-name:var(--font-inter)]">
+                  <p className="text-[#6e6e73] text-xs mt-1 mb-3 font-[family-name:var(--font-inter)]">
                     Войдите через Telegram или Яндекс — статус брони придёт сам, не придётся ждать звонка.
                   </p>
                   <button
@@ -841,14 +845,14 @@ function StepIndicator({ current }: { current: BookingStep }) {
                   ? "bg-[#16A34A] text-white"
                   : isActive
                     ? "bg-[#1d1d1f]/10 text-[#1d1d1f] border border-black/[0.1]"
-                    : "bg-[#f5f5f7] text-[#86868b]"
+                    : "bg-[#f5f5f7] text-[#6e6e73]"
               }`}
             >
               {isDone ? "✓" : i + 1}
             </div>
             <span
               className={`text-xs hidden sm:inline font-[family-name:var(--font-inter)] ${
-                isActive ? "text-[#1d1d1f]" : "text-[#86868b]"
+                isActive ? "text-[#1d1d1f]" : "text-[#6e6e73]"
               }`}
             >
               {s.label}

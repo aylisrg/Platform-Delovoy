@@ -1,4 +1,6 @@
 "use client";
+import { useScheduleUrl } from "@/hooks/use-schedule-url";
+import { updateUrlState } from "@/hooks/use-url-state";
 
 import { useState, useCallback, useEffect, useRef, type ReactNode } from "react";
 import {
@@ -273,6 +275,7 @@ export function GazeboTimelineGrid({
   }, [date, openHour, closeHour]);
 
   const loadTimeline = useCallback(async (newDate: string) => {
+    updateUrlState({ date: newDate });
     setDate(newDate);
     setLoading(true);
     try {
@@ -285,6 +288,7 @@ export function GazeboTimelineGrid({
       setLoading(false);
     }
   }, []);
+  useScheduleUrl(date, initialDate, loadTimeline);
 
   const registerTrack = useCallback((resourceId: string, el: HTMLDivElement | null) => {
     if (el) trackRefs.current.set(resourceId, el);

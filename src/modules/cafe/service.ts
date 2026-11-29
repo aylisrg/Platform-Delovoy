@@ -579,3 +579,9 @@ export class OrderError extends Error {
     this.name = "OrderError";
   }
 }
+
+/** Queue badges include unfinished orders from previous days. */
+export async function getCafeQueueCounts() {
+  const rows = await prisma.order.groupBy({ by: ["status"], where: { moduleSlug: "cafe", deletedAt: null, status: { in: ["NEW", "PREPARING", "READY"] } }, _count: { _all: true } });
+  return Object.fromEntries(rows.map((row) => [row.status, row._count._all]));
+}

@@ -33,7 +33,8 @@ const cases = [
   { name: "десктопная админка", show: () => render(<TimelineGrid initialData={timeline("Первый день")} initialDate="2030-01-10" />), data: timeline },
 ];
 beforeEach(() => vi.stubGlobal("fetch", vi.fn()));
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup();
+    history.replaceState(null, "", "/"); vi.unstubAllGlobals(); });
 describe.each(cases)("$name — смена даты", ({ show, data }) => {
   it.each(["network", "api"])("скрывает старые слоты и позволяет повторить после ошибки %s", async (kind) => {
     const pending = deferred();

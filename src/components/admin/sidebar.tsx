@@ -30,83 +30,15 @@ import {
   type ParkContext,
 } from "./navigation";
 
-type NavGroup = {
-  id: string;
-  label: string;
-  itemIds: string[];
-};
-
-type SidebarLayout = {
-  order: string[];
-  groups: NavGroup[];
-};
-
+import { defaultLayout, subscribeLayout, getLayoutSnapshot, getLayoutServerSnapshot, persistLayout, useNavigationLayout, toggleFavorite, type NavGroup, type SidebarLayout } from "./navigation-layout";
+const PARK_STORAGE_KEY = "admin-park-context";
+const BADGE_POLL_INTERVAL = 30_000;
 // Within НеДеловой context the "nedelovoy" module is labelled "Аренда"
 function resolveLabel(item: NavItem, park: ParkContext): NavItem {
   if (item.section === "nedelovoy" && park === "nedelovoy") {
     return { ...item, label: "Аренда" };
   }
   return item;
-}
-
-const STORAGE_KEY = "admin-sidebar-layout";
-const PARK_STORAGE_KEY = "admin-park-context";
-const LAYOUT_CHANGE_EVENT = "admin-sidebar-layout:change";
-const BADGE_POLL_INTERVAL = 30_000;
-
-function defaultLayout(): SidebarLayout {
-  return { order: ALL_NAVIGATION.map((n) => n.section), groups: [] };
-}
-
-const SERVER_LAYOUT: SidebarLayout = Object.freeze({
-  order: ALL_NAVIGATION.map((n) => n.section),
-  groups: [],
-}) as SidebarLayout;
-let cachedLayout: SidebarLayout | null = null;
-
-function readLayoutFromStorage(): SidebarLayout {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) return JSON.parse(raw);
-  } catch {}
-  return defaultLayout();
-}
-
-function refreshLayoutCache(): boolean {
-  const next = readLayoutFromStorage();
-  if (cachedLayout && JSON.stringify(next) === JSON.stringify(cachedLayout)) return false;
-  cachedLayout = next;
-  return true;
-}
-
-function subscribeLayout(callback: () => void): () => void {
-  const handler = (e: Event) => {
-    if (e instanceof StorageEvent && e.key !== null && e.key !== STORAGE_KEY) return;
-    if (refreshLayoutCache()) callback();
-  };
-  window.addEventListener("storage", handler);
-  window.addEventListener(LAYOUT_CHANGE_EVENT, handler);
-  return () => {
-    window.removeEventListener("storage", handler);
-    window.removeEventListener(LAYOUT_CHANGE_EVENT, handler);
-  };
-}
-
-function getLayoutSnapshot(): SidebarLayout {
-  if (cachedLayout === null) cachedLayout = readLayoutFromStorage();
-  return cachedLayout;
-}
-
-function getLayoutServerSnapshot(): SidebarLayout {
-  return SERVER_LAYOUT;
-}
-
-function persistLayout(next: SidebarLayout) {
-  cachedLayout = next;
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    window.dispatchEvent(new Event(LAYOUT_CHANGE_EVENT));
-  } catch {}
 }
 
 function GripIcon() {
@@ -122,10 +54,13 @@ function GripIcon() {
 }
 
 function NavLink({ item, isActive, count }: { item: NavItem; isActive: boolean; count: number }) {
+  const layout = useNavigationLayout();
+  const favorite = layout.favorites?.includes(item.section) ?? false;
   return (
+    <div className="flex items-center">
     <Link
       href={item.href}
-      className={`flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+      className={`flex min-w-0 flex-1 items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
         isActive ? "bg-blue-50 text-blue-700" : "text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900"
       }`}
     >
@@ -137,6 +72,8 @@ function NavLink({ item, isActive, count }: { item: NavItem; isActive: boolean; 
         </span>
       )}
     </Link>
+    <button type="button" onClick={() => toggleFavorite(item.section)} aria-pressed={favorite} aria-label={`${favorite ? "Убрать из избранного" : "В избранное"}: ${item.label}`} className="h-9 w-9 shrink-0 text-zinc-500 hover:text-blue-600">{favorite ? "★" : "☆"}</button>
+    </div>
   );
 }
 
@@ -408,9 +345,10 @@ export function Sidebar() {
 
   const allLayoutSections = new Set([...layout.order, ...layout.groups.flatMap((g) => g.itemIds)]);
   const missingSections = [...parkVisibleSections].filter((s) => !allLayoutSections.has(s));
-  if (missingSections.length > 0) {
-    setLayout((prev) => ({ ...prev, order: [...prev.order, ...missingSections] }));
-  }
+  const missingKey = missingSections.join(",");
+  useEffect(() => {
+    if (missingKey) setLayout((prev) => ({ ...prev, order: [...prev.order, ...missingKey.split(",")] }));
+  }, [missingKey, setLayout]);
 
   const handleDragStart = useCallback((event: DragStartEvent) => {
     setActiveId(String(event.active.id));
@@ -539,6 +477,14 @@ export function Sidebar() {
     return (
       <SortableContext items={topLevelIds} strategy={verticalListSortingStrategy}>
         <div className="space-y-1">
+          {!editMode && (layout.favorites ?? []).some((id) => parkVisibleSections.has(id)) && (
+            <section className="mb-3 border-b border-zinc-100 pb-3" aria-label="Избранное">
+              <h2 className="px-3 py-2 text-xs font-semibold uppercase text-zinc-500">Избранное</h2>
+              {(layout.favorites ?? []).filter((id) => parkVisibleSections.has(id)).map((id) => (
+                <NavLink key={id} item={resolveLabel(navBySection[id], park)} isActive={!!pathname?.startsWith(navBySection[id].href)} count={badgeCounts[id] || 0} />
+              ))}
+            </section>
+          )}
           {topLevelIds.map((id) => {
             const group = layout.groups.find((g) => g.id === id);
             if (group) {

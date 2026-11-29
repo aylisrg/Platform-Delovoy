@@ -1,11 +1,12 @@
 import { auth } from "@/lib/auth";
 import { redirect, notFound } from "next/navigation";
 import {
-  getTaskByPublicId,
+  getTaskByPublicId, listTaskAssigneeOptions,
 } from "@/modules/tasks/service";
 import { listEvents } from "@/modules/tasks/events-service";
 import { listComments } from "@/modules/tasks/comments-service";
-import { TaskAccessError, TaskNotFoundError } from "@/modules/tasks/access";
+import { listBoards } from "@/modules/tasks/board-service";
+import { TaskAccessError, TaskNotFoundError, canAccessTask } from "@/modules/tasks/access";
 import TaskDetailClient from "./task-detail-client";
 
 type Props = { params: Promise<{ publicId: string }> };
@@ -39,6 +40,9 @@ export default async function AdminTaskDetailPage({ params }: Props) {
     throw err;
   }
 
+  const ctx = { actorUserId: session.user.id, actorRole: session.user.role };
+  const [boards, people, canWrite] = await Promise.all([listBoards(), listTaskAssigneeOptions(publicId, ctx), canAccessTask(session.user.id, session.user.role, task.id, "write")]);
+  const columns = boards.find((board) => board.id === task.boardId)?.columns ?? [];
   const externalContact = (task.externalContact ?? null) as Record<
     string,
     unknown
@@ -55,6 +59,9 @@ export default async function AdminTaskDetailPage({ params }: Props) {
 
   return (
     <TaskDetailClient
+      columns={columns.map((column) => ({ id: column.id, name: column.name }))}
+      people={people}
+      canWrite={canWrite}
       task={{
         id: task.id,
         publicId: task.publicId,

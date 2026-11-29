@@ -148,10 +148,13 @@ test.describe("Скриншот-регрессии ключевых страни
   test("/admin/dashboard — desktop", async ({ page }) => {
     await loginAs(page, "admin@local", "admin");
     await page.goto("/admin/dashboard");
+    // Other specs create orders/bookings: keep queue headers and navigation
+    // visible, but normalize and mask their changing records.
+    await page.addStyleTag({ content: '[data-testid="workday-queue-content"] { height: 144px; overflow: hidden; }' });
     await expect(page).toHaveScreenshot("admin-dashboard-desktop.png", {
       fullPage: true,
       animations: "disabled",
-      mask: [page.getByTestId("dashboard-stats")],
+      mask: [page.getByTestId("dashboard-stats"), page.getByTestId("workday-queue-content")],
     });
   });
 });

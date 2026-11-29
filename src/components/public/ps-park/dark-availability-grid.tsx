@@ -1,5 +1,6 @@
 "use client";
 
+import { DurationPicker } from "@/components/public/booking/duration-picker";
 import { useState, useCallback, useRef } from "react";
 import { reachGoal } from "@/lib/metrika";
 import { sendFunnelBeacon } from "@/lib/funnel-beacon";
@@ -75,7 +76,7 @@ export function DarkAvailabilityGrid({ initialAvailability, initialDate, offer }
       const allSlots =
         availability
           .find((a) => a.resource.id === resourceId)
-          ?.slots.filter((s) => s.isAvailable)
+          ?.slots
           .map((s) => s.startTime) ?? [];
       const sortedSelected = [...prev].sort();
       const firstIdx = allSlots.indexOf(sortedSelected[0]);
@@ -174,12 +175,15 @@ export function DarkAvailabilityGrid({ initialAvailability, initialDate, offer }
                 )}
               </div>
 
+              <DurationPicker key={`${date}-${item.resource.id}`} name={item.resource.name} slots={item.slots} selected={isSelected ? selectedSlots : []} durations={[1, 2, 3]} dark onSelect={(slots) => { if (!slotSelectedFired.current) { slotSelectedFired.current = true; sendFunnelBeacon("ps-park", "slot_selected"); } setSelectedResourceId(item.resource.id); setSelectedSlots(slots); setError(null); }} />
+              <p className="mb-2 text-xs text-zinc-400">Или выберите часы на расписании:</p>
               <div className="flex flex-wrap gap-1.5">
                 {item.slots.map((slot) => {
                   const isSlotSelected = isSelected && selectedSlots.includes(slot.startTime);
                   return (
                     <button
                       key={slot.startTime}
+                      aria-pressed={isSlotSelected}
                       disabled={!slot.isAvailable}
                       onClick={() => toggleSlot(item.resource.id, slot.startTime)}
                       className={`rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
@@ -212,7 +216,7 @@ export function DarkAvailabilityGrid({ initialAvailability, initialDate, offer }
                 {availability.find((a) => a.resource.id === selectedResourceId)?.resource.name}
               </span>
               <span className="text-zinc-600 mx-2">&middot;</span>
-              <span>{selectedSlots.length} ч.</span>
+              <span>{selectedSlots[0]}–{availability.find((item) => item.resource.id === selectedResourceId)?.slots.find((slot) => slot.startTime === selectedSlots.at(-1))?.endTime} · {selectedSlots.length} ч.</span>
               {(() => {
                 const price = availability.find(
                   (a) => a.resource.id === selectedResourceId

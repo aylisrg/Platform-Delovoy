@@ -58,3 +58,11 @@ it.each([0, 2])("заявка с главной сообщает менедже�
     vi.unstubAllGlobals();
   }
 });
+
+it("filters by budget without treating an unknown price as free and preserves selection", () => {
+  history.replaceState(null, "", "/rental?budget=20000");
+  render(<RentalPageContent offices={offices} />);
+  expect(screen.queryByText("Стоимость по запросу")).toBeNull();
+  expect(screen.getByText("Найдено: 1 · Только офисы с указанной ценой")).toBeTruthy();
+  history.replaceState(null, "", "/");
+});

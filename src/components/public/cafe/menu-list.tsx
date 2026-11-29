@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
+import { Dialog } from "@/components/ui/dialog";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -44,7 +45,8 @@ function readStoredCart(): StoredCartItem[] {
       (i): i is StoredCartItem =>
         typeof i?.menuItemId === "string" &&
         typeof i?.quantity === "number" &&
-        i.quantity > 0
+        Number.isInteger(i.quantity) &&
+        i.quantity > 0,
     );
   } catch {
     return [];
@@ -59,7 +61,9 @@ function writeStoredCart(cart: CartItem[]): void {
     }
     localStorage.setItem(
       CART_STORAGE_KEY,
-      JSON.stringify(cart.map((c) => ({ menuItemId: c.menuItem.id, quantity: c.quantity })))
+      JSON.stringify(
+        cart.map((c) => ({ menuItemId: c.menuItem.id, quantity: c.quantity })),
+      ),
     );
   } catch {
     // приватный режим / переполненное хранилище — корзина живёт в памяти
@@ -108,9 +112,15 @@ export function MenuList({
   const [email, setEmail] = useState(defaultEmail);
   const [emailError, setEmailError] = useState<string | null>(null);
   const [isOrdering, setIsOrdering] = useState(false);
-  const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [message, setMessage] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
   const [success, setSuccess] = useState<SuccessInfo | null>(null);
-  const cartRef = useRef<HTMLDivElement>(null);
+  const [cartOpen, setCartOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const [deliveryError, setDeliveryError] = useState("");
+  const pending = useRef(false);
   const startGoalFired = useRef(false);
   const cartItemFunnelFired = useRef(false);
   const hydrated = useRef(false);
@@ -126,7 +136,8 @@ export function MenuList({
       const restored: CartItem[] = [];
       for (const s of stored) {
         const menuItem = byId.get(s.menuItemId);
-        if (menuItem) restored.push({ menuItem, quantity: Math.min(s.quantity, 99) });
+        if (menuItem)
+          restored.push({ menuItem, quantity: Math.min(s.quantity, 99) });
       }
       if (restored.length > 0) setCart(restored);
     }
@@ -144,13 +155,53 @@ export function MenuList({
     writeStoredCart(cart);
   }, [cart]);
 
+  useEffect(() => {
+    const fromHash = () => {
+      if (window.location.hash === "#cart") setCartOpen(true);
+    };
+    function fromLink(event: MouseEvent) {
+      const target =
+        event.target instanceof Element
+          ? event.target.closest('a[href="#cart"], a[href="/cafe#cart"]')
+          : null;
+      if (target) {
+        event.preventDefault();
+        setCartOpen(true);
+        window.history.replaceState(
+          null,
+          "",
+          `${window.location.pathname}${window.location.search}#cart`,
+        );
+      }
+    }
+    fromHash();
+    window.addEventListener("hashchange", fromHash);
+    document.addEventListener("click", fromLink);
+    return () => {
+      window.removeEventListener("hashchange", fromHash);
+      document.removeEventListener("click", fromLink);
+    };
+  }, []);
+  function closeCart() {
+    setCartOpen(false);
+    if (window.location.hash === "#cart")
+      window.history.replaceState(
+        null,
+        "",
+        `${window.location.pathname}${window.location.search}`,
+      );
+  }
   function scrollToCart() {
-    cartRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    setCartOpen(true);
   }
 
-  const filtered = activeCategory
-    ? items.filter((i) => i.category === activeCategory)
-    : items;
+  const filtered = items.filter(
+    (item) =>
+      (!activeCategory || item.category === activeCategory) &&
+      `${item.name} ${item.description ?? ""}`
+        .toLowerCase()
+        .includes(search.trim().toLowerCase()),
+  );
 
   function addToCart(item: CafeMenuItem) {
     if (!startGoalFired.current) {
@@ -167,7 +218,9 @@ export function MenuList({
       const existing = prev.find((c) => c.menuItem.id === item.id);
       if (existing) {
         return prev.map((c) =>
-          c.menuItem.id === item.id ? { ...c, quantity: c.quantity + 1 } : c
+          c.menuItem.id === item.id
+            ? { ...c, quantity: Math.min(99, c.quantity + 1) }
+            : c,
         );
       }
       return [...prev, { menuItem: item, quantity: 1 }];
@@ -179,7 +232,7 @@ export function MenuList({
       const existing = prev.find((c) => c.menuItem.id === itemId);
       if (existing && existing.quantity > 1) {
         return prev.map((c) =>
-          c.menuItem.id === itemId ? { ...c, quantity: c.quantity - 1 } : c
+          c.menuItem.id === itemId ? { ...c, quantity: c.quantity - 1 } : c,
         );
       }
       return prev.filter((c) => c.menuItem.id !== itemId);
@@ -188,18 +241,26 @@ export function MenuList({
 
   const totalAmount = cart.reduce(
     (sum, c) => sum + Number(c.menuItem.price) * c.quantity,
-    0
+    0,
   );
 
   async function submitOrder() {
-    if (cart.length === 0) return;
+    if (cart.length === 0 || pending.current) return;
+    setDeliveryError("");
+    if (showDelivery && !deliveryTo.trim()) {
+      setDeliveryError("Укажите офис для доставки");
+      document.getElementById("cafe-office")?.focus();
+      return;
+    }
 
     // Проверяем той же схемой, что и сервер: иначе опечатка доезжает до API,
     // а тот создаёт заказ и тут же отменяет его — мусорный CANCELLED в БД.
     const parsedEmail = receiptEmailSchema.safeParse(email.trim());
     if (paymentsEnabled && receiptsRequired && !parsedEmail.success) {
       setEmailError(
-        email.trim() ? "Проверьте адрес почты" : "Укажите email — на него придёт чек"
+        email.trim()
+          ? "Проверьте адрес почты"
+          : "Укажите email — на него придёт чек",
       );
       return;
     }
@@ -207,6 +268,7 @@ export function MenuList({
     // адрес молча не отправляем вместо блокировки невидимой ошибкой.
     const customerEmail = parsedEmail.success ? parsedEmail.data : undefined;
 
+    pending.current = true;
     setIsOrdering(true);
     setMessage(null);
     setEmailError(null);
@@ -220,7 +282,7 @@ export function MenuList({
             menuItemId: c.menuItem.id,
             quantity: c.quantity,
           })),
-          deliveryTo: deliveryTo || undefined,
+          deliveryTo: showDelivery ? deliveryTo.trim() : undefined,
           comment: comment || undefined,
           ...(customerEmail && { customerEmail }),
         }),
@@ -232,7 +294,8 @@ export function MenuList({
         reachGoal("cafe_order_submit");
         if (customerEmail) writeStoredEmail(customerEmail);
 
-        const confirmationUrl: string | undefined = data.data?.payment?.confirmationUrl;
+        const confirmationUrl: string | undefined =
+          data.data?.payment?.confirmationUrl;
         if (confirmationUrl) {
           // ЮKassa hosted-страница: СБП или карта — выбор там. Корзину в
           // localStorage НЕ чистим: отменённая оплата = повтор в два тапа.
@@ -241,7 +304,9 @@ export function MenuList({
         }
 
         // Оплата на кассе (ЮKassa не настроена или временно недоступна).
-        const orderNumber: string = String(data.data?.id ?? "").slice(-6).toUpperCase();
+        const orderNumber: string = String(data.data?.id ?? "")
+          .slice(-6)
+          .toUpperCase();
         setCart([]);
         setDeliveryTo("");
         setComment("");
@@ -258,14 +323,21 @@ export function MenuList({
             text: "Часть позиций стала недоступна — обновите страницу и соберите корзину заново",
           });
         } else if (res.status === 429) {
-          setMessage({ type: "error", text: "Слишком много запросов. Подождите минуту." });
+          setMessage({
+            type: "error",
+            text: "Слишком много запросов. Подождите минуту.",
+          });
         } else {
-          setMessage({ type: "error", text: data.error?.message ?? "Ошибка при создании заказа" });
+          setMessage({
+            type: "error",
+            text: data.error?.message ?? "Ошибка при создании заказа",
+          });
         }
       }
     } catch {
       setMessage({ type: "error", text: "Ошибка сети" });
     } finally {
+      pending.current = false;
       setIsOrdering(false);
     }
   }
@@ -274,241 +346,373 @@ export function MenuList({
 
   return (
     <>
-    {/* Mobile sticky cart bar */}
-    {cart.length > 0 && (
-      <div className="fixed bottom-0 inset-x-0 z-40 lg:hidden bg-white border-t border-zinc-200 shadow-[0_-4px_12px_rgba(0,0,0,0.08)] px-4 py-3">
-        <div className="max-w-6xl mx-auto flex items-center justify-between gap-4">
-          <div>
-            <p className="text-sm font-semibold text-zinc-900">{totalAmount} ₽</p>
-            <p className="text-xs text-zinc-500">{totalItems} позиц.</p>
+      {/* Mobile sticky cart bar */}
+      {cart.length > 0 && (
+        <div className="fixed bottom-0 inset-x-0 z-40 lg:hidden bg-white border-t border-zinc-200 shadow-[0_-4px_12px_rgba(0,0,0,0.08)] px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+          <div className="max-w-6xl mx-auto flex items-center justify-between gap-4">
+            <div>
+              <p className="text-sm font-semibold text-zinc-900">
+                {totalAmount} ₽
+              </p>
+              <p className="text-xs text-zinc-500">{totalItems} позиц.</p>
+            </div>
+            <Button size="sm" onClick={scrollToCart}>
+              {paymentsEnabled ? "К оплате →" : "Перейти к заказу →"}
+            </Button>
           </div>
-          <Button size="sm" onClick={scrollToCart}>
-            {paymentsEnabled ? "К оплате →" : "Перейти к заказу →"}
-          </Button>
         </div>
-      </div>
-    )}
-    <div className="grid grid-cols-1 gap-8 lg:grid-cols-3">
-      {/* Menu */}
-      <div className="lg:col-span-2">
-        {/* Category filter */}
-        <div className="flex flex-wrap gap-2 mb-6">
-          <button
-            onClick={() => setActiveCategory(null)}
-            className={`px-4 py-2.5 rounded-full text-sm font-medium transition-colors min-h-[44px] ${
-              !activeCategory
-                ? "bg-blue-600 text-white"
-                : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200"
-            }`}
-          >
-            Все
-          </button>
-          {categories.map((cat) => (
+      )}
+      <div className="pb-24 lg:pb-0">
+        {/* Menu */}
+        <div>
+          <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+            <label className="grid min-w-0 flex-1 gap-2 text-sm font-medium">
+              Поиск в меню
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Название блюда или напитка"
+                className="min-h-11 w-full rounded-xl border border-zinc-300 px-4 text-base"
+              />
+            </label>
             <button
-              key={cat}
-              onClick={() => setActiveCategory(cat)}
+              id="cart"
+              type="button"
+              onClick={scrollToCart}
+              className="min-h-11 rounded-xl bg-blue-600 px-5 text-sm font-medium text-white"
+            >
+              Корзина · {totalItems} · {totalAmount} ₽
+            </button>
+          </div>
+          {/* Category filter */}
+          <div className="flex flex-wrap gap-2 mb-6">
+            <button
+              aria-pressed={!activeCategory}
+              onClick={() => setActiveCategory(null)}
               className={`px-4 py-2.5 rounded-full text-sm font-medium transition-colors min-h-[44px] ${
-                activeCategory === cat
+                !activeCategory
                   ? "bg-blue-600 text-white"
                   : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200"
               }`}
             >
-              {cat}
+              Все
             </button>
-          ))}
-        </div>
+            {categories.map((cat) => (
+              <button
+                key={cat}
+                aria-pressed={activeCategory === cat}
+                onClick={() => setActiveCategory(cat)}
+                className={`px-4 py-2.5 rounded-full text-sm font-medium transition-colors min-h-[44px] ${
+                  activeCategory === cat
+                    ? "bg-blue-600 text-white"
+                    : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200"
+                }`}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
 
-        {/* Items */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          {filtered.map((item) => (
-            <Card key={item.id} className="overflow-hidden">
-              {item.imageUrl && (
-                <div className="relative aspect-[16/9] bg-zinc-100">
-                  <Image
-                    src={item.imageUrl}
-                    alt={item.name}
-                    fill
-                    sizes="(max-width: 640px) 100vw, 33vw"
-                    className="object-cover"
-                    unoptimized
-                  />
-                </div>
-              )}
-              <CardContent>
-                <div className="flex items-start justify-between gap-2">
-                  <h3 className="text-lg font-semibold text-zinc-900">{item.name}</h3>
-                  <Badge variant="info">{item.category}</Badge>
-                </div>
-                {item.description && (
-                  <p className="mt-1 text-sm text-zinc-500">{item.description}</p>
+          {filtered.length === 0 && (
+            <p role="status" className="mb-6 text-zinc-600">
+              Ничего не найдено. Измените поиск или выберите другую категорию.
+            </p>
+          )}
+          {/* Items */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {filtered.map((item) => (
+              <Card key={item.id} className="overflow-hidden">
+                {item.imageUrl && (
+                  <div className="relative aspect-[16/9] bg-zinc-100">
+                    <Image
+                      src={item.imageUrl}
+                      alt={item.name}
+                      fill
+                      sizes="(max-width: 640px) 100vw, 33vw"
+                      className="object-cover"
+                      unoptimized
+                    />
+                  </div>
                 )}
-                <div className="mt-3 flex items-center justify-between">
-                  <span className="font-medium text-zinc-900">
-                    {Number(item.price)} ₽
-                  </span>
-                  <Button size="sm" onClick={() => addToCart(item)}>
-                    В корзину
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
-          ))}
-        </div>
-      </div>
-
-      {/* Cart */}
-      <div ref={cartRef} id="cart" className="scroll-mt-24">
-        <Card>
-          <CardContent>
-            <h3 className="text-lg font-semibold text-zinc-900 mb-4">Корзина</h3>
-
-            {success && (
-              <div className="mb-4 rounded-xl border border-green-200 bg-green-50 p-4 text-center">
-                <p className="text-sm text-green-700">Заказ создан!</p>
-                <p className="mt-1 text-3xl font-bold tracking-widest text-green-800">
-                  {success.orderNumber}
-                </p>
-                <p className="mt-2 text-sm text-green-700">
-                  Назовите номер на кассе и оплатите там.
-                </p>
-              </div>
-            )}
-
-            {cart.length === 0 ? (
-              !success && <p className="text-sm text-zinc-400">Корзина пуста</p>
-            ) : (
-              <>
-                <div className="space-y-3">
-                  {cart.map((c) => (
-                    <div key={c.menuItem.id} className="flex items-center justify-between text-sm">
-                      <div className="flex-1">
-                        <p className="text-zinc-900">{c.menuItem.name}</p>
-                        <p className="text-zinc-500">
-                          {Number(c.menuItem.price)} ₽ × {c.quantity}
-                        </p>
-                      </div>
+                <CardContent>
+                  <div className="flex items-start justify-between gap-2">
+                    <h3 className="text-lg font-semibold text-zinc-900">
+                      {item.name}
+                    </h3>
+                    <Badge variant="info">{item.category}</Badge>
+                  </div>
+                  {item.description && (
+                    <p className="mt-1 text-sm text-zinc-500">
+                      {item.description}
+                    </p>
+                  )}
+                  <div className="mt-3 flex items-center justify-between">
+                    <span className="font-medium text-zinc-900">
+                      {Number(item.price)} ₽
+                    </span>
+                    {cart.some((entry) => entry.menuItem.id === item.id) ? (
                       <div className="flex items-center gap-2">
                         <button
-                          onClick={() => removeFromCart(c.menuItem.id)}
-                          className="w-9 h-9 rounded bg-zinc-100 text-zinc-600 hover:bg-zinc-200 text-sm flex items-center justify-center"
+                          type="button"
+                          aria-label={`Уменьшить количество: ${item.name}`}
+                          onClick={() => removeFromCart(item.id)}
+                          className="h-11 w-11 rounded-lg bg-zinc-100"
                         >
                           −
                         </button>
-                        <span className="text-zinc-900 w-5 text-center">{c.quantity}</span>
+                        <span
+                          aria-live="polite"
+                          className="min-w-5 text-center font-medium"
+                        >
+                          {
+                            cart.find((entry) => entry.menuItem.id === item.id)
+                              ?.quantity
+                          }
+                        </span>
                         <button
-                          onClick={() => addToCart(c.menuItem)}
-                          className="w-9 h-9 rounded bg-zinc-100 text-zinc-600 hover:bg-zinc-200 text-sm flex items-center justify-center"
+                          type="button"
+                          aria-label={`Увеличить количество: ${item.name}`}
+                          disabled={
+                            cart.find((entry) => entry.menuItem.id === item.id)
+                              ?.quantity === 99
+                          }
+                          onClick={() => addToCart(item)}
+                          className="h-11 w-11 rounded-lg bg-zinc-100 disabled:opacity-40"
                         >
                           +
                         </button>
                       </div>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="mt-4 pt-4 border-t border-zinc-100">
-                  <div className="flex justify-between font-semibold text-zinc-900">
-                    <span>Итого</span>
-                    <span>{totalAmount} ₽</span>
-                  </div>
-                </div>
-
-                <div className="mt-4 space-y-3">
-                  {paymentsEnabled && receiptsRequired && (
-                    <div>
-                      <input
-                        type="email"
-                        inputMode="email"
-                        autoComplete="email"
-                        autoCapitalize="off"
-                        spellCheck={false}
-                        placeholder="Email для чека"
-                        value={email}
-                        onChange={(e) => {
-                          setEmail(e.target.value);
-                          setEmailError(null);
-                        }}
-                        className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 ${
-                          emailError
-                            ? "border-red-400 focus:ring-red-500"
-                            : "border-zinc-300 focus:ring-blue-500"
-                        }`}
-                      />
-                      <p
-                        className={`mt-1 text-xs ${
-                          emailError ? "text-red-600" : "text-zinc-400"
-                        }`}
+                    ) : (
+                      <Button
+                        className="min-h-11"
+                        size="sm"
+                        aria-label={`В корзину: ${item.name}`}
+                        onClick={() => addToCart(item)}
                       >
-                        {emailError ?? "Сюда придёт электронный чек об оплате"}
-                      </p>
-                    </div>
-                  )}
+                        В корзину
+                      </Button>
+                    )}
+                  </div>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        </div>
 
-                  {/* Самовывоз у стойки — самый частый сценарий, поэтому поля
-                      доставки свёрнуты: пустой deliveryTo = заказ сразу
-                      DELIVERED после оплаты, персонал ничего не нажимает. */}
-                  {showDelivery ? (
-                    <div className="space-y-3">
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        placeholder="Номер офиса"
-                        value={deliveryTo}
-                        onChange={(e) => setDeliveryTo(e.target.value)}
-                        className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                        autoFocus
-                      />
-                      <input
-                        type="text"
-                        placeholder="Комментарий (необязательно)"
+        {/* Cart */}
+        {cartOpen && (
+          <Dialog title="Корзина" busy={isOrdering} onClose={closeCart} wide>
+            <fieldset disabled={isOrdering} className="min-w-0">
+              {success && (
+                <div className="mb-4 rounded-xl border border-green-200 bg-green-50 p-4 text-center">
+                  <p className="text-sm text-green-700">Заказ создан!</p>
+                  <p className="mt-1 text-3xl font-bold tracking-widest text-green-800">
+                    {success.orderNumber}
+                  </p>
+                  <p className="mt-2 text-sm text-green-700">
+                    Назовите номер на кассе и оплатите там.
+                  </p>
+                </div>
+              )}
+
+              {cart.length === 0 ? (
+                !success && (
+                  <p className="text-sm text-zinc-600">Корзина пуста</p>
+                )
+              ) : (
+                <>
+                  <div className="space-y-3">
+                    {cart.map((c) => (
+                      <div
+                        key={c.menuItem.id}
+                        className="flex flex-wrap items-center justify-between gap-3 text-sm"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="text-zinc-900">{c.menuItem.name}</p>
+                          <p className="text-zinc-500">
+                            {Number(c.menuItem.price)} ₽ × {c.quantity}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            aria-label={`Уменьшить количество: ${c.menuItem.name}`}
+                            onClick={() => removeFromCart(c.menuItem.id)}
+                            className="w-11 h-11 rounded bg-zinc-100 text-zinc-600 hover:bg-zinc-200 text-sm flex items-center justify-center"
+                          >
+                            −
+                          </button>
+                          <span className="text-zinc-900 w-5 text-center">
+                            {c.quantity}
+                          </span>
+                          <button
+                            aria-label={`Увеличить количество: ${c.menuItem.name}`}
+                            disabled={c.quantity >= 99}
+                            onClick={() => addToCart(c.menuItem)}
+                            className="w-11 h-11 rounded bg-zinc-100 text-zinc-600 hover:bg-zinc-200 text-sm flex items-center justify-center"
+                          >
+                            +
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="mt-4 pt-4 border-t border-zinc-100">
+                    <div className="flex justify-between font-semibold text-zinc-900">
+                      <span>Итого</span>
+                      <span>{totalAmount} ₽</span>
+                    </div>
+                  </div>
+
+                  <div className="mt-4 space-y-3">
+                    {paymentsEnabled && receiptsRequired && (
+                      <div>
+                        <label
+                          htmlFor="cafe-email"
+                          className="mb-1 block text-sm font-medium"
+                        >
+                          Email для чека
+                        </label>
+                        <input
+                          id="cafe-email"
+                          aria-invalid={Boolean(emailError)}
+                          aria-describedby="cafe-email-help"
+                          type="email"
+                          inputMode="email"
+                          autoComplete="email"
+                          autoCapitalize="off"
+                          spellCheck={false}
+                          placeholder="Email для чека"
+                          value={email}
+                          onChange={(e) => {
+                            setEmail(e.target.value);
+                            setEmailError(null);
+                          }}
+                          className={`w-full rounded-lg border px-3 py-2 text-base focus:outline-none focus:ring-2 ${
+                            emailError
+                              ? "border-red-400 focus:ring-red-500"
+                              : "border-zinc-300 focus:ring-blue-500"
+                          }`}
+                        />
+                        <p
+                          id="cafe-email-help"
+                          className={`mt-1 text-xs ${
+                            emailError ? "text-red-600" : "text-zinc-600"
+                          }`}
+                        >
+                          {emailError ??
+                            "Сюда придёт электронный чек об оплате"}
+                        </p>
+                      </div>
+                    )}
+
+                    <fieldset className="space-y-2">
+                      <legend className="text-sm font-medium">
+                        Как получить заказ
+                      </legend>
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        {[
+                          { value: false, label: "Самовывоз из кафе" },
+                          { value: true, label: "Доставка в офис" },
+                        ].map((option) => (
+                          <label
+                            key={option.label}
+                            className={`flex min-h-12 items-center gap-2 rounded-xl border p-3 text-sm ${showDelivery === option.value ? "border-blue-600 bg-blue-50" : "border-zinc-200"}`}
+                          >
+                            <input
+                              type="radio"
+                              name="cafe-delivery"
+                              checked={showDelivery === option.value}
+                              onChange={() => {
+                                setShowDelivery(option.value);
+                                setDeliveryError("");
+                              }}
+                            />
+                            {option.label}
+                          </label>
+                        ))}
+                      </div>
+                    </fieldset>
+                    {showDelivery && (
+                      <label
+                        className="grid gap-1 text-sm font-medium"
+                        htmlFor="cafe-office"
+                      >
+                        Корпус и номер офиса
+                        <input
+                          id="cafe-office"
+                          type="text"
+                          autoComplete="off"
+                          maxLength={200}
+                          placeholder="Например, корпус 2, офис 201"
+                          value={deliveryTo}
+                          aria-invalid={Boolean(deliveryError)}
+                          aria-describedby="cafe-delivery-error"
+                          onChange={(e) => {
+                            setDeliveryTo(e.target.value);
+                            setDeliveryError("");
+                          }}
+                          className="min-h-11 w-full rounded-lg border border-zinc-300 px-3 text-base"
+                        />
+                      </label>
+                    )}
+                    {deliveryError && (
+                      <p
+                        id="cafe-delivery-error"
+                        role="alert"
+                        className="text-sm text-red-700"
+                      >
+                        {deliveryError}
+                      </p>
+                    )}
+                    <label className="grid gap-1 text-sm font-medium">
+                      Комментарий (необязательно)
+                      <textarea
+                        rows={2}
+                        maxLength={1000}
                         value={comment}
                         onChange={(e) => setComment(e.target.value)}
-                        className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        className="w-full rounded-lg border border-zinc-300 p-3 text-base"
                       />
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setShowDelivery(true)}
-                      className="text-sm text-blue-600 hover:text-blue-700 hover:underline"
+                    </label>
+
+                    <Button
+                      className="w-full"
+                      onClick={submitOrder}
+                      disabled={isOrdering}
                     >
-                      + Принести в офис
-                    </button>
-                  )}
+                      {isOrdering
+                        ? "Оформление..."
+                        : paymentsEnabled
+                          ? `Оплатить ${totalAmount} ₽ — СБП или карта`
+                          : "Оформить заказ"}
+                    </Button>
+                    {paymentsEnabled && (
+                      <p className="text-center text-xs text-zinc-600">
+                        Оплата на защищённой странице ЮKassa
+                      </p>
+                    )}
+                  </div>
+                </>
+              )}
 
-                  <Button
-                    className="w-full"
-                    onClick={submitOrder}
-                    disabled={isOrdering}
-                  >
-                    {isOrdering
-                      ? "Оформление..."
-                      : paymentsEnabled
-                        ? `Оплатить ${totalAmount} ₽ — СБП или карта`
-                        : "Оформить заказ"}
-                  </Button>
-                  {paymentsEnabled && (
-                    <p className="text-center text-xs text-zinc-400">
-                      Оплата на защищённой странице ЮKassa
-                    </p>
-                  )}
-                </div>
-              </>
-            )}
-
-            {message && (
-              <p
-                className={`mt-3 text-sm ${
-                  message.type === "success" ? "text-green-600" : "text-red-600"
-                }`}
-              >
-                {message.text}
-              </p>
-            )}
-          </CardContent>
-        </Card>
+              {message && (
+                <p
+                  role="alert"
+                  className={`mt-3 text-sm ${
+                    message.type === "success"
+                      ? "text-green-600"
+                      : "text-red-600"
+                  }`}
+                >
+                  {message.text}
+                </p>
+              )}
+            </fieldset>
+          </Dialog>
+        )}
       </div>
-    </div>
     </>
   );
 }

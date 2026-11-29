@@ -3,7 +3,7 @@
 :root {
   --background: #ffffff;
   --foreground: #1d1d1f;
-  --secondary: #86868b;
+  --secondary: #6e6e73;
   --surface: #f5f5f7;
   --accent: #0071e3;
   --border: rgba(0, 0, 0, 0.08);
@@ -417,5 +417,13 @@ body {
     color: #000;
     border-top: 1px solid #000;
     padding-top: 2pt;
+  }
+}
+
+/* Keep form fields legible and avoid iOS auto-zoom in the booking and checkout flows. */
+@media (max-width: 767px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]), select, textarea {
+    min-height: 44px;
+    font-size: max(1rem, 16px);
   }
 }

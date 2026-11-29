@@ -20,7 +20,7 @@ export type NavItem = {
 export type ParkContext = "delovoy" | "nedelovoy";
 
 export const ALL_NAVIGATION: NavItem[] = [
-  { label: "Дашборд", href: "/admin/dashboard", icon: "📊", section: "dashboard" },
+  { label: "Рабочий день", href: "/admin/dashboard", icon: "📊", section: "dashboard" },
   { label: "Барбекю Парк", href: "/admin/gazebos", icon: "🏕", section: "gazebos" },
   { label: "Плей Парк", href: "/admin/ps-park", icon: "🎮", section: "ps-park" },
   { label: "Кафе", href: "/admin/cafe", icon: "☕", section: "cafe" },
