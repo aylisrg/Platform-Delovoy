@@ -53,6 +53,8 @@ export function TimelineGrid({ initialData, initialDate }: TimelineGridProps) {
   const [date, setDate] = useState(initialDate);
   const [data, setData] = useState(initialData);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const timelineRequest = useRef(0);
   const [popover, setPopover] = useState<PopoverState>(null);
   const [selectedBooking, setSelectedBooking] = useState<TimelineBooking | null>(null);
   const [selectedResourceOverride, setSelectedResourceOverride] = useState<ResourceOverride>(null);
@@ -97,16 +99,24 @@ export function TimelineGrid({ initialData, initialDate }: TimelineGridProps) {
   }, [date, openHour, closeHour]);
 
   const loadTimeline = useCallback(async (newDate: string) => {
+    if (!newDate) return;
+    const request = ++timelineRequest.current;
     setDate(newDate);
     setLoading(true);
+    setLoadError(false);
+    setSelectedBooking(null);
+    setPopover(null);
+    setSelectedResourceOverride(null);
+    setShowPrint(false);
     try {
       const res = await fetch(`/api/ps-park/timeline?date=${newDate}`);
       const json = await res.json();
-      if (json.success) setData(json.data);
+      if (res.ok === false || !json.success) throw new Error("Timeline unavailable");
+      if (request === timelineRequest.current) setData(json.data);
     } catch {
-      // keep old data on failure
+      if (request === timelineRequest.current) setLoadError(true);
     } finally {
-      setLoading(false);
+      if (request === timelineRequest.current) setLoading(false);
     }
   }, []);
 
@@ -234,6 +244,7 @@ export function TimelineGrid({ initialData, initialDate }: TimelineGridProps) {
             <button
               type="button"
               onClick={() => setShowPrint(true)}
+              disabled={loading || loadError}
               className="text-xs text-zinc-500 hover:text-zinc-700 font-medium transition-colors"
             >
               Печать
@@ -257,7 +268,14 @@ export function TimelineGrid({ initialData, initialDate }: TimelineGridProps) {
         />
       )}
 
-      {view === "day" && (
+      {view === "day" && loadError && (
+        <div role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+          <p>Не удалось загрузить расписание на выбранную дату.</p>
+          <button onClick={() => loadTimeline(date)} className="mt-2 underline">Повторить загрузку</button>
+        </div>
+      )}
+
+      {view === "day" && !loading && !loadError && (
       <div className="rounded-xl border border-zinc-200 overflow-hidden" ref={gridRef}>
         {/* Header row: hours */}
         <div className="flex border-b border-zinc-200 bg-zinc-50">

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-vi.mock("@/components/admin/telephony/summary-card", () => ({ TelephonySummaryCard: () => null }));
+vi.mock("@/lib/redis", () => ({ redis: {}, redisAvailable: false }));
 
 const mockModuleCount = vi.fn();
 const mockBookingCount = vi.fn();
@@ -13,7 +13,7 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 
-import { getDashboardStats } from "../page";
+import { getDashboardStats } from "../service";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -28,7 +28,7 @@ describe("getDashboardStats", () => {
     mockBookingCount.mockResolvedValueOnce(3).mockResolvedValueOnce(2);
     mockOrderCount.mockResolvedValueOnce(7);
 
-    const stats = await getDashboardStats();
+    const stats = await getDashboardStats(["modules", "gazebos", "ps-park", "cafe"]);
 
     expect(stats).toEqual({
       activeModules: 5,
@@ -41,7 +41,7 @@ describe("getDashboardStats", () => {
   });
 
   it("исключает soft-deleted брони из bookingsToday (issue #660, тот же баг что #489/#557/#620/#650)", async () => {
-    await getDashboardStats();
+    await getDashboardStats(["modules", "gazebos", "ps-park", "cafe"]);
 
     expect(mockBookingCount).toHaveBeenCalledTimes(2);
     for (const call of mockBookingCount.mock.calls) {
@@ -52,25 +52,38 @@ describe("getDashboardStats", () => {
   });
 
   it("исключает soft-deleted заказы из ordersToday (issue #650, тот же баг что #489/#557/#620)", async () => {
-    await getDashboardStats();
+    await getDashboardStats(["modules", "gazebos", "ps-park", "cafe"]);
 
     expect(mockOrderCount).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ deletedAt: null }) })
     );
   });
 
-  it("возвращает нулевую статистику при ошибке БД", async () => {
+  it("отличает ошибку БД от нулевых показателей", async () => {
     mockOrderCount.mockRejectedValueOnce(new Error("db down"));
 
-    const stats = await getDashboardStats();
+    const stats = await getDashboardStats(["modules", "gazebos", "ps-park", "cafe"]);
 
-    expect(stats).toEqual({
-      activeModules: 0,
-      totalModules: 0,
-      bookingsToday: 0,
-      gazeboBookingsToday: 0,
-      psParkBookingsToday: 0,
-      ordersToday: 0,
-    });
+    expect(stats).toBeNull();
   });
+});
+
+it("считает календарные брони и заказы в московские сутки, включая границу года", async () => {
+  await getDashboardStats(["gazebos", "cafe"], new Date("2026-12-31T21:01:00Z"));
+  expect(mockBookingCount).toHaveBeenCalledWith({ where: {
+    moduleSlug: "gazebos", date: { gte: new Date("2027-01-01T00:00:00Z"), lt: new Date("2027-01-02T00:00:00Z") },
+    status: { not: "CANCELLED" }, deletedAt: null,
+  } });
+  expect(mockOrderCount).toHaveBeenCalledWith({ where: {
+    createdAt: { gte: new Date("2026-12-31T21:00:00Z"), lt: new Date("2027-01-01T21:00:00Z") },
+    status: { not: "CANCELLED" }, deletedAt: null,
+  } });
+});
+
+it("не запрашивает показатели недоступных разделов", async () => {
+  mockOrderCount.mockResolvedValue(7);
+  const stats = await getDashboardStats(["dashboard", "cafe"]);
+  expect(mockModuleCount).not.toHaveBeenCalled();
+  expect(mockBookingCount).not.toHaveBeenCalled();
+  expect(stats).toMatchObject({ activeModules: null, totalModules: null, gazeboBookingsToday: null, psParkBookingsToday: null, ordersToday: 7 });
 });

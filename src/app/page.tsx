@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Navbar } from "@landing/components/navbar";
 import { HeroSectionWithVideo } from "@landing/components/hero-section-with-video";
 import { OfficesSection } from "@landing/components/offices-section";
+import { getPublicOffices } from "@/modules/rental/service";
 import { ServicesSection } from "@landing/components/services-section";
 import { AdvantagesSection } from "@landing/components/advantages-section";
 import { ReviewsSection } from "@landing/components/reviews-section";
@@ -10,6 +11,8 @@ import { Footer } from "@landing/components/footer";
 import { FadeInSection } from "@/components/ui/fade-in-section";
 import { PARK_LOCATION } from "@/lib/park-location";
 import { PUBLIC_CONTACTS } from "@/lib/public-contacts";
+
+export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "Деловой Парк — Бизнес-парк в Селятино",
@@ -116,7 +119,9 @@ const jsonLd = {
   },
 };
 
-export default function Home() {
+export default async function Home() {
+  const offices = await getPublicOffices();
+  const availableCount = offices?.filter((office) => office.status === "AVAILABLE").length ?? null;
   return (
     <>
       <script
@@ -126,7 +131,7 @@ export default function Home() {
       <div className="bg-white min-h-screen">
         <Navbar />
         <HeroSectionWithVideo />
-        <OfficesSection />
+        <OfficesSection availableCount={availableCount} />
         <FadeInSection delay={0}>
           <ServicesSection />
         </FadeInSection>

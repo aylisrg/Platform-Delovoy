@@ -13,12 +13,12 @@ export function DarkDateNavigator({ currentDate, onChange }: Props) {
 
   function shiftDate(days: number) {
     const d = new Date(currentDate);
-    d.setDate(d.getDate() + days);
+    d.setUTCDate(d.getUTCDate() + days);
     onChange(d.toISOString().split("T")[0]);
   }
 
   function formatDisplayDate(dateStr: string) {
-    return formatDate(dateStr + "T00:00:00");
+    return formatDate(dateStr);
   }
 
   return (
@@ -37,6 +37,7 @@ export function DarkDateNavigator({ currentDate, onChange }: Props) {
       <div className="flex items-center gap-1">
         <button
           onClick={() => shiftDate(-1)}
+          aria-label="Предыдущий день"
           className="rounded-lg px-2 py-1.5 text-sm text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 transition-colors"
         >
           &larr;
@@ -46,6 +47,7 @@ export function DarkDateNavigator({ currentDate, onChange }: Props) {
         </span>
         <button
           onClick={() => shiftDate(1)}
+          aria-label="Следующий день"
           className="rounded-lg px-2 py-1.5 text-sm text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 transition-colors"
         >
           &rarr;
@@ -54,8 +56,9 @@ export function DarkDateNavigator({ currentDate, onChange }: Props) {
 
       <input
         type="date"
+        aria-label="Дата бронирования"
         value={currentDate}
-        onChange={(e) => onChange(e.target.value)}
+        onChange={(e) => { if (e.target.value) onChange(e.target.value); }}
         className="rounded-lg border border-zinc-700 bg-zinc-800 text-zinc-200 px-2 py-1 text-sm focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500"
       />
     </div>

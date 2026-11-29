@@ -120,7 +120,7 @@ export function HeroSectionWithVideo() {
             href="#offices"
             className="inline-flex items-center justify-center bg-[#0071e3] hover:bg-[#0077ED] text-white font-medium text-[15px] px-8 py-4 rounded-full transition-all font-[family-name:var(--font-inter)]"
           >
-            Записаться в лист ожидания
+            Посмотреть офисы
           </a>
           <a
             href="#services"

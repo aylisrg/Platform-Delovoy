@@ -14,7 +14,7 @@ import { ShiftPanel } from "@/components/admin/ps-park/shift-panel";
 import { ActiveSessionsPanel } from "@/components/admin/ps-park/active-sessions-panel";
 import { getTimeline, getActiveSessions } from "@/modules/ps-park/service";
 import { getBookingPaymentSummaries } from "@/modules/payments/service";
-import { formatDate as formatDateUnified, formatTime as formatTimeUnified } from "@/lib/format";
+import { formatDate as formatDateUnified, formatTime as formatTimeUnified, toISODate } from "@/lib/format";
 import { CallButton } from "@/components/admin/telephony/call-button";
 import { RecentBookingsTable, type RecentBooking } from "@/components/admin/ps-park/recent-bookings-table";
 
@@ -57,9 +57,8 @@ function getClientDisplay(b: {
 }
 
 export default async function PSParkManagerPage() {
-  const now = new Date();
-  const today = new Date(now.toISOString().split("T")[0]);
-  const todayStr = today.toISOString().split("T")[0];
+  const todayStr = toISODate(new Date());
+  const today = new Date(todayStr);
 
   const [
     resources,

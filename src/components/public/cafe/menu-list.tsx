@@ -357,7 +357,7 @@ export function MenuList({
       </div>
 
       {/* Cart */}
-      <div ref={cartRef}>
+      <div ref={cartRef} id="cart" className="scroll-mt-24">
         <Card>
           <CardContent>
             <h3 className="text-lg font-semibold text-zinc-900 mb-4">Корзина</h3>

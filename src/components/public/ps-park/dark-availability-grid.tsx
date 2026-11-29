@@ -22,6 +22,8 @@ export function DarkAvailabilityGrid({ initialAvailability, initialDate, offer }
   const [date, setDate] = useState(initialDate);
   const [availability, setAvailability] = useState(initialAvailability);
   const [loading, setLoading] = useState(false);
+  const [availabilityError, setAvailabilityError] = useState(false);
+  const availabilityRequest = useRef(0);
 
   const [selectedResourceId, setSelectedResourceId] = useState<string | null>(null);
   const [selectedSlots, setSelectedSlots] = useState<string[]>([]);
@@ -30,19 +32,24 @@ export function DarkAvailabilityGrid({ initialAvailability, initialDate, offer }
   const slotSelectedFired = useRef(false);
 
   const loadAvailability = useCallback(async (newDate: string) => {
+    if (!newDate) return;
+    const request = ++availabilityRequest.current;
     setDate(newDate);
     setLoading(true);
+    setAvailability([]);
+    setAvailabilityError(false);
     setSelectedResourceId(null);
     setSelectedSlots([]);
     setError(null);
     try {
       const res = await fetch(`/api/ps-park/availability?date=${newDate}`);
       const data = await res.json();
-      if (data.success) setAvailability(data.data);
+      if (res.ok === false || !data.success) throw new Error("Availability unavailable");
+      if (request === availabilityRequest.current) setAvailability(data.data);
     } catch {
-      // keep old data
+      if (request === availabilityRequest.current) setAvailabilityError(true);
     } finally {
-      setLoading(false);
+      if (request === availabilityRequest.current) setLoading(false);
     }
   }, []);
 
@@ -80,7 +87,7 @@ export function DarkAvailabilityGrid({ initialAvailability, initialDate, offer }
   }
 
   async function submitBooking() {
-    if (submitting.current || !offer || !acceptOffer || !selectedResourceId || selectedSlots.length === 0) return;
+    if (loading || availabilityError || submitting.current || !offer || !acceptOffer || !selectedResourceId || selectedSlots.length === 0) return;
     const sorted = [...selectedSlots].sort();
     const resource = availability.find((a) => a.resource.id === selectedResourceId);
     const lastSlot = resource?.slots.find((s) => s.startTime === sorted[sorted.length - 1]);
@@ -128,6 +135,15 @@ export function DarkAvailabilityGrid({ initialAvailability, initialDate, offer }
             <span className="text-xs text-zinc-500 animate-pulse">Загрузка...</span>
           )}
         </div>
+
+        <p className="text-xs text-zinc-400">Время сеансов — московское (МСК)</p>
+
+        {availabilityError && (
+          <div role="alert" className="rounded-xl border border-red-400/40 p-4 text-sm text-red-300">
+            <p>Не удалось загрузить расписание на выбранную дату.</p>
+            <button onClick={() => loadAvailability(date)} className="mt-2 underline">Повторить загрузку</button>
+          </div>
+        )}
 
         {error && (
           <p className="text-sm text-red-400">{error}</p>

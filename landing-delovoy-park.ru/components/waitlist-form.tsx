@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-export function WaitlistForm() {
+export function WaitlistForm({ waiting = true }: { waiting?: boolean }) {
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [status, setStatus] = useState<"idle" | "loading" | "success" | "error">("idle");
@@ -15,7 +15,7 @@ export function WaitlistForm() {
       const res = await fetch("/api/rental/inquiries", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, phone, message: "Лист ожидания (нет свободных офисов)" }),
+        body: JSON.stringify({ name, phone, message: waiting ? "Лист ожидания (нет свободных офисов)" : "Заявка на подбор офиса с главной" }),
       });
 
       if (res.ok) {
@@ -38,7 +38,7 @@ export function WaitlistForm() {
           Заявка принята
         </p>
         <p className="text-[#86868b] text-sm font-[family-name:var(--font-inter)] mt-2">
-          Мы свяжемся с вами, как только появится свободный офис
+          {waiting ? "Мы свяжемся с вами, как только появится свободный офис" : "Мы свяжемся с вами, чтобы подобрать офис"}
         </p>
       </div>
     );
@@ -69,7 +69,7 @@ export function WaitlistForm() {
         disabled={status === "loading"}
         className="w-full bg-[#0071e3] hover:bg-[#0077ED] text-white font-medium text-sm py-3 rounded-full transition-all disabled:opacity-50 font-[family-name:var(--font-inter)]"
       >
-        {status === "loading" ? "Отправка..." : "Записаться в лист ожидания"}
+        {status === "loading" ? "Отправка..." : waiting ? "Записаться в лист ожидания" : "Оставить заявку"}
       </button>
       {status === "error" && (
         <p className="text-red-500 text-xs text-center font-[family-name:var(--font-inter)]">

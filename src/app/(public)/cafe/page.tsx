@@ -108,7 +108,7 @@ export default async function CafePage() {
         dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
       />
       <div className="min-h-screen bg-zinc-50">
-        <Navbar />
+        <Navbar action={{ href: "#cart", label: "Корзина" }} />
         <div className="pt-14">
           <header className="bg-white border-b border-zinc-200">
             <div className="max-w-6xl mx-auto px-4 py-8">
