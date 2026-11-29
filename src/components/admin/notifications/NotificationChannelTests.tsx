@@ -1,5 +1,6 @@
 "use client";
 
+import { SendPreviewButton } from "./send-preview-button";
 import { useState, useEffect, useCallback } from "react";
 
 type RoutingRule = {
@@ -110,7 +111,7 @@ function ChannelRowCard({
   row: ChannelRow;
   testing: boolean;
   result: TestResult | null;
-  onTest: (row: ChannelRow) => void;
+  onTest: (row: ChannelRow) => Promise<void>;
   saving: boolean;
   enabledError?: string;
   onToggleEnabled: (row: ChannelRow, next: boolean) => void;
@@ -187,14 +188,7 @@ function ChannelRowCard({
               label={`Включить/выключить уведомления: ${row.label}`}
             />
           </div>
-          <button
-            onClick={() => onTest(row)}
-            disabled={testing || !row.canTest}
-            className="rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-50 disabled:opacity-40"
-            title="Отправить тестовое сообщение в этот канал"
-          >
-            {testing ? "..." : "Тест"}
-          </button>
+          <SendPreviewButton label={row.label} destination={row.destination ?? "Не указан"} disabled={testing || !row.canTest} onSend={() => onTest(row)} />
         </div>
       </div>
 

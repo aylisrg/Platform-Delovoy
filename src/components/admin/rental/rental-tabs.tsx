@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useUrlState, updateUrlState } from "@/hooks/use-url-state";
 
 type Tab = "overview" | "pipeline" | "tenants" | "offices" | "contracts";
 
@@ -17,7 +17,8 @@ export function RentalTabs({
 }: {
   children: Record<Tab, React.ReactNode>;
 }) {
-  const [active, setActive] = useState<Tab>("overview");
+  const query = useUrlState();
+  const active = tabs.find((tab) => tab.id === query.get("tab"))?.id ?? "overview";
 
   return (
     <div className="min-w-0">
@@ -25,7 +26,7 @@ export function RentalTabs({
         {tabs.map((tab) => (
           <button
             key={tab.id}
-            onClick={() => setActive(tab.id)}
+            onClick={() => updateUrlState({ tab: tab.id })}
             aria-pressed={active === tab.id}
             className={`shrink-0 whitespace-nowrap px-4 py-2.5 text-sm font-medium transition-colors relative ${
               active === tab.id

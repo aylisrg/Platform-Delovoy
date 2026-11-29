@@ -1,4 +1,6 @@
 "use client";
+import { useScheduleUrl } from "@/hooks/use-schedule-url";
+import { updateUrlState } from "@/hooks/use-url-state";
 
 import { useCallback, useRef, useState } from "react";
 import { DateNavigator } from "@/components/admin/shared/date-navigator";
@@ -45,6 +47,7 @@ export function MobileTimeline({ initialData, initialDate }: Props) {
   const loadTimeline = useCallback(async (newDate: string) => {
     if (!newDate) return;
     const request = ++timelineRequest.current;
+    updateUrlState({ date: newDate });
     setDate(newDate);
     setLoading(true);
     setLoadError(false);
@@ -61,6 +64,7 @@ export function MobileTimeline({ initialData, initialDate }: Props) {
       if (request === timelineRequest.current) setLoading(false);
     }
   }, []);
+  useScheduleUrl(date, initialDate, loadTimeline);
 
   function getResourceBookings(resourceId: string) {
     return data.bookings

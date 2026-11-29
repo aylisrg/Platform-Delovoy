@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
+import Link from "next/link";
 import Image from "next/image";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -372,7 +373,7 @@ export function UsersList({ filterRole }: { filterRole?: "team" | undefined }) {
               {search ? "Ничего не найдено" : "Нет пользователей"}
             </div>
           ) : (
-            <table className="w-full text-sm">
+            <table className="admin-responsive-table w-full text-sm">
               <thead>
                 <tr className="border-b border-zinc-100 bg-zinc-50 text-left text-zinc-500">
                   <th className="px-6 py-3 font-medium">Пользователь</th>
@@ -387,7 +388,7 @@ export function UsersList({ filterRole }: { filterRole?: "team" | undefined }) {
                 {users.map((user) => (
                   <tr key={user.id} className="hover:bg-zinc-50/50 transition-colors">
                     {/* User info */}
-                    <td className="px-6 py-3">
+                    <td data-label="Пользователь" className="px-6 py-3">
                       <div className="flex items-center gap-3">
                         {user.image ? (
                           <Image
@@ -403,14 +404,14 @@ export function UsersList({ filterRole }: { filterRole?: "team" | undefined }) {
                             {(user.name || "?")[0].toUpperCase()}
                           </div>
                         )}
-                        <span className="font-medium text-zinc-900">
+                        <Link href={`/admin/users/${user.id}`} className="font-medium text-blue-700 hover:underline">
                           {user.name || "Без имени"}
-                        </span>
+                        </Link>
                       </div>
                     </td>
 
                     {/* Contacts */}
-                    <td className="px-6 py-3">
+                    <td data-label="Контакты" className="px-6 py-3">
                       <div className="space-y-0.5">
                         {user.email && (
                           <div className="text-zinc-600">{user.email}</div>
@@ -425,12 +426,12 @@ export function UsersList({ filterRole }: { filterRole?: "team" | undefined }) {
                     </td>
 
                     {/* Auth providers */}
-                    <td className="px-6 py-3">
+                    <td data-label="Вход" className="px-6 py-3">
                       <AuthProviderBadges providers={user.authProviders} />
                     </td>
 
                     {/* Role */}
-                    <td className="px-6 py-3">
+                    <td data-label="Роль" className="px-6 py-3">
                       {editingRole === user.id ? (
                         <div className="flex items-center gap-2">
                           <select
@@ -480,12 +481,12 @@ export function UsersList({ filterRole }: { filterRole?: "team" | undefined }) {
                     </td>
 
                     {/* Created at */}
-                    <td className="px-6 py-3 text-zinc-400">
+                    <td data-label="Регистрация" className="px-6 py-3 text-zinc-400">
                       {formatDate(user.createdAt)}
                     </td>
 
                     {/* Actions */}
-                    <td className="px-6 py-3 text-right">
+                    <td data-label="Действия" className="px-6 py-3 text-right">
                       <div className="flex items-center justify-end gap-2">
                         {(user.role === "SUPERADMIN" || user.role === "ADMIN" || user.role === "MANAGER") && (
                           <ReleaseNotifyToggle
@@ -828,8 +829,8 @@ function StatCard({
   color?: string;
 }) {
   return (
-    <div className="rounded-xl border border-zinc-200 bg-white p-4 shadow-sm">
-      <p className="text-xs font-medium text-zinc-500">{label}</p>
+    <div className="min-w-0 rounded-xl border border-zinc-200 bg-white p-3 shadow-sm sm:p-4">
+      <p className="break-words text-xs font-medium text-zinc-500">{label}</p>
       <p className={`mt-1 text-2xl font-bold ${color}`}>{value}</p>
     </div>
   );

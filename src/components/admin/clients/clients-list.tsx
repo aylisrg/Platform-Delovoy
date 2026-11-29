@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ClientForm } from "./client-form";
 import { formatDate } from "@/lib/format";
@@ -44,6 +45,7 @@ export function ClientsList({
   const [debounced, setDebounced] = useState("");
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
   const [showForm, setShowForm] = useState(false);
 
   // Debounce search input
@@ -57,6 +59,7 @@ export function ClientsList({
     let cancelled = false;
     async function load() {
       setLoading(true);
+      setError("");
       const params = new URLSearchParams();
       if (debounced) params.set("search", debounced);
       if (moduleSlug) params.set("moduleSlug", moduleSlug);
@@ -65,16 +68,18 @@ export function ClientsList({
       try {
         const res = await fetch(`/api/clients?${params.toString()}`);
         const json = await res.json();
-        if (!cancelled && json.success) {
+        if (!json.success) throw new Error(json.error?.message ?? "Не удалось загрузить гостей");
+        if (!cancelled) {
           setClients(json.data.clients);
           setTotal(json.data.total);
         }
+      } catch (err) {
+        if (!cancelled) setError(err instanceof Error ? err.message : "Не удалось загрузить гостей");
       } finally {
         if (!cancelled) setLoading(false);
       }
     }
-    // Skip initial render (server-rendered list already there)
-    if (debounced || page > 1) load();
+    void load();
     return () => {
       cancelled = true;
     };
@@ -93,16 +98,17 @@ export function ClientsList({
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <input
           type="search"
+          aria-label="Поиск гостей"
           value={search}
           onChange={(e) => {
             setSearch(e.target.value);
             setPage(1);
           }}
           placeholder="Поиск: имя, телефон, e-mail"
-          className="flex-1 rounded-lg border border-zinc-300 px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none"
+          className="min-w-0 flex-1 rounded-lg border border-zinc-300 px-3 py-2 text-sm focus:border-zinc-500 focus:outline-none"
         />
         {!moduleSlug && (
           <button
@@ -115,6 +121,7 @@ export function ClientsList({
         )}
       </div>
 
+      {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
       {showForm && !moduleSlug && (
         <ClientForm
           mode="create"
@@ -127,7 +134,7 @@ export function ClientsList({
       )}
 
       <div className="rounded-xl border border-zinc-200 overflow-hidden bg-white">
-        <table className="w-full text-sm">
+        <table className="admin-responsive-table w-full text-sm">
           <thead className="bg-zinc-50 text-xs text-zinc-500 uppercase">
             <tr>
               <th className="text-left px-4 py-2.5">Имя</th>
@@ -155,20 +162,20 @@ export function ClientsList({
                 onClick={() => router.push(`/admin/clients/${c.id}`)}
                 className="hover:bg-zinc-50 cursor-pointer"
               >
-                <td className="px-4 py-2.5 text-zinc-900">
-                  {c.name ?? <span className="text-zinc-400">без имени</span>}
+                <td data-label="Клиент" className="px-4 py-2.5 text-zinc-900">
+                  <Link href={`/admin/clients/${c.id}`} className="font-medium text-blue-700 hover:underline">{c.name ?? "Без имени"}</Link>
                 </td>
-                <td className="px-4 py-2.5 text-zinc-700 tabular-nums">
+                <td data-label="Телефон" className="px-4 py-2.5 text-zinc-700 tabular-nums">
                   {c.phone ?? "—"}
                 </td>
-                <td className="px-4 py-2.5 text-zinc-700">{c.email ?? "—"}</td>
-                <td className="px-4 py-2.5 text-right tabular-nums text-zinc-700">
+                <td data-label="Email" className="px-4 py-2.5 text-zinc-700">{c.email ?? "—"}</td>
+                <td data-label="Брони" className="px-4 py-2.5 text-right tabular-nums text-zinc-700">
                   {c.bookingCount}
                 </td>
-                <td className="px-4 py-2.5 text-right tabular-nums font-medium text-zinc-900">
+                <td data-label="Потрачено" className="px-4 py-2.5 text-right tabular-nums font-medium text-zinc-900">
                   {fmtMoney(c.totalSpent)}
                 </td>
-                <td className="px-4 py-2.5 text-zinc-500 text-xs">
+                <td data-label="Последняя активность" className="px-4 py-2.5 text-zinc-500 text-xs">
                   {fmtDate(c.lastActivityAt)}
                 </td>
               </tr>
@@ -177,7 +184,7 @@ export function ClientsList({
         </table>
       </div>
 
-      <div className="flex items-center justify-between text-xs text-zinc-500">
+      <div className="flex flex-wrap gap-3 items-center justify-between text-xs text-zinc-500">
         <span>
           Всего гостей: <span className="font-semibold text-zinc-700">{total}</span>
           {loading && <span className="ml-3">Загрузка...</span>}

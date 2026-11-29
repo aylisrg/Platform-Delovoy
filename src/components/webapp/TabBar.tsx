@@ -20,7 +20,7 @@ export function TabBar() {
     return (
       <nav className="webapp-tabbar">
         <div className="flex items-center justify-around py-2 px-1">
-          {Array.from({ length: 6 }).map((_, i) => (
+          {Array.from({ length: 4 }).map((_, i) => (
             <div
               key={i}
               className="flex flex-col items-center gap-1 py-1 px-3 min-w-[52px]"
@@ -43,19 +43,22 @@ export function TabBar() {
           const isActive =
             tab.href === "/webapp"
               ? pathname === "/webapp"
-              : pathname.startsWith(tab.href);
+              : tab.href === "/webapp/services"
+                ? ["/webapp/services", "/webapp/cafe", "/webapp/gazebos", "/webapp/ps-park"].some((href) => pathname.startsWith(href))
+                : pathname.startsWith(tab.href);
           const color = isActive ? "var(--tg-button)" : "var(--tg-hint)";
 
           return (
             <Link
               key={tab.href}
               href={tab.href}
+              aria-current={isActive ? "page" : undefined}
               onClick={() => haptic.selection()}
-              className="flex flex-col items-center gap-0.5 py-1 px-2 min-w-[52px]"
+              className="flex flex-col items-center gap-0.5 min-h-12 min-w-0 flex-1 py-1 px-1"
               style={{ color }}
             >
               <Icon name={tab.icon} size={24} />
-              <span className="text-[10px] font-medium" style={{ color }}>
+              <span className="text-xs font-medium" style={{ color }}>
                 {tab.label}
               </span>
             </Link>

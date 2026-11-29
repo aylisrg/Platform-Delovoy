@@ -202,9 +202,8 @@ export function StatsPage() {
 
       {data && (
         <>
-          <MetricCards metrics={data.totals} skips={filters.channel ? null : data.skips} />
-
           <ProblemsBlock problems={data.problems} people={people} days={data.period.days} eventLabels={EVENT_LABELS} />
+          <MetricCards metrics={data.totals} skips={filters.channel ? null : data.skips} />
 
           <BreakdownTable title="По типам событий" firstColumn="Событие" rows={eventRows} groupLabels={CATEGORY_LABELS} />
 

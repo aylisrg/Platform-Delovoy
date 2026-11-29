@@ -119,6 +119,7 @@ describe("GazeboTimelineGrid — недельный вид (issue #740)", () => 
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     cleanup();
+    history.replaceState(null, "", "/");
   });
 
   it("по умолчанию дневной вид с навигатором; переключатель «Неделя» показывает матрицу и прячет день (AC-1)", () => {
@@ -186,6 +187,7 @@ describe("GazeboTimelineGrid — drag-and-drop (issue #741)", () => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     cleanup();
+    history.replaceState(null, "", "/");
   });
 
   it("drop на другую дорожку со сдвигом 90 px → PATCH без status с ресурсом-приёмником и временем +1.5 ч (AC-1, AC-4)", async () => {
@@ -286,6 +288,7 @@ describe("GazeboTimelineGrid — блок «Уборка» (issue #1085)", () =>
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     cleanup();
+    history.replaceState(null, "", "/");
   });
 
   function renderWith(data: Record<string, unknown>) {
