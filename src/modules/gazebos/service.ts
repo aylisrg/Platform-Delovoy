@@ -2065,67 +2065,46 @@ export async function getAnalytics(period: "week" | "month" | "quarter"): Promis
   const completed = bookings.filter((b) => b.status === "COMPLETED");
   const cancelled = bookings.filter((b) => b.status === "CANCELLED");
 
-  // Revenue from completed bookings metadata
-  let totalRevenue = 0;
-  for (const b of completed) {
-    const meta = b.metadata as Record<string, unknown> | null;
-    const price = meta?.totalPrice as number | undefined;
-    if (price) totalRevenue += price;
-    else {
-      const resource = resourceMap.get(b.resourceId);
-      if (resource?.pricePerHour) {
-        const hours = (b.endTime.getTime() - b.startTime.getTime()) / (1000 * 60 * 60);
-        totalRevenue += hours * Number(resource.pricePerHour);
-      }
-    }
-  }
-
-  const averageCheck = completed.length > 0 ? Math.round(totalRevenue / completed.length) : 0;
-
   const { openHour, closeHour } = await getOpenCloseHours();
   const totalSlots = resources.length * (closeHour - openHour) * Math.ceil((now.getTime() - dateFrom.getTime()) / (1000 * 60 * 60 * 24));
   const bookedSlots = bookings.filter((b) => ["CONFIRMED", "COMPLETED", "CHECKED_IN"].includes(b.status)).length;
   const occupancyRate = totalSlots > 0 ? Math.round((bookedSlots / totalSlots) * 100) / 100 : 0;
 
-  // By day
-  const byDayMap = new Map<string, { bookings: number; revenue: number }>();
-  for (const b of bookings) {
-    const day = b.date.toISOString().split("T")[0];
-    const entry = byDayMap.get(day) ?? { bookings: 0, revenue: 0 };
-    entry.bookings++;
-    if (b.status === "COMPLETED") {
-      const meta = b.metadata as Record<string, unknown> | null;
-      const price = meta?.totalPrice as number | undefined;
-      if (price) entry.revenue += price;
-      else {
-        const resource = resourceMap.get(b.resourceId);
-        if (resource?.pricePerHour) {
-          const hours = (b.endTime.getTime() - b.startTime.getTime()) / (1000 * 60 * 60);
-          entry.revenue += hours * Number(resource.pricePerHour);
-        }
-      }
-    }
-    byDayMap.set(day, entry);
-  }
-  const byDay = Array.from(byDayMap.entries())
-    .map(([date, data]) => ({ date, ...data }))
-    .sort((a, b) => a.date.localeCompare(b.date));
-
-  // By resource
-  const byResourceMap = new Map<string, { resourceName: string; bookings: number; revenue: number }>();
-  for (const b of bookings) {
-    const resource = resourceMap.get(b.resourceId);
-    const entry = byResourceMap.get(b.resourceId) ?? {
-      resourceName: resource?.name ?? "—",
-      bookings: 0,
-      revenue: 0,
+  // Use the same price snapshot for the total, day and gazebo breakdowns.
+  let totalKopeks = 0;
+  const byDayMap = new Map<string, { bookings: number; kopeks: number }>();
+  const byResourceMap = new Map<string, { resourceName: string; bookings: number; kopeks: number }>();
+  for (const booking of bookings) {
+    const day = booking.date.toISOString().split("T")[0];
+    const resource = resourceMap.get(booking.resourceId);
+    const dayEntry = byDayMap.get(day) ?? { bookings: 0, kopeks: 0 };
+    const resourceEntry = byResourceMap.get(booking.resourceId) ?? {
+      resourceName: resource?.name ?? "—", bookings: 0, kopeks: 0,
     };
-    entry.bookings++;
-    byResourceMap.set(b.resourceId, entry);
+    dayEntry.bookings++;
+    resourceEntry.bookings++;
+    if (booking.status === "COMPLETED") {
+      const metadata = booking.metadata as Record<string, unknown> | null;
+      const snapshot = metadata?.totalPrice;
+      const price = typeof snapshot === "number" || (typeof snapshot === "string" && snapshot.trim())
+        ? Number(snapshot) : NaN;
+      const hours = (booking.endTime.getTime() - booking.startTime.getTime()) / 3_600_000;
+      const kopeks = Math.round(100 * (Number.isFinite(price) ? price : hours * Number(resource?.pricePerHour ?? 0)));
+      totalKopeks += kopeks;
+      dayEntry.kopeks += kopeks;
+      resourceEntry.kopeks += kopeks;
+    }
+    byDayMap.set(day, dayEntry);
+    byResourceMap.set(booking.resourceId, resourceEntry);
   }
-  const byResource = Array.from(byResourceMap.entries())
-    .map(([resourceId, data]) => ({ resourceId, ...data }))
-    .sort((a, b) => b.bookings - a.bookings);
+  const totalRevenue = totalKopeks / 100;
+  const averageCheck = completed.length ? Math.round(totalRevenue / completed.length) : 0;
+  const byDay = Array.from(byDayMap, ([date, entry]) => ({
+    date, bookings: entry.bookings, revenue: entry.kopeks / 100,
+  })).sort((a, b) => a.date.localeCompare(b.date));
+  const byResource = Array.from(byResourceMap, ([resourceId, entry]) => ({
+    resourceId, resourceName: entry.resourceName, bookings: entry.bookings, revenue: entry.kopeks / 100,
+  })).sort((a, b) => b.bookings - a.bookings);
 
   // Top hours
   const hourCounts = new Map<number, number>();

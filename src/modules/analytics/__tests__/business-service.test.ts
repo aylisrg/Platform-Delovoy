@@ -66,6 +66,18 @@ describe("business accounting", () => {
     const report = await getBusinessReport("7d", now, false);
     expect(report.totals.net).toBe(-50); expect(report.quality.warnings.join(" ")).toContain("без кассовой записи: 1");
   });
+  it("reports unposted gazebo receipts for the selected Moscow month to the kopek", async () => {
+    const gazebo = { moduleSlug: "gazebos", paidAt: new Date("2026-10-31T21:00Z") };
+    db.payment.findMany.mockResolvedValue([
+      payment("valid", 1350.65, gazebo), payment("test", 10, { ...gazebo, isTest: true }),
+      payment("previous", 999, { ...gazebo, paidAt: new Date("2026-10-31T20:59Z") }),
+      payment("refunded", 1.15, { ...gazebo, status: "REFUNDED" }),
+      payment("ps", 500, { paidAt: gazebo.paidAt }), payment("foreign", 100, { ...gazebo, currency: "USD" }),
+    ]);
+    const result = await getBusinessReport({ from: "2026-11-01", to: "2026-11-30" }, undefined, false);
+    expect(result.quality.gazeboUnpostedOnline).toBe(1351.80);
+    expect(result.totals.net).toBe(0);
+  });
   it("subscription consumption is no new cash and paid events require real payment", async () => {
     db.financialTransaction.findMany.mockResolvedValueOnce([ledgerRow("sub-use", "SESSION_PAYMENT", 0, { paymentMethod: "SUBSCRIPTION" })]);
     db.productEvent.findMany.mockResolvedValue([{ funnel: "ps-park", step: "paid", entityId: "test-booking", sessionKey: "a" }]);

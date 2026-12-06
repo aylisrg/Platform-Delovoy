@@ -11,7 +11,7 @@ const report: BusinessReport = {
   lines: [{ ...zero, slug: "gazebos", label: "Барбекю Парк", bookings: 0, completed: 0, cancelled: 0, noShows: 0, orders: 0, linkedOrders: 0, knownCustomers: 0, repeatCustomers: 0, unidentifiedOperations: 0, coverage: "Ручные предоплаты могут отсутствовать." }],
   series: { granularity: "day", rows: [{ ...zero, from: "2026-10-19", to: "2026-10-19", receipts: 1500, refunds: 2000, net: -500, lines: { gazebos: { ...zero, receipts: 1500, refunds: 2000, net: -500, operations: 2, completed: 1, cancelled: 1 }, "ps-park": { ...zero, operations: 0, completed: 0, cancelled: 0 }, cafe: { ...zero, operations: 0, completed: 0, cancelled: 0 } } }] },
   funnel: [{ slug: "gazebos", views: 0, started: 0, submitted: 0, paid: 0 }],
-  quality: { excludedLedgerRows: 0, duplicateLedgerRows: 0, unknownPaymentRows: 0, warnings: ["Частичный учёт"] },
+  quality: { excludedLedgerRows: 0, duplicateLedgerRows: 0, unknownPaymentRows: 0, gazeboUnpostedOnline: 0, warnings: ["Частичный учёт"] },
   marketing: { visits: null, adSpend: null, clicks: 0, fetchedAt: "2026-10-26T06:00:00Z", scope: "Весь сайт, включая офисы; вне бизнес-итогов." },
 };
 const preference: BusinessPreference = { enabled: false, telegramReady: true, timezone: "Europe/Moscow", schedule: "Понедельник после 09:00 МСК", lastDelivery: null };

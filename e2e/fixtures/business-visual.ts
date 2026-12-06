@@ -46,7 +46,7 @@ export const populatedBusinessReport: BusinessReport = {
     { slug: "cafe", views: 890, started: 121, submitted: 47, paid: 19 },
   ],
   quality: {
-    excludedLedgerRows: 4, duplicateLedgerRows: 2, unknownPaymentRows: 1,
+    excludedLedgerRows: 4, duplicateLedgerRows: 2, unknownPaymentRows: 1, gazeboUnpostedOnline: 0,
     warnings: [
       "СИНТЕТИЧЕСКИЕ ДАННЫЕ ДЛЯ QA — это не показатели действующего бизнеса.",
       "Есть успешные реальные оплаты без финансовой проводки: проверьте сверку источников.",

@@ -1412,6 +1412,19 @@ describe("getAnalytics", () => {
     expect(result.averageCheck).toBe(2500);
   });
 
+  it("adds stored decimal strings, numeric snapshots and zero to the same day and resource totals", async () => {
+    const resource = mockResource();
+    const prices = ["1100.10", 900.25, 0, "0.00"];
+    vi.mocked(prisma.booking.findMany).mockResolvedValue(prices.map((totalPrice, i) => mockBooking({
+      id: String(i), resourceId: resource.id, status: "COMPLETED", metadata: { totalPrice },
+    })) as never);
+    vi.mocked(prisma.resource.findMany).mockResolvedValue([resource] as never);
+    const result = await getAnalytics("month");
+    expect(result.totalRevenue).toBe(2000.35);
+    expect(result.byDay).toEqual([expect.objectContaining({ revenue: 2000.35 })]);
+    expect(result.byResource).toEqual([expect.objectContaining({ revenue: 2000.35 })]);
+  });
+
   it("reports totalReceived from financial transactions independent of booking status", async () => {
     // Money can arrive (e.g. YooKassa) while the booking is still CONFIRMED,
     // not COMPLETED — so received revenue must not depend on totalRevenue.

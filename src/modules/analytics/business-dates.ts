@@ -37,6 +37,11 @@ export function bucketKey(day: string, granularity: BusinessGranularity) {
 }
 const iso = (date: Date) => date.toISOString().slice(0, 10);
 const utc = (year: number, month: number, day: number) => new Date(Date.UTC(year, month, day));
+export function previousBusinessMonth(today: string) {
+  const year = Number(today.slice(0, 4));
+  const month = Number(today.slice(5, 7)) - 1;
+  return { from: iso(utc(year, month - 1, 1)), to: iso(utc(year, month, 0)) };
+}
 /**
  * Calendar shortcuts for the custom range picker. `today` is the current
  * Moscow date; every range ends no later than yesterday (completed days only).
@@ -46,7 +51,7 @@ export function businessCalendarRanges(today: string): { key: string; label: str
   const yesterday = iso(new Date(Date.parse(`${today}T00:00:00Z`) - DAY));
   const quarter = Math.floor(month / 3);
   const ranges = [
-    { key: "last-month", label: "Прошлый месяц", from: iso(utc(year, month - 1, 1)), to: iso(utc(year, month, 0)) },
+    { key: "last-month", label: "Прошлый месяц", ...previousBusinessMonth(today) },
     { key: "last-quarter", label: "Прошлый квартал", from: iso(utc(year, (quarter - 1) * 3, 1)), to: iso(utc(year, quarter * 3, 0)) },
     { key: "year-to-date", label: "С начала года", from: `${year}-01-01`, to: yesterday },
     { key: "last-year", label: "Прошлый год", from: `${year - 1}-01-01`, to: `${year - 1}-12-31` },

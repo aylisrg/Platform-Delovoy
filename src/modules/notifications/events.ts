@@ -24,6 +24,7 @@ export const EVENT_ROUTING: Record<string, EventRoute> = {
   "telephony.daily_summary_telegram": { client: false, admin: false },
   // Weekly business report — own delivery (analytics/business-reports.ts).
   "analytics.business_weekly": { client: false, admin: false },
+  "analytics.business_monthly": { client: false, admin: false },
   // Bookings (gazebos, ps-park)
   "booking.created": { client: true, admin: true, category: "booking" },
   "booking.confirmed": { client: true, admin: false, category: "booking" },

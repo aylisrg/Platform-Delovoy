@@ -86,9 +86,15 @@ export async function getBusinessReport(input: BusinessRangeInput, now = new Dat
   }
   const lines = BUSINESS_MODULES.map(slug => ({ ...emptyMoney(), slug, label: labels[slug], bookings: 0, completed: 0, cancelled: 0, noShows: 0, orders: 0, linkedOrders: 0, knownCustomers: 0, repeatCustomers: 0, unidentifiedOperations: 0, coverage: coverage[slug] }));
   const totals = emptyMoney(), previous = emptyMoney();
-  const quality = { excludedLedgerRows: 0, duplicateLedgerRows: 0, unknownPaymentRows: 0, warnings: ["Это учтённое движение денег, не полная выручка и не прибыль.", "Офисы исключены. Парковка и сауна: денежные источники не подключены.", "Абонемент: деньги при продаже; расход часов не является новой оплатой.", "Повторные клиенты определяются только среди известных userId в текущем и предыдущем периодах. Гости и объединения аккаунтов ограничивают полноту.", "Воронка отражает события сайта: visitor-day для просмотра/начала и сущности для отправки/оплаты. Это не когортная конверсия; paid покрывает только часть онлайн-оплат."] };
-  const missingLedger = payments.filter(p => !p.isTest && p.paidAt && p.paidAt >= previousStart && p.paidAt < end && !firstReference.has(`payment:${p.id}`)).length;
-  if (missingLedger) quality.warnings.push(`Успешные онлайн-платежи без кассовой записи: ${missingLedger}. Нужна сверка, суммы не добавлены автоматически.`);
+  const quality = { excludedLedgerRows: 0, duplicateLedgerRows: 0, unknownPaymentRows: 0, gazeboUnpostedOnline: 0, warnings: ["Это учтённое движение денег, не полная выручка и не прибыль.", "Офисы исключены. Парковка и сауна: денежные источники не подключены.", "Абонемент: деньги при продаже; расход часов не является новой оплатой.", "Повторные клиенты определяются только среди известных userId в текущем и предыдущем периодах. Гости и объединения аккаунтов ограничивают полноту.", "Воронка отражает события сайта: visitor-day для просмотра/начала и сущности для отправки/оплаты. Это не когортная конверсия; paid покрывает только часть онлайн-оплат."] };
+  const missingLedger = payments.filter(p => !p.isTest && p.currency === "RUB" &&
+    ["SUCCEEDED", "REFUNDED", "PARTIALLY_REFUNDED"].includes(p.status) &&
+    ["BOOKING", "ORDER", "SUBSCRIPTION"].includes(p.subjectType) &&
+    p.paidAt && p.paidAt >= start && p.paidAt < end && !firstReference.has(`payment:${p.id}`));
+  quality.gazeboUnpostedOnline = missingLedger
+    .filter(p => p.moduleSlug === "gazebos" && p.subjectType === "BOOKING")
+    .reduce((sum, p) => sum + cents(p.amount), 0) / 100;
+  if (missingLedger.length) quality.warnings.push(`Успешные онлайн-платежи без кассовой записи: ${missingLedger.length}. Из них по броням беседок — ${quality.gazeboUnpostedOnline.toLocaleString("ru-RU")} ₽. Нужна сверка.`);
   const seen = new Set<string>();
   for (const row of ledger) {
     if (!BUSINESS_MODULES.includes(row.moduleSlug as typeof BUSINESS_MODULES[number])) continue;
