@@ -1,0 +1,67 @@
+name: Business overview delivery status
+
+on: workflow_dispatch
+
+permissions: {}
+
+jobs:
+  status:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 3
+    steps:
+      - name: Read launch, scheduler and Telegram receipt totals
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            set -eu
+            docker exec -i delovoy-postgres psql -X -q -U delovoy -d delovoy_park -v ON_ERROR_STOP=1 <<'SQL'
+            BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
+            SET LOCAL statement_timeout = '8s';
+
+            SELECT EXISTS (SELECT 1 FROM "SystemEvent"
+                           WHERE source = 'cron.notifications' AND "createdAt" >= (now() AT TIME ZONE 'UTC') - interval '20 minutes')
+                       AS notifications_scheduler_recent,
+                   COALESCE((SELECT CASE source WHEN 'business-home:open' THEN 'open'
+                                                WHEN 'business-home:closed' THEN 'closed' ELSE 'unexpected' END
+                             FROM "ReleaseAnnouncement" WHERE version = 'miniapp-business-overview-v1'), 'absent') AS launch;
+
+            WITH viewers AS (
+              SELECT u.id, u."telegramId"
+              FROM "User" u
+              WHERE u."mergedIntoUserId" IS NULL AND (u.role = 'SUPERADMIN' OR
+                    (u.role = 'ADMIN' AND EXISTS (SELECT 1 FROM "AdminPermission" a
+                                                  WHERE a."userId" = u.id AND a.section = 'analytics')))
+            )
+            SELECT count(*) AS viewers_now,
+                   count(*) FILTER (WHERE v."telegramId" IS NOT NULL AND p.enabled IS DISTINCT FROM false)
+                     AS snapshot_eligible_now,
+                   count(*) FILTER (WHERE v."telegramId" IS NOT NULL AND p.enabled IS DISTINCT FROM false AND n.id IS NULL)
+                     AS eligible_now_without_launch_row
+            FROM viewers v
+            LEFT JOIN "NotificationEventPreference" p ON p."userId" = v.id AND p."eventType" = 'system.release'
+            LEFT JOIN "NotificationLog" n ON n.id = 'miniapp-business-overview-v1:' || v.id;
+
+            WITH deliveries AS (
+              SELECT CASE
+                WHEN status = 'SENT' AND "sentAt" IS NOT NULL AND message ~ '^receipt:[1-9][0-9]*$' THEN 'telegram_confirmed'
+                WHEN status = 'SENT' THEN 'sent_without_receipt'
+                WHEN status = 'SKIPPED' AND error = 'ACCESS_OR_TELEGRAM_UNAVAILABLE' THEN 'access_or_bot_unavailable'
+                WHEN status = 'SKIPPED' AND error = 'PREFERENCE_DISABLED' THEN 'preference_disabled'
+                WHEN status = 'FAILED' THEN 'failed'
+                WHEN status = 'PENDING' AND message = 'ready' THEN 'waiting'
+                WHEN status = 'PENDING' AND message = 'sending' THEN 'sending_without_receipt'
+                WHEN status = 'PENDING' AND message = 'delivery unknown' THEN 'delivery_unknown'
+                ELSE 'other'
+              END AS outcome
+              FROM "NotificationLog"
+              WHERE "entityId" = 'miniapp-business-overview-v1' AND "moduleSlug" = 'analytics'
+                AND "eventType" = 'system.release' AND channel = 'TELEGRAM'
+            )
+            SELECT outcome, count(*) AS total FROM deliveries GROUP BY outcome ORDER BY outcome;
+            COMMIT;
+            SQL
