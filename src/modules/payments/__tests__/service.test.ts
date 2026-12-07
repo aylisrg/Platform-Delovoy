@@ -5,10 +5,6 @@ vi.mock("@/modules/notifications/queue", () => ({
   enqueueNotification: vi.fn(),
 }));
 
-vi.mock("@/lib/google-calendar", () => ({
-  createCalendarEvent: vi.fn().mockResolvedValue({ success: false }),
-  deleteCalendarEvent: vi.fn().mockResolvedValue({ success: true }),
-}));
 
 vi.mock("@/modules/inventory/service", () => ({
   saleBookingItems: vi.fn().mockResolvedValue(undefined),
@@ -294,7 +290,6 @@ describe("syncPaymentByProviderId (вебхук с re-fetch)", () => {
       userId: "user1",
       clientName: null,
       clientPhone: null,
-      googleEventId: null,
       metadata: { totalPrice: "1500.00" },
       date: new Date("2026-07-15"),
       startTime: new Date("2026-07-15T10:00:00Z"),
@@ -306,7 +301,6 @@ describe("syncPaymentByProviderId (вебхук с re-fetch)", () => {
     vi.mocked(prisma.booking.updateMany).mockResolvedValue({ count: 1 });
     vi.mocked(prisma.resource.findUnique).mockResolvedValue({
       name: "Беседка №1",
-      googleCalendarId: null,
     } as never);
 
     await syncPaymentByProviderId("yk1");
@@ -367,7 +361,6 @@ describe("syncPaymentByProviderId (вебхук с re-fetch)", () => {
       userId: "user1",
       clientName: null,
       clientPhone: null,
-      googleEventId: null,
       metadata: { totalPrice: "1500.00" },
       date: new Date("2026-07-15"),
       startTime: new Date("2026-07-15T10:00:00Z"),
@@ -379,7 +372,6 @@ describe("syncPaymentByProviderId (вебхук с re-fetch)", () => {
     vi.mocked(prisma.booking.updateMany).mockResolvedValue({ count: 1 });
     vi.mocked(prisma.resource.findUnique).mockResolvedValue({
       name: "Беседка №1",
-      googleCalendarId: null,
     } as never);
 
     await expect(syncPaymentByProviderId("yk1")).resolves.toBeUndefined();
@@ -547,7 +539,6 @@ describe("syncPaymentByProviderId (вебхук с re-fetch)", () => {
         date: new Date("2026-10-10T00:00:00Z"),
         startTime: new Date("2026-10-10T13:00:00Z"),
         endTime: new Date("2026-10-10T19:00:00Z"),
-        googleEventId: null,
       };
       vi.mocked(prisma.booking.findUnique)
         .mockResolvedValueOnce({ ...base, status: "PENDING", metadata } as never)
@@ -555,7 +546,6 @@ describe("syncPaymentByProviderId (вебхук с re-fetch)", () => {
       vi.mocked(prisma.booking.updateMany).mockResolvedValue({ count: 1 });
       vi.mocked(prisma.resource.findUnique).mockResolvedValue({
         name: "Беседка №3",
-        googleCalendarId: null,
       } as never);
     }
 

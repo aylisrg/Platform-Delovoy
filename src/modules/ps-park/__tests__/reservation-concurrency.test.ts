@@ -9,7 +9,6 @@ vi.mock("@/lib/logger", () => ({ log: { error: vi.fn() } }));
 vi.mock("@/modules/notifications/queue", () => ({ enqueueNotification: vi.fn() }));
 vi.mock("@/modules/payments/service", () => ({ createOnlinePayment: vi.fn(), getBookingPaymentSummaries: vi.fn() }));
 vi.mock("@/modules/inventory/service", () => ({ validateAndSnapshotItems: vi.fn(), saleBookingItems: vi.fn(), returnBookingItems: vi.fn() }));
-vi.mock("@/lib/google-calendar", () => ({ createCalendarEvent: vi.fn(), deleteCalendarEvent: vi.fn() }));
 vi.mock("@/modules/clients/service", () => ({ upsertClientByPhone: vi.fn() }));
 vi.mock("@/modules/subscriptions/service", () => ({ getActiveSubscriptionForUser: vi.fn() }));
 vi.mock("@/modules/subscriptions/debit", () => ({ debitFromSession: vi.fn(), SubscriptionDebitError: class extends Error {} }));

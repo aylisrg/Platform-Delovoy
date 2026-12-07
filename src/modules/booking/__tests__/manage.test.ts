@@ -42,7 +42,6 @@ function makeBooking(overrides: Partial<Booking> = {}): Booking {
     clientPhone: "+79001234567",
     clientTelegram: null,
     cancelReason: null,
-    googleEventId: null,
     managerId: null,
     cashAmount: null,
     cardAmount: null,

@@ -226,7 +226,7 @@ model Booking {
   clientPhone    String?
   clientTelegram String?
   cancelReason   String?
-  googleEventId  String?
+  googleEventId  String? @ignore
   managerId      String?
   cashAmount     Decimal?
   cardAmount     Decimal?
@@ -373,7 +373,7 @@ model Resource {
   capacity         Int?
   pricePerHour     Decimal?
   isActive         Boolean   @default(true)
-  googleCalendarId String?
+  googleCalendarId String? @ignore
   metadata         Json?
   deletedAt        DateTime?
   createdAt        DateTime  @default(now())

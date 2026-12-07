@@ -460,7 +460,7 @@ export function GazeboTimelineGrid({
 
   /**
    * Тот же PATCH, что шлёт форма редактирования (без `status` → rescheduleBooking:
-   * advisory-lock, конфликт-чек, AuditLog, Google Calendar, уведомление гостю —
+   * advisory-lock, конфликт-чек, AuditLog, уведомление гостю —
    * всё на сервере). Оптимистичное обновление с откатом и текстом ошибки сервера.
    */
   async function applyDrop(booking: TimelineBooking, plan: DropPlan) {

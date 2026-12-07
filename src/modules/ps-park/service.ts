@@ -9,10 +9,6 @@ import {
   parseMoscowDateTime,
 } from "@/lib/format";
 import {
-  createCalendarEvent,
-  deleteCalendarEvent,
-} from "@/lib/google-calendar";
-import {
   validateAndSnapshotItems,
   saleBookingItems,
   returnBookingItems,
@@ -518,33 +514,6 @@ export async function updateBookingStatus(
 
   const resource = await prisma.resource.findUnique({ where: { id: booking.resourceId } });
 
-  // Google Calendar sync
-  let googleEventId = booking.googleEventId;
-
-  if (status === "CONFIRMED" && resource?.googleCalendarId) {
-    // Guest bookings have no userId — skip user lookup and fall back to clientName/clientPhone.
-    const user = booking.userId
-      ? await prisma.user.findUnique({
-          where: { id: booking.userId },
-          select: { name: true, phone: true },
-        })
-      : null;
-    const calResult = await createCalendarEvent(resource.googleCalendarId, {
-      summary: `${resource.name} — ${booking.clientName || user?.name || "Клиент"}`,
-      description: `Телефон: ${booking.clientPhone || user?.phone || "не указан"}`,
-      startTime: booking.startTime,
-      endTime: booking.endTime,
-    });
-    if (calResult.success && calResult.eventId) {
-      googleEventId = calResult.eventId;
-    }
-  }
-
-  if (status === "CANCELLED" && booking.googleEventId && resource?.googleCalendarId) {
-    await deleteCalendarEvent(resource.googleCalendarId, booking.googleEventId);
-    googleEventId = null;
-  }
-
   // Extract booking items snapshot from metadata
   const metadata = booking.metadata as Record<string, unknown> | null;
   const items = (metadata?.items ?? []) as BookingItemSnapshot[];
@@ -616,7 +585,6 @@ export async function updateBookingStatus(
         data: {
           status,
           ...(managerId && { managerId }),
-          ...(googleEventId !== booking.googleEventId && { googleEventId }),
         },
       });
       await saleBookingItems(tx, id, MODULE_SLUG, items, performedById);
@@ -637,7 +605,6 @@ export async function updateBookingStatus(
           status,
           ...(managerId && { managerId }),
           ...(cancelReason && { cancelReason }),
-          ...(googleEventId !== booking.googleEventId && { googleEventId }),
         },
       });
       if (res.count === 0) {
@@ -958,7 +925,6 @@ export async function updateBookingStatus(
           status,
           ...(managerId && { managerId }),
           ...(cancelReason && { cancelReason }),
-          ...(googleEventId !== booking.googleEventId && { googleEventId }),
         },
       });
       if (res.count === 0) {
@@ -989,7 +955,6 @@ export async function updateBookingStatus(
         status,
         ...(managerId && { managerId }),
         ...(cancelReason && { cancelReason }),
-        ...(googleEventId !== booking.googleEventId && { googleEventId }),
         ...(metadataWithBill && { metadata: metadataWithBill as unknown as import("@prisma/client").Prisma.InputJsonValue }),
       },
     });
@@ -1058,14 +1023,10 @@ export async function cancelBooking(
     };
   }
 
-  // Delete from Google Calendar if synced
-  const resourceForCal = await prisma.resource.findUnique({
+  const resource = await prisma.resource.findUnique({
     where: { id: booking.resourceId },
-    select: { googleCalendarId: true, name: true },
+    select: { name: true },
   });
-  if (booking.googleEventId && resourceForCal?.googleCalendarId) {
-    await deleteCalendarEvent(resourceForCal.googleCalendarId, booking.googleEventId);
-  }
 
   // Return inventory if booking was CONFIRMED and had items
   const wasConfirmed = booking.status === "CONFIRMED";
@@ -1093,7 +1054,6 @@ export async function cancelBooking(
         where: { id },
         data: {
           status: "CANCELLED",
-          googleEventId: null,
           ...(cancelReason && { cancelReason }),
           metadata: updatedMetadata,
         },
@@ -1106,14 +1066,12 @@ export async function cancelBooking(
       where: { id },
       data: {
         status: "CANCELLED",
-        googleEventId: null,
         ...(cancelReason && { cancelReason }),
         metadata: updatedMetadata,
       },
     });
   }
 
-  const resource = resourceForCal;
   const dateStr = booking.date.toISOString().split("T")[0];
   const startStr = formatTimeUnified(booking.startTime);
   const endStr = formatTimeUnified(booking.endTime);
@@ -1176,7 +1134,7 @@ export async function createAdminBooking(adminId: string, input: AdminCreatePSBo
   });
 
   // Предварительный чек — намеренно неавторитетный: нужен, чтобы при очевидном
-  // конфликте не создавать клиента и не ходить в Google Calendar. Настоящая
+  // конфликте не создавать клиента. Настоящая
   // проверка — под блокировкой слота внутри транзакции ниже.
   if (conflict) {
     throw new PSBookingError("BOOKING_CONFLICT", "Это время уже занято");
@@ -1214,19 +1172,6 @@ export async function createAdminBooking(adminId: string, input: AdminCreatePSBo
     itemsTotal
   );
 
-  let googleEventId: string | undefined;
-  if (resource.googleCalendarId) {
-    const calResult = await createCalendarEvent(resource.googleCalendarId, {
-      summary: `${resource.name} — ${clientName}`,
-      description: clientPhone ? `Телефон: ${clientPhone}` : clientName,
-      startTime: start,
-      endTime: end,
-    });
-    if (calResult.success && calResult.eventId) {
-      googleEventId = calResult.eventId;
-    }
-  }
-
   const booking = await prisma.$transaction(async (tx) => {
     // Авторитетный конфликт-чек: под блокировкой слота и в одной транзакции с
     // записью. Предварительный чек выше её не заменяет — между ним и этим местом
@@ -1260,7 +1205,6 @@ export async function createAdminBooking(adminId: string, input: AdminCreatePSBo
         status: "CONFIRMED",
         clientName,
         ...(clientPhone && { clientPhone }),
-        ...(googleEventId && { googleEventId }),
         metadata: {
           bookedByAdmin: true,
           ...(playerCount && { playerCount }),

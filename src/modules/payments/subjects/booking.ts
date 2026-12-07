@@ -1,7 +1,6 @@
 import type { Payment, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { formatTime } from "@/lib/format";
-import { createCalendarEvent } from "@/lib/google-calendar";
 import { enqueueNotification } from "@/modules/notifications/queue";
 import { saleBookingItems } from "@/modules/inventory/service";
 import type { BookingItemSnapshot } from "@/modules/inventory/types";
@@ -28,7 +27,7 @@ import { buildCancellationSummary } from "@/modules/booking/cancellation-summary
  * - ps-park session bill (или уже подтверждённая бронь) → оплата счёта: только зачисляем
  *   сумму в metadata.onlinePaidAmount, статус не трогаем.
  *
- * Внешние вызовы (Google Calendar, уведомления) — строго ПОСЛЕ коммита
+ * Уведомления отправляются после коммита
  * транзакции, в after*-функциях.
  */
 
@@ -128,34 +127,12 @@ export async function afterBookingPaymentSucceeded(payment: Payment): Promise<vo
   }
   const resource = await prisma.resource.findUnique({
     where: { id: booking.resourceId },
-    select: { name: true, googleCalendarId: true },
+    select: { name: true },
   });
   const times = bookingTimeStrings(booking);
   const psReservation = isPSParkReservation(payment);
 
   if ((booking.moduleSlug === "gazebos" || psReservation) && booking.status === "CONFIRMED") {
-    // Календарь — best-effort, как в ручном подтверждении.
-    if (booking.moduleSlug === "gazebos" && resource?.googleCalendarId && !booking.googleEventId) {
-      const user = booking.userId
-        ? await prisma.user.findUnique({
-            where: { id: booking.userId },
-            select: { name: true, phone: true },
-          })
-        : null;
-      const calResult = await createCalendarEvent(resource.googleCalendarId, {
-        summary: `${resource.name} — ${booking.clientName || user?.name || "Клиент"}`,
-        description: `Телефон: ${booking.clientPhone || user?.phone || "не указан"} · Оплачено онлайн`,
-        startTime: booking.startTime,
-        endTime: booking.endTime,
-      });
-      if (calResult.success && calResult.eventId) {
-        await prisma.booking.update({
-          where: { id: booking.id },
-          data: { googleEventId: calResult.eventId },
-        });
-      }
-    }
-
     // Клиенту с учётной записью — «Бронирование подтверждено» (DM).
     // Предоплата ps-park участвует; оплата менеджерского счёта сюда не попадает.
     enqueueNotification({

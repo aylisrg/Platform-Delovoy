@@ -17,11 +17,11 @@ describe("seedLegalDocuments", () => {
     await seedLegalDocuments(asPrisma(fake));
 
     const rows = fake.offerVersion.__store.rows;
-    expect(rows).toHaveLength(5);
+    expect(rows).toHaveLength(6);
     expect([...new Set(rows.map((r) => r.documentKey))].sort()).toEqual(["gazebos-offer", "privacy-policy", "ps-park-offer"]);
     for (const row of rows) {
       expect(row.slug).toBe(`v${row.number}`);
-      expect(row.isCurrent).toBe(row.number === 2);
+      expect(row.isCurrent).toBe(row.number === (row.documentKey === "privacy-policy" ? 3 : 2));
       expect(String(row.body).length).toBeGreaterThan(1000);
       if (row.isCurrent) {
         const phone = row.documentKey === "gazebos-offer" ? "+7 (926) 900-81-20" : row.documentKey === "ps-park-offer" ? "+7 (985) 244-46-24" : "+7 (499) 647-71-42";
@@ -85,7 +85,7 @@ describe("seedLegalDocuments", () => {
     await seedLegalDocuments(asPrisma(fake));
 
     const after = fake.offerVersion.__store.rows;
-    expect(after).toHaveLength(5);
+    expect(after).toHaveLength(6);
     expect(after.map((r) => r.body)).toEqual(before.map((r) => r.body));
     expect(after.map((r) => r.contentHash)).toEqual(before.map((r) => r.contentHash));
   });

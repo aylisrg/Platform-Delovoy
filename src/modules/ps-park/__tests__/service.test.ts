@@ -11,10 +11,6 @@ vi.mock("@/modules/inventory/service", () => ({
   returnBookingItems: vi.fn(),
 }));
 
-vi.mock("@/lib/google-calendar", () => ({
-  createCalendarEvent: vi.fn(),
-  deleteCalendarEvent: vi.fn(),
-}));
 
 // createAdminBooking дедуплицирует гостя по E.164-телефону перед записью брони.
 vi.mock("@/modules/clients/service", () => ({
@@ -2317,8 +2313,7 @@ describe("createAdminBooking", () => {
     expect(prisma.booking.create).not.toHaveBeenCalled();
   });
 
-  // Гонка: внешний pre-check увидел «свободно», а пока создавался клиент и
-  // событие календаря, слот заняли. Ловит авторитетный чек под блокировкой (#429).
+  // Повторная проверка под блокировкой ловит параллельную бронь.
   it("отказывает, если конфликт нашёлся только под блокировкой слота", async () => {
     vi.mocked(prisma.resource.findFirst).mockResolvedValue(mockTable() as never);
     vi.mocked(prisma.booking.findFirst)

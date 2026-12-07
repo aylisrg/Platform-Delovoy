@@ -28,7 +28,7 @@ function durationHours(startHHMM: string, endHHMM: string): number {
  * Редактирование существующей брони админом: дата, беседка, время, контакт
  * клиента. Отправляет PATCH /api/gazebos/bookings/:id без поля status
  * (режим правки) — сервер (rescheduleBooking) сам проверяет конфликт слота
- * под блокировкой и синхронизирует Google Calendar (#433, #439).
+ * под блокировкой и уведомляет о переносе (#433, #439).
  */
 export function GazeboBookingEditForm({
   booking,

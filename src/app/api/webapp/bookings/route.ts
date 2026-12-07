@@ -58,8 +58,8 @@ export async function GET(request: NextRequest) {
  *
  * Route = parse + dispatch to the owning module's cancelBooking() (#426) —
  * the old handler PATCHed status="CANCELLED" directly, bypassing the state
- * machine, cancellation-penalty policy, inventory return, Google Calendar
- * cleanup, notifications, and AuditLog that cancelBooking() owns.
+ * machine, cancellation-penalty policy, inventory return,
+ * notifications, and AuditLog that cancelBooking() owns.
  */
 export async function DELETE(request: NextRequest) {
   try {

@@ -18,7 +18,7 @@
 | P0-1 | Gazebos: `deletedAt: null` во все запросы Booking (эталон — ps-park, 18 фильтров) | M | `src/modules/gazebos/service.ts` |
 | P0-2 | CHECKED_IN в таймлайне и конфликт-проверках обоих модулей; общая константа `ACTIVE_BOOKING_STATUSES` в booking core | M | оба `service.ts`, `src/modules/booking/state-machine.ts` |
 | P0-3 | Карточка брони в таймлайне: показывать ошибки; «Завершить» открывает bill-модал (переиспользовать wiring pending-таблицы) | M | `booking-detail-card.tsx` ×2, `gazebo-bill-modal.tsx`, `session-bill-modal.tsx` |
-| P0-4 | `/api/webapp/bookings` DELETE — через сервис отмены модуля (state machine, штраф, инвентарь, GCal, уведомления, AuditLog) | M | `src/app/api/webapp/bookings/route.ts` |
+| P0-4 | `/api/webapp/bookings` DELETE — через сервис отмены модуля (state machine, штраф, инвентарь, уведомления, AuditLog) | M | `src/app/api/webapp/bookings/route.ts` |
 | P0-5 | `bot/cancel-booking`: не отвечать 200 «успехом» при `penaltyRequired` без отмены | S | `src/app/api/bot/cancel-booking/route.ts` |
 | P0-6 | `session-ending-alert`: auth-секрет + Zod + HTML-escape | S | `src/app/api/ps-park/session-ending-alert/route.ts` |
 | P0-7 | Гонка double-booking: конфликт-чек + create в `$transaction` с `pg_advisory_xact_lock` | M | create/reschedule в обоих `service.ts` |
@@ -54,14 +54,14 @@
 ## 3. Критерии готовности к флипу тоггла
 
 1. Все P0-PR смержены, задеплоены, `npm test` зелёный.
-2. Чек-лист `docs/releases/2026-08-booking-relaunch-checklist.md` пройден полностью (Telegram-каналы, GCal, цены, смоук).
+2. Чек-лист `docs/releases/2026-08-booking-relaunch-checklist.md` пройден полностью (Telegram-каналы, цены, смоук).
 3. Администраторы прочитали `docs/runbooks/booking-operator-guide.md`, владелец провёл разбор.
 
 ## 4. Реестр задач (GitHub Issues, созданы 2026-08-10)
 
 **Волна P0 (блокеры):** #423 soft-delete gazebos · #424 CHECKED_IN в конфликт-чеках/таймлайне · #425 кнопки карточки таймлайна · #426 webapp DELETE мимо ядра · #427 bot cancel-booking лжёт об отмене · #428 session-ending-alert security · #429 TOCTOU-гонка · #430 атрибуция админ-броней · #431 пагинация истории · #432 Zod PATCH статуса. Плюс #445 package-lock (chore, блокирует холодный CI).
 
-**Волна P1:** #433 GCal+уведомления при переносе · #434 мёртвые настройки часов · #435 возврат часов абонемента · #436 UI check-in/no-show (+NEW-2/3) · #437 админ-брони в Telegram-канал · #438 поиск по имени/телефону · #439 смена даты/беседки в форме · #440 no-show порог · #441 бэкфилл прошлых броней (по решению владельца).
+**Волна P1:** #433 уведомления при переносе · #434 мёртвые настройки часов · #435 возврат часов абонемента · #436 UI check-in/no-show (+NEW-2/3) · #437 админ-брони в Telegram-канал · #438 поиск по имени/телефону · #439 смена даты/беседки в форме · #440 no-show порог · #441 бэкфилл прошлых броней (по решению владельца).
 
 **P2 (сводные):** #442 UX календаря · #443 блокировка слотов (нужен PRD) · #444 hardening/чистка/тест-долг.
 

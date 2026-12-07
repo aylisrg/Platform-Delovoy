@@ -5,9 +5,6 @@ vi.mock("@/modules/notifications/queue", () => ({
   enqueueNotification: vi.fn(),
 }));
 
-vi.mock("@/lib/google-calendar", () => ({
-  createCalendarEvent: vi.fn().mockResolvedValue({ success: false }),
-}));
 
 vi.mock("@/modules/inventory/service", () => ({
   saleBookingItems: vi.fn().mockResolvedValue(undefined),
@@ -56,7 +53,6 @@ function booking(overrides: Record<string, unknown> = {}) {
     userId: "u1",
     clientName: "Иванов",
     clientPhone: null,
-    googleEventId: "evt1", // уже есть, чтобы не дёргать календарь
     date: new Date("2026-07-15T00:00:00.000Z"),
     startTime: new Date("2026-07-15T10:00:00.000Z"),
     endTime: new Date("2026-07-15T14:00:00.000Z"),
@@ -71,7 +67,6 @@ beforeEach(() => {
   mockSendEmail.mockResolvedValue({ success: true });
   vi.mocked(prisma.resource.findUnique).mockResolvedValue({
     name: "Беседка №1",
-    googleCalendarId: null,
   } as never);
   vi.mocked(prisma.offerVersion.findUnique).mockResolvedValue({
     number: 1,
