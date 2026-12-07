@@ -167,7 +167,9 @@ export function BusinessAnalytics({ apiFetch = webFetch, miniApp = false }: Prop
       testId.current ??= crypto.randomUUID();
       const result = await apiFetch<TestResult>(`${base}/test`, { method: "POST", body: JSON.stringify({ requestId: testId.current }) });
       await loadPreference();
-      if (result.sent) { setSent(true); setActionMessage("Тестовый отчёт доставлен в ваш личный Telegram."); }
+      if (result.status === "RETRYABLE") {
+        setPreferenceError("Сообщение ещё не отправлено. Попробуйте ещё раз.");
+      } else if (result.sent) { setSent(true); setActionMessage("Тестовый отчёт доставлен в ваш личный Telegram."); }
       else {
         const unknown = result.status === "UNKNOWN" || result.status === "uncertain" || result.status === "PENDING";
         setDeliveryUnknown(unknown);
@@ -257,7 +259,7 @@ export function BusinessAnalytics({ apiFetch = webFetch, miniApp = false }: Prop
   </div>;
 }
 
-function deliveryLabel(status: string) { return ({ SENT: "доставлено", PENDING: "ожидает подтверждения", UNKNOWN: "исход доставки неизвестен", SENT_LOG_PENDING: "доставка подтверждена, журнал обновляется", FAILED: "не доставлено", SKIPPED: "пропущено" } as Record<string, string>)[status] || "статус уточняется"; }
+function deliveryLabel(status: string) { return ({ RETRYABLE: "ожидает повторной отправки", SENT: "доставлено", PENDING: "ожидает подтверждения", UNKNOWN: "исход доставки неизвестен", SENT_LOG_PENDING: "доставка подтверждена, журнал обновляется", FAILED: "не доставлено", SKIPPED: "пропущено" } as Record<string, string>)[status] || "статус уточняется"; }
 
 export function BusinessReportView({ report }: { report: BusinessReport }) {
   const metrics: { key: keyof BusinessMoney; label: string; caption: string; primary?: boolean }[] = [

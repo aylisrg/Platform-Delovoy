@@ -10,7 +10,7 @@ vi.mock("undici", () => ({
 const mockFetch = vi.fn();
 vi.stubGlobal("fetch", mockFetch);
 
-import { telegramApi, getTelegramApiRoot, DEFAULT_TELEGRAM_API_ROOT } from "../client";
+import { sendTelegramMessageOnce, telegramApi, getTelegramApiRoot, DEFAULT_TELEGRAM_API_ROOT } from "../client";
 
 function jsonResponse(body: object, status = 200) {
   return { ok: status < 400, status, json: async () => body };
@@ -283,5 +283,51 @@ describe("telegramApi — transport failover", () => {
 
     expect(res.ok).toBe(false);
     expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("sendTelegramMessageOnce", () => {
+  const bot = jsonResponse({ ok: true, result: { id: 1, is_bot: true } });
+  const payload = { chat_id: "1", text: "report" };
+
+  it("uses a healthy direct connection after a failed proxy probe, with a full send timeout", async () => {
+    process.env.TELEGRAM_PROXY_URL = "http://proxy.example:3128";
+    mockUndiciFetch.mockRejectedValueOnce(new Error("proxy down"));
+    mockFetch.mockResolvedValueOnce(bot).mockResolvedValueOnce(jsonResponse({ ok: true, result: { message_id: 7 } }));
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    try {
+      expect(await sendTelegramMessageOnce(payload)).toMatchObject({ ok: true, result: { message_id: 7 } });
+      expect(mockUndiciFetch.mock.calls.map(([url]) => url.split("/").pop())).toEqual(["getMe"]);
+      expect(mockFetch.mock.calls.map(([url]) => url.split("/").pop())).toEqual(["getMe", "sendMessage"]);
+      expect(timeout).toHaveBeenLastCalledWith(15000);
+      expect(mockFetch.mock.calls[1][1].redirect).toBe("error");
+    } finally { timeout.mockRestore(); }
+  });
+
+  it("treats a malformed HTTP 200 after submission as unknown", async () => {
+    mockFetch.mockResolvedValueOnce(bot).mockResolvedValueOnce(jsonResponse({}));
+    const result = await sendTelegramMessageOnce(payload);
+    expect(result).toMatchObject({ ok: false, status: 200, transportError: true });
+    expect(result).not.toHaveProperty("notSubmitted");
+  });
+
+  it("submits no content if neither route proves that it can reach the Bot API", async () => {
+    process.env.TELEGRAM_API_ROOT = "https://relay.example.com";
+    mockFetch.mockResolvedValueOnce(jsonResponse({})).mockRejectedValueOnce(new Error("offline"));
+    expect(await sendTelegramMessageOnce(payload)).toMatchObject({ ok: false, notSubmitted: true });
+    expect(mockFetch.mock.calls.map(([url, init]) => [url.split("/").pop(), init.body])).toEqual([["getMe", "{}"], ["getMe", "{}"]]);
+  });
+
+  it.each([
+    [Object.assign(new TypeError("fetch failed"), { cause: { code: "UND_ERR_CONNECT_TIMEOUT" } }), true],
+    [new DOMException("timeout", "TimeoutError"), undefined],
+    [Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } }), undefined],
+  ])("never replays a send and distinguishes a proven connection failure", async (failure, notSubmitted) => {
+    process.env.TELEGRAM_API_ROOT = "https://relay.example.com";
+    mockFetch.mockResolvedValueOnce(bot).mockRejectedValueOnce(failure);
+    const result = await sendTelegramMessageOnce(payload);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.notSubmitted).toBe(notSubmitted);
+    expect(mockFetch.mock.calls.map(([url]) => url)).toEqual(["https://relay.example.com/bottkn/getMe", "https://relay.example.com/bottkn/sendMessage"]);
   });
 });

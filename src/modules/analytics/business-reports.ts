@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/db";
-import { telegramApi } from "@/lib/telegram/client";
+import { sendTelegramMessageOnce } from "@/lib/telegram/client";
 import { computeBotStatus } from "@/modules/telegram-link/bot-contact";
 import { resolveStaffRouting } from "@/modules/notifications/audience";
 import { getBusinessViewer } from "./business-access";
@@ -10,6 +10,7 @@ import type { BusinessMoney, BusinessPreference, BusinessReport } from "./busine
 export const BUSINESS_WEEKLY_EVENT = "analytics.business_weekly";
 export const BUSINESS_MONTHLY_EVENT = "analytics.business_monthly";
 const BUSINESS_TEST_EVENT = "analytics.business_test";
+const RETRY_SAFE = "TELEGRAM_NOT_SUBMITTED";
 const DAY_MS = 86_400_000;
 const SCHEDULE = "Понедельник после 09:00 МСК, за предыдущие понедельник–воскресенье";
 const PRIVATE_TELEGRAM_ID = /^[1-9]\d{0,19}$/;
@@ -63,7 +64,7 @@ export async function getBusinessPreference(userId: string): Promise<BusinessPre
     prisma.notificationLog.findFirst({
       where: { userId, eventType: { in: [BUSINESS_WEEKLY_EVENT, BUSINESS_TEST_EVENT] } },
       orderBy: { createdAt: "desc" },
-      select: { status: true, createdAt: true, sentAt: true },
+      select: { status: true, error: true, createdAt: true, sentAt: true },
     }),
     businessTelegramReady(viewer),
   ]);
@@ -72,7 +73,7 @@ export async function getBusinessPreference(userId: string): Promise<BusinessPre
     timezone: "Europe/Moscow",
     schedule: SCHEDULE,
     telegramReady: ready,
-    lastDelivery: last ? { status: last.status === "PENDING" ? "UNKNOWN" : last.status, createdAt: last.createdAt.toISOString(), sentAt: last.sentAt?.toISOString() ?? null } : null,
+    lastDelivery: last ? { status: deliveryStatus(last), createdAt: last.createdAt.toISOString(), sentAt: last.sentAt?.toISOString() ?? null } : null,
   };
 }
 
@@ -148,9 +149,14 @@ function monthlyMessage(report: BusinessReport): string {
   ].join("\n");
 }
 
-function existingResult(log: { status: string; message: string } | null): DeliveryResult {
+function deliveryStatus(log: { status: string; error?: string | null }) {
+  if (log.status !== "PENDING") return log.status;
+  return log.error === RETRY_SAFE ? "RETRYABLE" : "UNKNOWN";
+}
+
+function existingResult(log: { status: string; message: string; error?: string | null } | null): DeliveryResult {
   if (!log) return { sent: false, status: "UNKNOWN" };
-  if (log.status !== "SENT") return { sent: false, status: log.status === "PENDING" ? "UNKNOWN" : log.status };
+  if (log.status !== "SENT") return { sent: false, status: deliveryStatus(log) };
   // Only a provider message number is persisted, never the financial payload.
   const match = /^business-report receipt:(\d+)$/.exec(log.message);
   return { sent: true, status: "SENT", ...(match ? { messageId: Number(match[1]) } : {}) };
@@ -169,23 +175,33 @@ async function finishDelivery(id: string, userId: string, status: "SENT" | "FAIL
   });
 }
 
-async function deliver(userId: string, claimId: string, report: BusinessReport, eventType: string): Promise<DeliveryResult> {
+async function deliver(userId: string, claimId: string, report: BusinessReport, eventType: string, retry: boolean): Promise<DeliveryResult> {
   const test = eventType === BUSINESS_TEST_EVENT;
   const monthly = eventType === BUSINESS_MONTHLY_EVENT;
   try {
-    await prisma.$transaction(async tx => {
-      await tx.notificationLog.create({ data: {
-        id: claimId, userId, channel: "TELEGRAM", eventType, moduleSlug: "analytics", entityId: report.period.to,
-        recipient: "self", message: "business-report pending", status: "PENDING",
-      } });
+    const claimed = await prisma.$transaction(async tx => {
+      if (retry) {
+        const updated = await tx.notificationLog.updateMany({
+          where: { id: claimId, status: "PENDING", error: RETRY_SAFE, sentAt: null },
+          data: { error: null },
+        });
+        if (!updated.count) return false;
+      } else {
+        await tx.notificationLog.create({ data: {
+          id: claimId, userId, channel: "TELEGRAM", eventType, moduleSlug: "analytics", entityId: report.period.to,
+          recipient: "self", message: "business-report pending", status: "PENDING",
+        } });
+      }
       await tx.auditLog.create({ data: {
         userId, action: "analytics.business_report.claimed", entity: "NotificationLog", entityId: claimId,
         metadata: { eventType, from: report.period.from, to: report.period.to },
       } });
+      return true;
     });
+    if (!claimed) return existingResult(await prisma.notificationLog.findUnique({ where: { id: claimId }, select: { status: true, message: true, error: true } }));
   } catch (error) {
     if (error && typeof error === "object" && "code" in error && error.code === "P2002") {
-      return existingResult(await prisma.notificationLog.findUnique({ where: { id: claimId }, select: { status: true, message: true } }));
+      return existingResult(await prisma.notificationLog.findUnique({ where: { id: claimId }, select: { status: true, message: true, error: true } }));
     }
     throw error;
   }
@@ -206,7 +222,7 @@ async function deliver(userId: string, claimId: string, report: BusinessReport, 
     ? `period=custom&from=${report.period.from}&to=${report.period.to}&granularity=month`
     : `period=7d&weekEnding=${report.period.to}`;
   const reportUrl = `https://delovoy-park.ru/admin/analytics/business?${query}`;
-  const result = await telegramApi<{ message_id?: number }>("sendMessage", {
+  const result = await sendTelegramMessageOnce({
     chat_id: viewer.telegramId,
     text: monthly ? monthlyMessage(report) : buildBusinessReportMessage(report, test),
     disable_web_page_preview: true,
@@ -216,30 +232,31 @@ async function deliver(userId: string, claimId: string, report: BusinessReport, 
         ? { text: "Настроить уведомления", web_app: { url: "https://delovoy-park.ru/webapp/notifications" } }
         : { text: "Недельная подписка", web_app: { url: "https://delovoy-park.ru/webapp/business-analytics" } }],
     ] },
-  }, { allowFallback: false });
+  });
   const messageId = result.ok ? result.result?.message_id : undefined;
   const confirmed = typeof messageId === "number" && Number.isSafeInteger(messageId) && messageId > 0;
   // A timeout or malformed 2xx response may have delivered. Keeping the claim
   // PENDING prevents automatic retries, including retry with the same test id.
-  const status = confirmed ? "SENT" : result.ok || result.transportError || (result.status ?? 0) >= 500 ? "PENDING" : "FAILED";
+  const retrySafe = !result.ok && (result.notSubmitted || result.status === 429);
+  const status = confirmed ? "SENT" : retrySafe || result.ok || result.transportError || (result.status ?? 0) >= 500 ? "PENDING" : "FAILED";
   try {
-    await finishDelivery(claimId, userId, status, status === "PENDING" ? "DELIVERY_UNKNOWN" : status === "FAILED" ? "TELEGRAM_REJECTED" : null, messageId);
+    await finishDelivery(claimId, userId, status, retrySafe ? RETRY_SAFE : status === "PENDING" ? "DELIVERY_UNKNOWN" : status === "FAILED" ? "TELEGRAM_REJECTED" : null, messageId);
   } catch {
     // The durable claim already exists; never re-send after a receipt-save error.
     return { sent: confirmed, status: confirmed ? "SENT_LOG_PENDING" : "UNKNOWN", ...(confirmed ? { messageId } : {}) };
   }
-  return { sent: confirmed, status: status === "PENDING" ? "UNKNOWN" : status, ...(confirmed ? { messageId } : {}) };
+  return { sent: confirmed, status: retrySafe ? "RETRYABLE" : status === "PENDING" ? "UNKNOWN" : status, ...(confirmed ? { messageId } : {}) };
 }
 
 export async function sendBusinessTest(userId: string, requestId: string): Promise<DeliveryResult> {
   const viewer = await requireViewer(userId);
   if (!await businessTelegramReady(viewer)) throw new BusinessReportError("TELEGRAM_NOT_READY", 409, "Привяжите личный Telegram и запустите бота");
   const claimId = `business-test:${userId}:${requestId}`;
-  const existing = await prisma.notificationLog.findUnique({ where: { id: claimId }, select: { status: true, message: true } });
-  if (existing) return existingResult(existing);
+  const existing = await prisma.notificationLog.findUnique({ where: { id: claimId }, select: { status: true, message: true, error: true } });
+  if (existing && deliveryStatus(existing) !== "RETRYABLE") return existingResult(existing);
   const anchor = weeklyReportAnchor(new Date(), false)!;
   const report = { ...await getBusinessReport("7d", anchor, false), generatedAt: new Date().toISOString() };
-  return deliver(userId, claimId, report, BUSINESS_TEST_EVENT);
+  return deliver(userId, claimId, report, BUSINESS_TEST_EVENT, !!existing);
 }
 
 /** Called by the existing five-minute notification cron; no new credentials. */
@@ -269,11 +286,12 @@ async function processScheduledReport(eventType: string, claimPrefix: string, en
     try {
       const userId = recipient.userId;
       const claimId = `${claimPrefix}:${userId}:${end}`;
-      if (await prisma.notificationLog.findUnique({ where: { id: claimId }, select: { id: true } })) { counts.skipped++; continue; }
+      const existing = await prisma.notificationLog.findUnique({ where: { id: claimId }, select: { status: true, error: true } });
+      if (existing && deliveryStatus(existing) !== "RETRYABLE") { counts.skipped++; continue; }
       const viewer = await getBusinessViewer(userId);
       if (!viewer || !await businessTelegramReady(viewer)) { counts.skipped++; continue; }
       report ??= { ...await loadReport(), generatedAt: now.toISOString() };
-      const result = await deliver(userId, claimId, report, eventType);
+      const result = await deliver(userId, claimId, report, eventType, !!existing);
       if (result.sent) counts.sent++;
       else if (result.status === "SKIPPED" || result.status === "TELEGRAM_NOT_READY") counts.skipped++;
       else counts.failed++;

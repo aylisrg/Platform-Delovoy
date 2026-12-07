@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/db";
 import { isStaging } from "@/lib/staging-guard";
-import { telegramApi } from "@/lib/telegram/client";
+import { sendTelegramMessageOnce } from "@/lib/telegram/client";
 import { getBusinessViewer } from "@/modules/analytics/business-access";
 import { businessTelegramReady } from "@/modules/analytics/business-reports";
 import { loadEffectivePreference } from "./dispatch/preferences";
@@ -64,20 +64,21 @@ async function notifyRecipient(id: string, userId: string | null, now: Date) {
 
   const claim = await prisma.notificationLog.updateMany({ where: ready, data: { message: "sending" } });
   if (!claim.count) return;
-  const result = await telegramApi<{ message_id: number }>("sendMessage", {
+  const result = await sendTelegramMessageOnce({
     chat_id: viewer.telegramId, text: announcement,
     reply_markup: { inline_keyboard: [[{ text: "Открыть Бизнес парка", web_app: { url: `${origin}/webapp` } }]] },
-  }, { allowFallback: false }).catch(() => null);
+  }).catch(() => null);
   const receipt = result?.ok ? result.result?.message_id : undefined;
   if (typeof receipt === "number" && Number.isSafeInteger(receipt) && receipt > 0) {
-    await prisma.notificationLog.update({ where: { id }, data: { status: "SENT", sentAt: new Date(), message: `receipt:${receipt}` } });
-  } else if (result && !result.ok && result.status === 429) {
-    // Telegram explicitly rejected the request. The next cron can safely retry.
-    await prisma.notificationLog.update({ where: { id }, data: { message: "ready" } });
+    await prisma.notificationLog.update({ where: { id }, data: { status: "SENT", sentAt: new Date(), message: `receipt:${receipt}`, error: null } });
+  } else if (result && !result.ok && (result.status === 429 || result.notSubmitted)) {
+    // Route probe or connection failed before submission, or Telegram rate-limited the send.
+    await prisma.notificationLog.update({ where: { id }, data: { message: "ready", error: result.status === 429 ? "RATE_LIMITED" : "NOT_SUBMITTED" } });
   } else {
     const unknown = !result || result.ok || result.transportError || (result.status ?? 0) >= 500;
     await prisma.notificationLog.update({ where: { id }, data: {
       status: unknown ? "PENDING" : "FAILED", message: unknown ? "delivery unknown" : "rejected",
+      error: result?.status ? `HTTP_${result.status}` : "NO_RECEIPT",
     } });
   }
 }
@@ -86,7 +87,20 @@ export async function processBusinessOverviewAnnouncement(now = new Date()) {
   // The host cron calls the live site's active slot only after traffic switches.
   if (process.env.NODE_ENV !== "production" || process.env.NEXTAUTH_URL !== origin || isStaging() || !process.env.TELEGRAM_BOT_TOKEN) return;
   const stored = await prisma.releaseAnnouncement.findUnique({ where: { version: campaign }, select: { source: true } });
-  if (stored?.source === "business-home:closed") return;
+  if (stored?.source === "business-home:closed" || stored?.source === "business-home:recovery-closed") return;
+  if (stored?.source === "business-home:retry-requested") {
+    // A manual recovery can re-arm only original ambiguous deliveries, once per launch.
+    await prisma.$transaction(async tx => {
+      const claimed = await tx.releaseAnnouncement.updateMany({
+        where: { version: campaign, source: "business-home:retry-requested" }, data: { source: "business-home:recovery" },
+      });
+      if (claimed.count) await tx.notificationLog.updateMany({
+        where: { entityId: campaign, eventType: RELEASE_EVENT_TYPE, moduleSlug: "analytics", channel: "TELEGRAM",
+          status: "PENDING", message: "delivery unknown", sentAt: null, error: null },
+        data: { message: "ready", error: "RECOVERY_REQUESTED" },
+      });
+    });
+  }
   if (!stored) await registerLaunch();
 
   const ready = await prisma.notificationLog.findMany({
@@ -101,12 +115,14 @@ export async function processBusinessOverviewAnnouncement(now = new Date()) {
     }
   }
   if (!ready.length) {
-    // Checking both states together keeps the campaign open during a rate-limit retry.
+    // An ambiguous send stays visible for review until a receipt or an explicit recovery.
     const outstanding = await prisma.notificationLog.count({
-      where: { entityId: campaign, status: "PENDING", message: { in: ["ready", "sending"] } },
+      where: { entityId: campaign, status: "PENDING", message: { in: ["ready", "sending", "delivery unknown"] } },
     });
+    const recovering = stored?.source === "business-home:recovery" || stored?.source === "business-home:retry-requested";
     if (!outstanding) await prisma.releaseAnnouncement.updateMany({
-      where: { version: campaign, source: "business-home:open" }, data: { source: "business-home:closed" },
+      where: { version: campaign, source: recovering ? "business-home:recovery" : "business-home:open" },
+      data: { source: recovering ? "business-home:recovery-closed" : "business-home:closed" },
     });
   }
 }
