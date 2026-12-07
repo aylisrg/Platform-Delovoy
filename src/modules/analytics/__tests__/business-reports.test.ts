@@ -47,7 +47,7 @@ const money = { receipts: 1000, refunds: 200, adjustments: 50, net: 850, cash: 3
 const report: BusinessReport = {
   period: { from: "2026-10-26", to: "2026-11-01", days: 7, timezone: "Europe/Moscow" },
   generatedAt: "2026-11-02T06:00:00Z",
-  totals: money, previous: { ...money, net: 750 },
+  totals: money, previousActivity: { bookings: 90, orders: 41 }, previous: { ...money, net: 750 },
   lines: [{ ...money, slug: "gazebos", label: "Барбекю Парк", bookings: 2, completed: 1, cancelled: 1, noShows: 0, orders: 0, linkedOrders: 0, knownCustomers: 1, repeatCustomers: 0, unidentifiedOperations: 0, coverage: "Учёт неполный" }],
   series: { granularity: "day", rows: [] }, funnel: [],
   quality: { excludedLedgerRows: 1, duplicateLedgerRows: 2, unknownPaymentRows: 0, gazeboUnpostedOnline: 0, warnings: [] },

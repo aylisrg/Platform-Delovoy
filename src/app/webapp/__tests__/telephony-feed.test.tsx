@@ -14,6 +14,8 @@ vi.mock("@/components/webapp/TelegramProvider", () => ({
 }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: mocks.push }) }));
 
+vi.mock("@/components/webapp/business-overview-card", () => ({ BusinessOverviewCard: () => null }));
+
 import WebAppHome from "../page";
 
 const summary = {

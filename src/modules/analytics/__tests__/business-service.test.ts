@@ -16,6 +16,20 @@ beforeEach(() => {
   for (const model of [db.financialTransaction, db.booking, db.order, db.productEvent, db.payment, db.paymentRefund]) model.findMany.mockResolvedValue([]);
 });
 describe("business accounting", () => {
+  it("compares booking service dates and cafe order dates at Moscow midnight", async () => {
+    const before = new Date("2026-10-18T20:59:59Z");
+    const start = new Date("2026-10-18T21:00:00Z");
+    db.booking.findMany.mockResolvedValue([
+      { moduleSlug: "gazebos", startTime: before }, { moduleSlug: "ps-park", startTime: before },
+      { moduleSlug: "gazebos", startTime: start },
+    ]);
+    db.order.findMany.mockResolvedValue([{ createdAt: before }, { createdAt: start }, { createdAt: start }]);
+    const report = await getBusinessReport("7d", now, false);
+    expect(db.booking.findMany.mock.calls[0][0].where.moduleSlug.in).toEqual(["gazebos", "ps-park"]);
+    expect(report.previousActivity).toEqual({ bookings: 2, orders: 1 });
+    expect(report.series.rows[0].lines.gazebos.operations).toBe(1);
+    expect(report.series.rows[0].lines.cafe.operations).toBe(2);
+  });
   it("uses completed Moscow days across UTC midnight", () => {
     const w = businessWindow("7d", new Date("2026-10-25T21:00:00Z"));
     expect(w.start.toISOString()).toBe("2026-10-18T21:00:00.000Z");

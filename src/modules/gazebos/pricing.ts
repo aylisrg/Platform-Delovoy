@@ -279,3 +279,17 @@ export function freeHoursToFullDay(
   const full = calcBookingPrice(pricing, fullDayHours).total;
   return full <= current ? fullDayHours - selectedHours : 0;
 }
+
+/** Completed rentals use their final booked price. Older rows may only have an hourly tariff. */
+export function gazeboBookingRevenue(
+  booking: { metadata: unknown; startTime: Date; endTime: Date },
+  hourlyRate: number | null,
+) {
+  const metadata = booking.metadata;
+  const snapshot = metadata && typeof metadata === "object" && "totalPrice" in metadata ? metadata.totalPrice : undefined;
+  const price = typeof snapshot === "number" || (typeof snapshot === "string" && snapshot.trim()) ? Number(snapshot) : NaN;
+  if (Number.isFinite(price)) return { kopeks: Math.round(100 * price), source: "booking" as const };
+  if (hourlyRate === null) return { kopeks: 0, source: "unknown" as const };
+  const hours = (booking.endTime.getTime() - booking.startTime.getTime()) / 3_600_000;
+  return { kopeks: Math.round(100 * hours * hourlyRate), source: "hourly" as const };
+}

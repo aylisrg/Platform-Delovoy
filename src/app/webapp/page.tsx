@@ -15,6 +15,7 @@ import {
 import { buildNavigation } from "@/lib/webapp/navigation";
 import { canViewBusinessAnalytics } from "@/lib/webapp/types";
 import type { WebAppIconName } from "@/lib/webapp/icon-names";
+import { BusinessOverviewCard } from "@/components/webapp/business-overview-card";
 import { TelephonyDailySummaryCard } from "@/components/webapp/telephony-daily-summary-card";
 import {
   TELEPHONY_DAILY_EVENT,
@@ -408,6 +409,8 @@ export default function WebAppHome() {
           Бизнес-парк «Деловой» — Селятино
         </p>
       </header>
+
+      {ready && user && canViewBusinessAnalytics(user, capabilities) && <BusinessOverviewCard key={user.id} />}
 
       <section className="px-4 mt-4" aria-label="Уведомления">
         <Card className="overflow-hidden" style={{ border: "1px solid var(--tg-accent)" }}>

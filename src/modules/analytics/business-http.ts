@@ -3,11 +3,12 @@ import { auth } from "@/lib/auth";
 import { verifyWebAppToken } from "@/lib/webapp-auth";
 import { apiResponse, apiError, apiServerError } from "@/lib/api-response";
 import { getBusinessViewer } from "./business-access";
-import { businessQuerySchema, businessPreferenceSchema, businessTestSchema } from "./business-validation";
+import { businessOverviewQuery, businessQuerySchema, businessPreferenceSchema, businessTestSchema } from "./business-validation";
 import { getBusinessReport, businessCsv } from "./business-service";
 import { getBusinessPreference, setBusinessPreference, sendBusinessTest, BusinessReportError } from "./business-reports";
 import { rateLimit } from "@/lib/rate-limit";
-export type BusinessAction = "report" | "export" | "preference" | "test";
+import { getBusinessOverview } from "./business-overview";
+export type BusinessAction = "overview" | "report" | "export" | "preference" | "test";
 const privateResponse = (response: NextResponse) => {
   response.headers.set("Cache-Control", "private, no-store, max-age=0");
   response.headers.set("Vary", "Cookie, Authorization");
@@ -23,6 +24,11 @@ export async function businessHttp(request: NextRequest, action: BusinessAction,
     if (action === "test" || request.method === "PUT") {
       const limited = await rateLimit(request, "authenticated", viewer.id);
       if (limited) return privateResponse(limited);
+    }
+    if (action === "overview") {
+      const query = businessOverviewQuery.safeParse(Object.fromEntries(request.nextUrl.searchParams));
+      if (!query.success) return privateResponse(apiError("VALIDATION_ERROR", "Некорректный период", 422));
+      return privateResponse(apiResponse(await getBusinessOverview(query.data.period)));
     }
     if (action === "report" || action === "export") {
       const parsed = businessQuerySchema.safeParse(Object.fromEntries(request.nextUrl.searchParams));

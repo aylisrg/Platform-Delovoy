@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { businessDay, rangeDays } from "./business-dates";
-import { BUSINESS_GRANULARITIES, BUSINESS_MAX_RANGE_DAYS, BUSINESS_PERIODS } from "./business-types";
+import { BUSINESS_GRANULARITIES, BUSINESS_MAX_RANGE_DAYS, BUSINESS_OVERVIEW_PERIODS, BUSINESS_PERIODS } from "./business-types";
 export const businessQuerySchema = z.object({
   period: z.enum([...BUSINESS_PERIODS, "custom"] as const).default("7d"),
   from: z.iso.date().optional(),
@@ -15,3 +15,5 @@ export const businessQuerySchema = z.object({
 export type BusinessQuery = z.infer<typeof businessQuerySchema>;
 export const businessPreferenceSchema = z.object({ enabled: z.boolean() }).strict();
 export const businessTestSchema = z.object({ requestId: z.uuid() }).strict();
+
+export const businessOverviewQuery = z.object({ period: z.enum(BUSINESS_OVERVIEW_PERIODS).default("last-month") }).strict();

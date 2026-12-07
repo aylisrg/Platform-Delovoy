@@ -19,6 +19,7 @@ export type BusinessReport = {
   generatedAt: string;
   totals: BusinessMoney;
   previous: BusinessMoney;
+  previousActivity: { bookings: number; orders: number };
   lines: BusinessLine[];
   series: { granularity: BusinessGranularity; rows: BusinessBucket[] };
   funnel: { slug: BusinessModule; views: number; started: number; submitted: number; paid: number }[];
@@ -26,3 +27,6 @@ export type BusinessReport = {
   marketing: { visits: number | null; adSpend: number | null; clicks: number | null; fetchedAt: string; scope: string };
 };
 export type BusinessPreference = { enabled: boolean; timezone: "Europe/Moscow"; schedule: string; telegramReady: boolean; lastDelivery: { status: string; createdAt: string; sentAt: string | null } | null };
+
+export const BUSINESS_OVERVIEW_PERIODS = ["7d", "30d", "last-month"] as const;
+export type BusinessOverviewPeriod = typeof BUSINESS_OVERVIEW_PERIODS[number];
