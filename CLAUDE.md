@@ -163,6 +163,8 @@ If a module is not here it does not exist.
 
 ---
 
+Анонс «Бизнес парка» проверяется через Actions → Business overview delivery status. По умолчанию запуск показывает квитанции по ролям. Параметр `request_recovery` разрешает один повтор исходного анонса для адресатов с неизвестным результатом. Планировщик повторно проверяет права и настройки каждого получателя.
+
 ## Scope guard
 
 1. **No new module** (`src/modules/{slug}/`) without a PRD and an entry in the module list above.

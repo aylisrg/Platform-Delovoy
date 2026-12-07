@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
   report: vi.fn(),
   telegram: vi.fn(),
   preference: { findUnique: vi.fn(), findMany: vi.fn(), upsert: vi.fn() },
-  log: { findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
+  log: { findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
   contact: { findUnique: vi.fn() },
   audit: { create: vi.fn() },
   transaction: vi.fn(),
@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
   role: { current: "SUPERADMIN" },
 }));
 vi.mock("@/lib/db", () => ({ prisma: { notificationEventPreference: mocks.preference, notificationLog: mocks.log, telegramBotContact: mocks.contact, auditLog: mocks.audit, $transaction: mocks.transaction } }));
-vi.mock("@/lib/telegram/client", () => ({ telegramApi: mocks.telegram }));
+vi.mock("@/lib/telegram/client", () => ({ sendTelegramMessageOnce: mocks.telegram }));
 vi.mock("../business-access", () => ({ getBusinessViewer: mocks.user }));
 vi.mock("../business-service", () => ({
   getBusinessReport: mocks.report,
@@ -136,7 +136,7 @@ describe("delivery receipts and dedup", () => {
     const sent = await sendBusinessTest("admin", requestId);
     expect(sent).toEqual({ sent: true, status: "SENT", messageId: 42 });
     expect(mocks.report).toHaveBeenCalledWith("7d", new Date("2026-11-01T21:00:00Z"), false);
-    expect(mocks.telegram).toHaveBeenCalledWith("sendMessage", expect.objectContaining({ chat_id: "12345", text: expect.stringContaining("ТЕСТ"), reply_markup: expect.objectContaining({ inline_keyboard: expect.arrayContaining([[{ text: "Открыть визуальный отчёт", url: "https://delovoy-park.ru/admin/analytics/business?period=7d&weekEnding=2026-11-01" }]]) }) }), { allowFallback: false });
+    expect(mocks.telegram).toHaveBeenCalledWith(expect.objectContaining({ chat_id: "12345", text: expect.stringContaining("ТЕСТ"), reply_markup: expect.objectContaining({ inline_keyboard: expect.arrayContaining([[{ text: "Открыть визуальный отчёт", url: "https://delovoy-park.ru/admin/analytics/business?period=7d&weekEnding=2026-11-01" }]]) }) }));
     expect(mocks.preference.upsert).not.toHaveBeenCalled();
     expect(mocks.log.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: "SENT", message: "business-report receipt:42" }) }));
     expect(JSON.stringify(mocks.audit.create.mock.calls)).not.toContain("999999");
@@ -204,7 +204,7 @@ describe("weekly processing", () => {
     expect(await processWeeklyBusinessReports()).toEqual({ sent: 1, skipped: 0, failed: 0 });
     expect(mocks.audience).toHaveBeenCalledTimes(1);
     expect(mocks.log.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ id: "business-weekly:admin:2026-11-01", recipient: "self" }) }));
-    const text = mocks.telegram.mock.calls[0][1].text as string;
+    const text = mocks.telegram.mock.calls[0][0].text as string;
     expect(text).not.toContain("999999");
     expect(text).toContain("Офисы исключены");
     expect(text).toContain("Это не прибыль");
@@ -263,7 +263,7 @@ describe("monthly processing", () => {
     expect(mocks.log.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
       id: `business-monthly:admin:${to}`, eventType: "analytics.business_monthly",
     }) }));
-    const message = mocks.telegram.mock.calls[0][1];
+    const message = mocks.telegram.mock.calls[0][0];
     expect(message.text).toContain("Беседки · броней 2");
     expect(message.text).toContain("Предварительные итоги");
     expect(message.reply_markup.inline_keyboard[0][0].url).toContain(`period=custom&from=${from}&to=${to}&granularity=month`);
@@ -277,4 +277,25 @@ describe("monthly processing", () => {
     expect(await processMonthlyBusinessReports()).toEqual({ sent: 0, skipped: 1, failed: 0 });
     expect(mocks.telegram).not.toHaveBeenCalled();
   });
+});
+
+it.each([{ ok: false, transportError: true, notSubmitted: true }, { ok: false, status: 429 }])(
+  "retries only proven unsent reports with the same claim", async failure => {
+    mocks.telegram.mockResolvedValueOnce(failure);
+    expect(await sendBusinessTest("admin", requestId)).toEqual({ sent: false, status: "RETRYABLE" });
+    expect(mocks.log.update.mock.calls[0][0].data).toMatchObject({ status: "PENDING", error: "TELEGRAM_NOT_SUBMITTED" });
+    mocks.log.findUnique.mockResolvedValue({ status: "PENDING", error: "TELEGRAM_NOT_SUBMITTED" });
+    mocks.log.updateMany.mockResolvedValue({ count: 1 });
+    expect(await sendBusinessTest("admin", requestId)).toMatchObject({ sent: true, messageId: 42 });
+    expect(mocks.log.create).toHaveBeenCalledTimes(1);
+    expect(mocks.log.updateMany.mock.calls[0][0].where).toMatchObject({ id: `business-test:admin:${requestId}`, status: "PENDING", error: "TELEGRAM_NOT_SUBMITTED", sentAt: null });
+  }
+);
+
+it("does not submit a scheduled retry if another cron has the claim", async () => {
+  mocks.log.findUnique.mockResolvedValueOnce({ status: "PENDING", error: "TELEGRAM_NOT_SUBMITTED" })
+    .mockResolvedValueOnce({ status: "PENDING", error: null, message: "business-report pending" });
+  mocks.log.updateMany.mockResolvedValue({ count: 0 });
+  expect((await processMonthlyBusinessReports(new Date("2026-12-02T10:00:00Z"))).sent).toBe(0);
+  expect(mocks.telegram).not.toHaveBeenCalled();
 });

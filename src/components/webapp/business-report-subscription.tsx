@@ -9,7 +9,7 @@ import type { BusinessPreference } from "@/modules/analytics/business-types";
 const endpoint = "/api/webapp/business-analytics/subscription";
 const deliveryLabels: Record<string, string> = {
   SENT: "Отправлен", DELIVERED: "Доставлен", FAILED: "Не отправлен",
-  SKIPPED: "Пропущен", UNKNOWN: "Исход доставки неизвестен", PENDING: "В обработке",
+  RETRYABLE: "Ожидает повторной отправки", SKIPPED: "Пропущен", UNKNOWN: "Исход доставки неизвестен", PENDING: "В обработке",
 };
 
 /** Preference only: never loads financial reports or enables the subscription on mount. */

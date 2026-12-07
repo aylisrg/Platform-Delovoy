@@ -44,6 +44,8 @@ export type TelegramApiOptions = {
   timeoutMs?: number;
   /** Disable fallback for sends whose ambiguous outcome must not be retried. */
   allowFallback?: boolean;
+  /** Pin a call to one transport, including its response body. */
+  route?: "configured" | "direct";
 };
 
 export type TelegramApiSuccess<T> = {
@@ -60,8 +62,10 @@ export type TelegramApiFailure = {
   status?: number;
   /** Worth retrying later: network failure, 5xx or 429. */
   retryable: boolean;
-  /** The request never reached Telegram (timeout / DNS / connection error). */
+  /** No HTTP response was received. Submission may already have occurred. */
   transportError: boolean;
+  /** No message was submitted: route probe failed or connection never opened. */
+  notSubmitted?: true;
 };
 
 export type TelegramApiResult<T = unknown> = TelegramApiSuccess<T> | TelegramApiFailure;
@@ -126,13 +130,15 @@ export async function telegramApi<T = unknown>(
   }
 
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const proxyUrl = getTelegramProxyUrl();
-  const root = getTelegramApiRoot();
+  const direct = options.route === "direct";
+  const proxyUrl = direct ? undefined : getTelegramProxyUrl();
+  const root = direct ? DEFAULT_TELEGRAM_API_ROOT : getTelegramApiRoot();
   // «Кастомный транспорт» = прокси и/или нестандартный root. Если он падает
   // транспортной ошибкой, пробуем один раз напрямую: контейнер с рабочим IPv6
   // может дотянуться до api.telegram.org даже при мёртвом релее.
   const hasCustomTransport = Boolean(proxyUrl) || root !== DEFAULT_TELEGRAM_API_ROOT;
-  const primaryTimeout = hasCustomTransport
+  const canFallback = hasCustomTransport && !options.route && options.allowFallback !== false;
+  const primaryTimeout = canFallback
     ? Math.max(1000, Math.ceil((timeoutMs * 8) / 15))
     : timeoutMs;
 
@@ -148,11 +154,18 @@ export async function telegramApi<T = unknown>(
 
   let res: Response;
   try {
-    res = await transportFetch(`${root}/bot${token}/${method}`, buildInit(primaryTimeout), proxyUrl);
+    const init = buildInit(primaryTimeout);
+    if (options.route) {
+      init.redirect = "error";
+      init.cache = "no-store";
+    }
+    res = await transportFetch(`${root}/bot${token}/${method}`, init, proxyUrl);
   } catch (primaryErr) {
     const primaryDesc = describeTransportError(primaryErr, primaryTimeout, root);
-    if (!hasCustomTransport || options.allowFallback === false) {
-      return { ok: false, description: primaryDesc, retryable: true, transportError: true };
+    if (!canFallback) {
+      const code = (primaryErr as { cause?: { code?: string } } | null)?.cause?.code;
+      const beforeConnect = ["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "UND_ERR_CONNECT_TIMEOUT"].includes(code ?? "");
+      return { ok: false, description: primaryDesc, retryable: true, transportError: true, ...(beforeConnect && { notSubmitted: true as const }) };
     }
     warnFallback(primaryDesc);
     const fallbackTimeout = Math.max(1000, timeoutMs - primaryTimeout);
@@ -184,6 +197,9 @@ export async function telegramApi<T = unknown>(
     body = undefined;
   }
 
+  if (options.route && res.ok && typeof body?.ok !== "boolean") {
+    return { ok: false, description: "Invalid Telegram response", status, retryable: true, transportError: true };
+  }
   if (body) {
     if (body.ok === true) {
       return { ok: true, result: body.result as T, status };
@@ -217,4 +233,17 @@ function describeTransportError(err: unknown, timeoutMs: number, root: string): 
   }
   const cause = e?.cause?.code ?? e?.cause?.message;
   return cause ? `${e?.message ?? "fetch failed"} (${cause})` : (e?.message ?? "fetch failed");
+}
+
+/** Probe the available routes without sending content, then submit exactly once. */
+export async function sendTelegramMessageOnce(payload: Record<string, unknown>): Promise<TelegramApiResult<{ message_id?: number }>> {
+  const hasCustomRoute = Boolean(getTelegramProxyUrl()) || getTelegramApiRoot() !== DEFAULT_TELEGRAM_API_ROOT;
+  const routes: Array<"configured" | "direct"> = hasCustomRoute ? ["configured", "direct"] : ["direct"];
+  for (const route of routes) {
+    const probe = await telegramApi<{ is_bot: boolean; id: number }>("getMe", undefined, { route, timeoutMs: 6000 });
+    if (probe.ok && probe.result?.is_bot === true && Number.isSafeInteger(probe.result.id)) {
+      return telegramApi<{ message_id?: number }>("sendMessage", payload, { route });
+    }
+  }
+  return { ok: false, notSubmitted: true, transportError: true, retryable: true, description: "Telegram route unavailable" };
 }

@@ -10,7 +10,7 @@ vi.mock("@/lib/db", () => {
   const db = { releaseAnnouncement: m.launch, notificationLog: m.log, user: { findMany: m.users }, userNotificationChannel: { findFirst: m.channel } };
   return { prisma: { ...db, $transaction: (fn: (tx: typeof db) => unknown) => fn(db) } };
 });
-vi.mock("@/lib/telegram/client", () => ({ telegramApi: m.send }));
+vi.mock("@/lib/telegram/client", () => ({ sendTelegramMessageOnce: m.send }));
 vi.mock("@/modules/analytics/business-access", () => ({ getBusinessViewer: m.viewer }));
 vi.mock("@/modules/analytics/business-reports", () => ({ businessTelegramReady: m.telegramReady }));
 vi.mock("../dispatch/preferences", () => ({ loadEffectivePreference: m.preference }));
@@ -45,10 +45,10 @@ it("freezes only eligible admins at launch and stores a receipt for the private 
     notificationEventPrefs: { none: { eventType: "system.release", enabled: false } },
   });
   expect(m.log.createMany.mock.calls[0][0].data).toMatchObject([{ userId: "alice", message: "ready" }]);
-  expect(m.send).toHaveBeenCalledWith("sendMessage", expect.objectContaining({ chat_id: "123",
+  expect(m.send).toHaveBeenCalledWith(expect.objectContaining({ chat_id: "123",
     text: expect.stringContaining("На главной Mini App появился раздел «Бизнес парка»"),
     reply_markup: { inline_keyboard: [[{ text: "Открыть Бизнес парка", web_app: { url: "https://delovoy-park.ru/webapp" } }]] },
-  }), { allowFallback: false });
+  }));
   expect(m.log.update.mock.calls[0][0].data).toMatchObject({ status: "SENT", message: "receipt:45" });
 });
 it("does not recreate launch recipients after another cron wins registration or delivery", async () => {
@@ -72,19 +72,20 @@ it.each(["revoked", "unlinked", "unsubscribed", "channel disabled", "other chann
   if (reason === "DND" || reason === "quiet hours") expect(m.log.updateMany).not.toHaveBeenCalled();
 });
 it.each([
-  [{ ok: false, status: 429 }, { message: "ready" }],
+  [{ ok: false, notSubmitted: true }, { message: "ready", error: "NOT_SUBMITTED" }],
+  [{ ok: false, status: 429 }, { message: "ready", error: "RATE_LIMITED" }],
   [{ ok: false, status: 502 }, { message: "delivery unknown", status: "PENDING" }],
   [{ ok: true, result: {} }, { message: "delivery unknown", status: "PENDING" }],
   [{ ok: false, status: 403 }, { message: "rejected", status: "FAILED" }],
 ])("persists only confirmed deliveries and retries explicit rate limits", async (response, expected) => {
   m.send.mockResolvedValue(response);
   await processBusinessOverviewAnnouncement(now);
-  expect(m.log.update.mock.calls[0][0].data).toEqual(expected);
+  expect(m.log.update.mock.calls[0][0].data).toMatchObject(expected);
 });
 it("keeps an ambiguous transport exception out of automatic retries", async () => {
   m.send.mockRejectedValue(new Error("network timeout"));
   await processBusinessOverviewAnnouncement(now);
-  expect(m.log.update.mock.calls[0][0].data).toEqual({ status: "PENDING", message: "delivery unknown" });
+  expect(m.log.update.mock.calls[0][0].data).toEqual({ status: "PENDING", message: "delivery unknown", error: "NO_RECEIPT" });
 });
 it("runs only on the active production site and never expands a closed audience", async () => {
   vi.stubEnv("NEXTAUTH_URL", "https://staging.delovoy-park.ru");
@@ -106,4 +107,36 @@ it("keeps an in-flight batch open and closes the launch after the last row is ha
   expect(m.launch.updateMany).not.toHaveBeenCalled();
   await processBusinessOverviewAnnouncement(now);
   expect(m.launch.updateMany).toHaveBeenCalledTimes(1);
+});
+
+it("reopens only the original unknown rows after a manual request wins the claim", async () => {
+  m.launch.findUnique.mockResolvedValue({ source: "business-home:retry-requested" });
+  m.launch.updateMany.mockResolvedValue({ count: 1 });
+  await processBusinessOverviewAnnouncement(now);
+  expect(m.log.updateMany).toHaveBeenCalledWith({
+    where: { entityId: "miniapp-business-overview-v1", eventType: "system.release", channel: "TELEGRAM",
+      moduleSlug: "analytics", status: "PENDING", message: "delivery unknown", sentAt: null, error: null },
+    data: { message: "ready", error: "RECOVERY_REQUESTED" },
+  });
+  expect(m.users).not.toHaveBeenCalled();
+  m.launch.updateMany.mockResolvedValue({ count: 0 });
+  m.log.findMany.mockResolvedValue([]);
+  m.log.updateMany.mockClear();
+  await processBusinessOverviewAnnouncement(now);
+  expect(m.log.updateMany).not.toHaveBeenCalled();
+});
+
+it("keeps an unknown send visible and closes recovery separately from the launch", async () => {
+  m.launch.findUnique.mockResolvedValue({ source: "business-home:recovery" });
+  m.log.findMany.mockResolvedValue([]);
+  m.log.count.mockResolvedValueOnce(1).mockResolvedValueOnce(0);
+  await processBusinessOverviewAnnouncement(now);
+  expect(m.log.count.mock.calls[0][0].where.message.in).toContain("delivery unknown");
+  expect(m.launch.updateMany).not.toHaveBeenCalled();
+  await processBusinessOverviewAnnouncement(now);
+  expect(m.launch.updateMany).toHaveBeenCalledWith({
+    where: { version: "miniapp-business-overview-v1", source: "business-home:recovery" },
+    data: { source: "business-home:recovery-closed" },
+  });
+  expect(m.send).not.toHaveBeenCalled();
 });
