@@ -184,7 +184,7 @@ If a module is not here it does not exist.
 - **Коммиты:** conventional commits (`feat:`, `fix:`, `chore:`, `refactor:`, `test:`, `docs:`).
 - **PR → зелёный CI → мерж руками.** Авто-мержа нет. Мерж в `main` = деплой в прод
   (`ci.yml` собирает образ → `deploy.yml`: blue-green, миграции, сиды; при
-  серии мержей выкатывается новейший HEAD).
+  серии мержей выкатывается новейший HEAD). SHA успешной выкладки и цель отката записываются вместе в GitHub Deployments.
 - **CI на PR** (`ci.yml`): Lint, Test, TypeScript Check (приложение + бот),
   Build Docker Image — required; E2E (Playwright) и Prisma migrations match
   schema — тоже должны быть зелёными.
