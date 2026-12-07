@@ -5,7 +5,7 @@
  *
  *   BEFORE_COUNT=N AFTER_COUNT=N PREVIOUS_SHA=... npx tsx scripts/error-budget-watch.ts
  *
- * PREVIOUS_SHA передаёт workflow из git-тега deployed/previous (его пишет сам
+ * PREVIOUS_SHA передаёт workflow из записи GitHub Deployments (его пишет сам
  * deploy.yml): head_sha у workflow_dispatch врёт для rollback-редеплоя. Пуст на
  * первом деплое — тогда откатывать не на что.
  *
