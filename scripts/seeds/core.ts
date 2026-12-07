@@ -156,14 +156,11 @@ export async function seedCore(prisma: PrismaClient): Promise<void> {
 
   // === RESOURCES: Барбекю Парк (5 шт) ===
   // У Resource нет составного unique → matchBy (moduleSlug, name).
-  // Обновляем ТОЛЬКО googleCalendarId (бизнес-привязка к календарю), всё
-  // остальное (capacity, price, description, isActive) могло быть отредактировано.
   // Значения соответствуют официальному прайс-листу (Приложение к договору
   // аренды беседки). Полная матрица час/день × Пн-Чт/Пт-Вс лежит в
   // metadata.priceList — из неё публичная страница строит таблицу цен, а
   // pricePerHour = будний час («от X ₽/час»). Это только начальные значения
-  // при первом создании: при повторном сидинге обновляется лишь
-  // googleCalendarId, чтобы не затирать правки из админки.
+  // при первом создании: повторный сидинг сохраняет правки из админки.
   const workingHours = { from: "11:00", to: "22:30" };
   const gazebos = [
     {
@@ -177,8 +174,6 @@ export async function seedCore(prisma: PrismaClient): Promise<void> {
         workingHours,
         features: [],
       },
-      googleCalendarId:
-        "eaefb36cdf5caba883230fa46c17ac4b22b637090e065803e5deeea46de1de18@group.calendar.google.com",
     },
     {
       moduleSlug: "gazebos",
@@ -191,8 +186,6 @@ export async function seedCore(prisma: PrismaClient): Promise<void> {
         workingHours,
         features: [],
       },
-      googleCalendarId:
-        "1bd7f0bbf9e8b25566be8f25208fdb9ef5b9e7d39a534798599f053a53a62de0@group.calendar.google.com",
     },
     {
       moduleSlug: "gazebos",
@@ -205,8 +198,6 @@ export async function seedCore(prisma: PrismaClient): Promise<void> {
         workingHours,
         features: [],
       },
-      googleCalendarId:
-        "c7e4b54bb43b456f2639026c7bb4474fd1b344680110f1c49ae0a036a24b308c@group.calendar.google.com",
     },
     {
       moduleSlug: "gazebos",
@@ -219,8 +210,6 @@ export async function seedCore(prisma: PrismaClient): Promise<void> {
         workingHours,
         features: [],
       },
-      googleCalendarId:
-        "a8d72586159ad865d3b0953367c67576d86579859b9e3a7defb0b748f907e36b@group.calendar.google.com",
     },
     {
       moduleSlug: "gazebos",
@@ -233,8 +222,6 @@ export async function seedCore(prisma: PrismaClient): Promise<void> {
         workingHours,
         features: ["интернет", "ТВ"],
       },
-      googleCalendarId:
-        "4ef725fad9adba09fb597ddd85bae2110f35df843c627b49b9041b2720e58d53@group.calendar.google.com",
     },
   ];
 
@@ -242,12 +229,7 @@ export async function seedCore(prisma: PrismaClient): Promise<void> {
     const existing = await prisma.resource.findFirst({
       where: { moduleSlug: g.moduleSlug, name: g.name },
     });
-    if (existing) {
-      await prisma.resource.update({
-        where: { id: existing.id },
-        data: { googleCalendarId: g.googleCalendarId },
-      });
-    } else {
+    if (!existing) {
       await prisma.resource.create({ data: g });
     }
   }
@@ -261,8 +243,6 @@ export async function seedCore(prisma: PrismaClient): Promise<void> {
       description: 'PS5, 2 геймпада, монитор 55"',
       capacity: 4,
       pricePerHour: 800,
-      googleCalendarId:
-        "400e4a4538a03f7d0c1a5833b451b89c540cb99254a6fb7340cbc9e47b38d132@group.calendar.google.com",
     },
     {
       moduleSlug: "ps-park",
@@ -270,8 +250,6 @@ export async function seedCore(prisma: PrismaClient): Promise<void> {
       description: 'PS5, 2 геймпада, монитор 55"',
       capacity: 4,
       pricePerHour: 800,
-      googleCalendarId:
-        "c5044a44f9a8a6ee3f36a9bcb99ae873d0cc9f1117ef35dc175a403755d79f34@group.calendar.google.com",
     },
     {
       moduleSlug: "ps-park",
@@ -279,8 +257,6 @@ export async function seedCore(prisma: PrismaClient): Promise<void> {
       description: 'PS5, 4 геймпада, монитор 65"',
       capacity: 6,
       pricePerHour: 1200,
-      googleCalendarId:
-        "062e0d92f42fb876f033fd7e651072d3fdd63f779012b8a054183693840e6d3e@group.calendar.google.com",
     },
     {
       moduleSlug: "ps-park",
@@ -288,8 +264,6 @@ export async function seedCore(prisma: PrismaClient): Promise<void> {
       description: 'PS5, 2 геймпада, монитор 55"',
       capacity: 4,
       pricePerHour: 800,
-      googleCalendarId:
-        "372c10ef4d3cdc778abeffe95baaf4646b11cade1dc1b19af1d715f7b18b09d8@group.calendar.google.com",
     },
   ];
 
@@ -297,12 +271,7 @@ export async function seedCore(prisma: PrismaClient): Promise<void> {
     const existing = await prisma.resource.findFirst({
       where: { moduleSlug: t.moduleSlug, name: t.name },
     });
-    if (existing) {
-      await prisma.resource.update({
-        where: { id: existing.id },
-        data: { googleCalendarId: t.googleCalendarId },
-      });
-    } else {
+    if (!existing) {
       await prisma.resource.create({ data: t });
     }
   }

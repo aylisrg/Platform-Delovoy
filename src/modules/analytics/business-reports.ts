@@ -4,9 +4,11 @@ import { computeBotStatus } from "@/modules/telegram-link/bot-contact";
 import { resolveStaffRouting } from "@/modules/notifications/audience";
 import { getBusinessViewer } from "./business-access";
 import { businessDay, getBusinessReport } from "./business-service";
-import type { BusinessPreference, BusinessReport } from "./business-types";
+import { previousBusinessMonth } from "./business-dates";
+import type { BusinessMoney, BusinessPreference, BusinessReport } from "./business-types";
 
 export const BUSINESS_WEEKLY_EVENT = "analytics.business_weekly";
+export const BUSINESS_MONTHLY_EVENT = "analytics.business_monthly";
 const BUSINESS_TEST_EVENT = "analytics.business_test";
 const DAY_MS = 86_400_000;
 const SCHEDULE = "Понедельник после 09:00 МСК, за предыдущие понедельник–воскресенье";
@@ -28,8 +30,8 @@ type Viewer = NonNullable<Awaited<ReturnType<typeof getBusinessViewer>>>;
  * analytics access (catalog `defaultEnabled: "admins"`, owner 2026-11-09). Financial
  * access is still re-checked separately by getBusinessViewer.
  */
-async function isSubscribed(userId: string): Promise<boolean> {
-  const routing = await resolveStaffRouting({ eventType: BUSINESS_WEEKLY_EVENT, moduleSlug: null, userIds: [userId] });
+async function isSubscribed(userId: string, eventType = BUSINESS_WEEKLY_EVENT): Promise<boolean> {
+  const routing = await resolveStaffRouting({ eventType, moduleSlug: null, userIds: [userId] });
   return routing.recipients.length > 0;
 }
 
@@ -119,6 +121,33 @@ export function buildBusinessReportMessage(report: BusinessReport, test = false)
   ].join("\n");
 }
 
+function monthlyMoney(money: BusinessMoney): string[] {
+  return [
+    `Поступления по книге — ${currency(money.receipts)}`,
+    `Наличными — ${currency(money.cash)}, терминал — ${currency(money.card)}, онлайн — ${currency(money.online)} (с учётом корректировок)`,
+    `Возвраты — ${currency(money.refunds)}, корректировки — ${currency(money.adjustments)}`,
+    `Нетто — ${currency(money.net)}`,
+  ];
+}
+
+function monthlyMessage(report: BusinessReport): string {
+  const gazebos = report.lines.find(line => line.slug === "gazebos");
+  if (!gazebos) throw new Error("Missing gazebo report");
+  return [
+    "Деловой · Предварительные итоги месяца",
+    `${report.period.from} — ${report.period.to} · МСК`,
+    "",
+    `Беседки · броней ${gazebos.bookings}, завершено ${gazebos.completed}, отменено ${gazebos.cancelled}`,
+    ...monthlyMoney(gazebos),
+    "",
+    "Всего по беседкам, Плей Парку и кафе",
+    ...monthlyMoney(report.totals),
+    "",
+    `Онлайн-оплаты беседок без кассовой проводки — ${currency(report.quality.gazeboUnpostedOnline)}.`,
+    "Полная сумма расхождений уточняется по кассе, терминалу и реестру ЮKassa.",
+  ].join("\n");
+}
+
 function existingResult(log: { status: string; message: string } | null): DeliveryResult {
   if (!log) return { sent: false, status: "UNKNOWN" };
   if (log.status !== "SENT") return { sent: false, status: log.status === "PENDING" ? "UNKNOWN" : log.status };
@@ -140,8 +169,9 @@ async function finishDelivery(id: string, userId: string, status: "SENT" | "FAIL
   });
 }
 
-async function deliver(userId: string, claimId: string, report: BusinessReport, test: boolean): Promise<DeliveryResult> {
-  const eventType = test ? BUSINESS_TEST_EVENT : BUSINESS_WEEKLY_EVENT;
+async function deliver(userId: string, claimId: string, report: BusinessReport, eventType: string): Promise<DeliveryResult> {
+  const test = eventType === BUSINESS_TEST_EVENT;
+  const monthly = eventType === BUSINESS_MONTHLY_EVENT;
   try {
     await prisma.$transaction(async tx => {
       await tx.notificationLog.create({ data: {
@@ -163,7 +193,7 @@ async function deliver(userId: string, claimId: string, report: BusinessReport, 
   // Last authorization check is after aggregation and durable claim. Neither a
   // stale role nor a pre-existing subscription is authority to send numbers.
   const viewer = await getBusinessViewer(userId);
-  if (!viewer || (!test && !await isSubscribed(userId))) {
+  if (!viewer || (!test && !await isSubscribed(userId, eventType))) {
     await finishDelivery(claimId, userId, "SKIPPED", "ACCESS_OR_SUBSCRIPTION_REVOKED");
     return { sent: false, status: "SKIPPED" };
   }
@@ -172,14 +202,19 @@ async function deliver(userId: string, claimId: string, report: BusinessReport, 
     return { sent: false, status: "TELEGRAM_NOT_READY" };
   }
   // Links lead to an authenticated page, never to public report attachments.
-  const reportUrl = `https://delovoy-park.ru/admin/analytics/business?period=7d&weekEnding=${report.period.to}`;
+  const query = monthly
+    ? `period=custom&from=${report.period.from}&to=${report.period.to}&granularity=month`
+    : `period=7d&weekEnding=${report.period.to}`;
+  const reportUrl = `https://delovoy-park.ru/admin/analytics/business?${query}`;
   const result = await telegramApi<{ message_id?: number }>("sendMessage", {
     chat_id: viewer.telegramId,
-    text: buildBusinessReportMessage(report, test),
+    text: monthly ? monthlyMessage(report) : buildBusinessReportMessage(report, test),
     disable_web_page_preview: true,
     reply_markup: { inline_keyboard: [
       [{ text: "Открыть визуальный отчёт", url: reportUrl }],
-      [{ text: "Недельная подписка", web_app: { url: "https://delovoy-park.ru/webapp/business-analytics" } }],
+      [monthly
+        ? { text: "Настроить уведомления", web_app: { url: "https://delovoy-park.ru/webapp/notifications" } }
+        : { text: "Недельная подписка", web_app: { url: "https://delovoy-park.ru/webapp/business-analytics" } }],
     ] },
   }, { allowFallback: false });
   const messageId = result.ok ? result.result?.message_id : undefined;
@@ -204,26 +239,41 @@ export async function sendBusinessTest(userId: string, requestId: string): Promi
   if (existing) return existingResult(existing);
   const anchor = weeklyReportAnchor(new Date(), false)!;
   const report = { ...await getBusinessReport("7d", anchor, false), generatedAt: new Date().toISOString() };
-  return deliver(userId, claimId, report, true);
+  return deliver(userId, claimId, report, BUSINESS_TEST_EVENT);
 }
 
 /** Called by the existing five-minute notification cron; no new credentials. */
 export async function processWeeklyBusinessReports(now = new Date()): Promise<{ sent: number; skipped: number; failed: number }> {
-  const counts = { sent: 0, skipped: 0, failed: 0 };
   const anchor = weeklyReportAnchor(now);
-  if (!anchor || !process.env.TELEGRAM_BOT_TOKEN) return counts;
-  const weekEnding = businessDay(new Date(anchor.getTime() - 1));
-  const routing = await resolveStaffRouting({ eventType: BUSINESS_WEEKLY_EVENT, moduleSlug: null });
+  if (!anchor) return { sent: 0, skipped: 0, failed: 0 };
+  const end = businessDay(new Date(anchor.getTime() - 1));
+  return processScheduledReport(BUSINESS_WEEKLY_EVENT, "business-weekly", end, now,
+    () => getBusinessReport("7d", anchor, false));
+}
+
+export async function processMonthlyBusinessReports(now = new Date()) {
+  const today = businessDay(now);
+  const due = new Date(`${today.slice(0, 7)}-01T10:00:00+03:00`);
+  if (now < due) return { sent: 0, skipped: 0, failed: 0 };
+  const range = previousBusinessMonth(today);
+  return processScheduledReport(BUSINESS_MONTHLY_EVENT, "business-monthly", range.to, now,
+    () => getBusinessReport(range, now, false, "month"));
+}
+
+async function processScheduledReport(eventType: string, claimPrefix: string, end: string, now: Date, loadReport: () => Promise<BusinessReport>) {
+  const counts = { sent: 0, skipped: 0, failed: 0 };
+  if (!process.env.TELEGRAM_BOT_TOKEN) return counts;
+  const routing = await resolveStaffRouting({ eventType, moduleSlug: null });
   let report: BusinessReport | null = null;
   for (const recipient of routing.recipients) {
     try {
       const userId = recipient.userId;
-      const claimId = `business-weekly:${userId}:${weekEnding}`;
+      const claimId = `${claimPrefix}:${userId}:${end}`;
       if (await prisma.notificationLog.findUnique({ where: { id: claimId }, select: { id: true } })) { counts.skipped++; continue; }
       const viewer = await getBusinessViewer(userId);
       if (!viewer || !await telegramReady(viewer)) { counts.skipped++; continue; }
-      report ??= { ...await getBusinessReport("7d", anchor, false), generatedAt: now.toISOString() };
-      const result = await deliver(userId, claimId, report, false);
+      report ??= { ...await loadReport(), generatedAt: now.toISOString() };
+      const result = await deliver(userId, claimId, report, eventType);
       if (result.sent) counts.sent++;
       else if (result.status === "SKIPPED" || result.status === "TELEGRAM_NOT_READY") counts.skipped++;
       else counts.failed++;

@@ -3,11 +3,6 @@ import { bufferedOverlapWhere, getCleaningBufferMinutes, isSlotBlocked } from "@
 import type { BookingStatus } from "@prisma/client";
 import { enqueueNotification } from "@/modules/notifications/queue";
 import {
-  createCalendarEvent,
-  deleteCalendarEvent,
-  updateCalendarEvent,
-} from "@/lib/google-calendar";
-import {
   validateAndSnapshotItems,
   saleBookingItems,
   returnBookingItems,
@@ -710,9 +705,6 @@ export async function createAdminBooking(adminId: string, input: AdminCreateBook
     );
   }
 
-  // Предварительный чек — вне транзакции и намеренно неавторитетный. Нужен, чтобы
-  // при очевидном конфликте не ходить в Google Calendar и не плодить осиротевшее
-  // событие. Настоящая проверка — под блокировкой слота внутри транзакции ниже.
   const conflict = await prisma.booking.findFirst({
     where: {
       moduleSlug: MODULE_SLUG,
@@ -753,20 +745,6 @@ export async function createAdminBooking(adminId: string, input: AdminCreateBook
     itemsTotal
   );
 
-  // Google Calendar sync for admin-created (auto-confirmed) bookings
-  let googleEventId: string | undefined;
-  if (resource.googleCalendarId) {
-    const calResult = await createCalendarEvent(resource.googleCalendarId, {
-      summary: `${resource.name} — ${clientName}`,
-      description: `Телефон: ${clientPhone}`,
-      startTime: start,
-      endTime: end,
-    });
-    if (calResult.success && calResult.eventId) {
-      googleEventId = calResult.eventId;
-    }
-  }
-
   // Admin booking is auto-CONFIRMED, so deduct inventory atomically
   const booking = await prisma.$transaction(async (tx) => {
     // Авторитетный конфликт-чек: под блокировкой слота и в одной транзакции с
@@ -801,7 +779,6 @@ export async function createAdminBooking(adminId: string, input: AdminCreateBook
         status: "CONFIRMED",
         clientName,
         clientPhone,
-        ...(googleEventId && { googleEventId }),
         metadata: {
           bookedByAdmin: true,
           ...(guestCount && { guestCount }),
@@ -1012,7 +989,7 @@ export async function rescheduleBooking(
   // гоняется с созданием брони ровно так же, как создание с созданием (#429).
   // Блокируется целевой слот; исходный не нужен — освобождение места конфликта
   // ни у кого не вызывает.
-  let updated = await prisma.$transaction(async (tx) => {
+  const updated = await prisma.$transaction(async (tx) => {
     if (timeOrResourceChanged) {
       await lockSlot(tx, MODULE_SLUG, effResourceId, new Date(effDate));
 
@@ -1060,49 +1037,6 @@ export async function rescheduleBooking(
     ...(input.clientName !== undefined && { clientNameChanged: true }),
     ...(input.clientPhone !== undefined && { clientPhoneChanged: true }),
   });
-
-  // Google Calendar sync (best-effort) — ТОЛЬКО после успешного коммита брони:
-  // конфликт-чек уже сработал в транзакции выше, так что здесь нет риска
-  // запатчить/удалить валидное событие под отклонённый перенос (code review
-  // #433 — до этого календарь трогали ДО конфликт-чека и осиротевшее событие
-  // осталось бы висеть при BOOKING_CONFLICT). У каждой беседки свой
-  // googleCalendarId, поэтому смена ресурса переносит событие между
-  // календарями: удаляем в старом, создаём в новом. Смена только времени на
-  // том же ресурсе — просто patch.
-  if (timeOrResourceChanged && booking.googleEventId) {
-    if (effResourceId === booking.resourceId) {
-      if (resource.googleCalendarId) {
-        await updateCalendarEvent(resource.googleCalendarId, booking.googleEventId, {
-          startTime: start,
-          endTime: end,
-        });
-      }
-    } else {
-      const oldResource = await prisma.resource.findFirst({
-        where: { id: booking.resourceId, moduleSlug: MODULE_SLUG },
-      });
-      if (oldResource?.googleCalendarId) {
-        await deleteCalendarEvent(oldResource.googleCalendarId, booking.googleEventId);
-      }
-      let googleEventId: string | null = null;
-      if (resource.googleCalendarId) {
-        const user = booking.userId
-          ? await prisma.user.findUnique({
-              where: { id: booking.userId },
-              select: { name: true, phone: true },
-            })
-          : null;
-        const calResult = await createCalendarEvent(resource.googleCalendarId, {
-          summary: `${resource.name} — ${booking.clientName || user?.name || "Клиент"}`,
-          description: `Телефон: ${booking.clientPhone || user?.phone || "не указан"}`,
-          startTime: start,
-          endTime: end,
-        });
-        googleEventId = calResult.success && calResult.eventId ? calResult.eventId : null;
-      }
-      updated = await prisma.booking.update({ where: { id: bookingId }, data: { googleEventId } });
-    }
-  }
 
   // Клиент и выделенный Telegram-канал узнают о переносе так же, как о других
   // изменениях статуса (#433) — до фикса тут не было ни одного enqueueNotification.
@@ -1167,33 +1101,6 @@ export async function updateBookingStatus(
     where: { id: booking.resourceId },
   });
 
-  // Google Calendar sync (async, non-blocking)
-  let googleEventId = booking.googleEventId;
-
-  if (status === "CONFIRMED" && resource?.googleCalendarId) {
-    // Guest bookings have no userId — fall back to the clientName/clientPhone stored on the Booking row.
-    const user = booking.userId
-      ? await prisma.user.findUnique({
-          where: { id: booking.userId },
-          select: { name: true, phone: true },
-        })
-      : null;
-    const calResult = await createCalendarEvent(resource.googleCalendarId, {
-      summary: `${resource.name} — ${booking.clientName || user?.name || "Клиент"}`,
-      description: `Телефон: ${booking.clientPhone || user?.phone || "не указан"}`,
-      startTime: booking.startTime,
-      endTime: booking.endTime,
-    });
-    if (calResult.success && calResult.eventId) {
-      googleEventId = calResult.eventId;
-    }
-  }
-
-  if (status === "CANCELLED" && booking.googleEventId && resource?.googleCalendarId) {
-    await deleteCalendarEvent(resource.googleCalendarId, booking.googleEventId);
-    googleEventId = null;
-  }
-
   // Extract booking items snapshot from metadata
   const metadata = booking.metadata as Record<string, unknown> | null;
   const items = (metadata?.items ?? []) as BookingItemSnapshot[];
@@ -1216,7 +1123,6 @@ export async function updateBookingStatus(
         data: {
           status,
           ...(managerId && { managerId }),
-          ...(googleEventId !== booking.googleEventId && { googleEventId }),
         },
       });
       await saleBookingItems(tx, id, MODULE_SLUG, items, performedById);
@@ -1234,7 +1140,6 @@ export async function updateBookingStatus(
           status,
           ...(managerId && { managerId }),
           ...(cancelReason && { cancelReason }),
-          ...(googleEventId !== booking.googleEventId && { googleEventId }),
         },
       });
       await returnBookingItems(tx, id, MODULE_SLUG, items, performedById);
@@ -1326,7 +1231,6 @@ export async function updateBookingStatus(
         data: {
           status,
           ...(managerId && { managerId }),
-          ...(googleEventId !== booking.googleEventId && { googleEventId }),
           metadata: updatedMetadata as unknown as import("@prisma/client").Prisma.InputJsonValue,
           cashAmount: resolvedCash,
           cardAmount: resolvedCard,
@@ -1430,7 +1334,6 @@ export async function updateBookingStatus(
         status,
         ...(managerId && { managerId }),
         ...(cancelReason && { cancelReason }),
-        ...(googleEventId !== booking.googleEventId && { googleEventId }),
       },
     });
   }
@@ -1530,14 +1433,10 @@ export async function cancelBooking(
     };
   }
 
-  // Delete from Google Calendar if synced
-  const resourceForCal = await prisma.resource.findUnique({
+  const resource = await prisma.resource.findUnique({
     where: { id: booking.resourceId },
-    select: { googleCalendarId: true, name: true },
+    select: { name: true },
   });
-  if (booking.googleEventId && resourceForCal?.googleCalendarId) {
-    await deleteCalendarEvent(resourceForCal.googleCalendarId, booking.googleEventId);
-  }
 
   // Return inventory if booking was CONFIRMED and had items
   const wasConfirmed = booking.status === "CONFIRMED";
@@ -1564,7 +1463,6 @@ export async function cancelBooking(
         where: { id },
         data: {
           status: "CANCELLED",
-          googleEventId: null,
           ...(cancelReason && { cancelReason }),
           metadata: updatedMetadata,
         },
@@ -1577,14 +1475,12 @@ export async function cancelBooking(
       where: { id },
       data: {
         status: "CANCELLED",
-        googleEventId: null,
         ...(cancelReason && { cancelReason }),
         metadata: updatedMetadata,
       },
     });
   }
 
-  const resource = resourceForCal;
   const dateStr = booking.date.toISOString().split("T")[0];
   const startStr = formatTime(booking.startTime);
   const endStr = formatTime(booking.endTime);
@@ -1723,7 +1619,6 @@ export async function rescheduleBookingByClient(
           date: newDate,
           startTime: start,
           endTime: end,
-          googleEventId: null,
           metadata: {
             ...markRescheduleUsed(metadata),
             rescheduledFrom: {
@@ -1747,17 +1642,6 @@ export async function rescheduleBookingByClient(
       }
       throw err;
     });
-
-  // Старое событие календаря больше не соответствует брони — снимаем.
-  if (booking.googleEventId) {
-    const cal = await prisma.resource.findUnique({
-      where: { id: booking.resourceId },
-      select: { googleCalendarId: true },
-    });
-    if (cal?.googleCalendarId) {
-      await deleteCalendarEvent(cal.googleCalendarId, booking.googleEventId);
-    }
-  }
 
   enqueueNotification({
     type: "booking.rescheduled",
@@ -2065,67 +1949,46 @@ export async function getAnalytics(period: "week" | "month" | "quarter"): Promis
   const completed = bookings.filter((b) => b.status === "COMPLETED");
   const cancelled = bookings.filter((b) => b.status === "CANCELLED");
 
-  // Revenue from completed bookings metadata
-  let totalRevenue = 0;
-  for (const b of completed) {
-    const meta = b.metadata as Record<string, unknown> | null;
-    const price = meta?.totalPrice as number | undefined;
-    if (price) totalRevenue += price;
-    else {
-      const resource = resourceMap.get(b.resourceId);
-      if (resource?.pricePerHour) {
-        const hours = (b.endTime.getTime() - b.startTime.getTime()) / (1000 * 60 * 60);
-        totalRevenue += hours * Number(resource.pricePerHour);
-      }
-    }
-  }
-
-  const averageCheck = completed.length > 0 ? Math.round(totalRevenue / completed.length) : 0;
-
   const { openHour, closeHour } = await getOpenCloseHours();
   const totalSlots = resources.length * (closeHour - openHour) * Math.ceil((now.getTime() - dateFrom.getTime()) / (1000 * 60 * 60 * 24));
   const bookedSlots = bookings.filter((b) => ["CONFIRMED", "COMPLETED", "CHECKED_IN"].includes(b.status)).length;
   const occupancyRate = totalSlots > 0 ? Math.round((bookedSlots / totalSlots) * 100) / 100 : 0;
 
-  // By day
-  const byDayMap = new Map<string, { bookings: number; revenue: number }>();
-  for (const b of bookings) {
-    const day = b.date.toISOString().split("T")[0];
-    const entry = byDayMap.get(day) ?? { bookings: 0, revenue: 0 };
-    entry.bookings++;
-    if (b.status === "COMPLETED") {
-      const meta = b.metadata as Record<string, unknown> | null;
-      const price = meta?.totalPrice as number | undefined;
-      if (price) entry.revenue += price;
-      else {
-        const resource = resourceMap.get(b.resourceId);
-        if (resource?.pricePerHour) {
-          const hours = (b.endTime.getTime() - b.startTime.getTime()) / (1000 * 60 * 60);
-          entry.revenue += hours * Number(resource.pricePerHour);
-        }
-      }
-    }
-    byDayMap.set(day, entry);
-  }
-  const byDay = Array.from(byDayMap.entries())
-    .map(([date, data]) => ({ date, ...data }))
-    .sort((a, b) => a.date.localeCompare(b.date));
-
-  // By resource
-  const byResourceMap = new Map<string, { resourceName: string; bookings: number; revenue: number }>();
-  for (const b of bookings) {
-    const resource = resourceMap.get(b.resourceId);
-    const entry = byResourceMap.get(b.resourceId) ?? {
-      resourceName: resource?.name ?? "—",
-      bookings: 0,
-      revenue: 0,
+  // Use the same price snapshot for the total, day and gazebo breakdowns.
+  let totalKopeks = 0;
+  const byDayMap = new Map<string, { bookings: number; kopeks: number }>();
+  const byResourceMap = new Map<string, { resourceName: string; bookings: number; kopeks: number }>();
+  for (const booking of bookings) {
+    const day = booking.date.toISOString().split("T")[0];
+    const resource = resourceMap.get(booking.resourceId);
+    const dayEntry = byDayMap.get(day) ?? { bookings: 0, kopeks: 0 };
+    const resourceEntry = byResourceMap.get(booking.resourceId) ?? {
+      resourceName: resource?.name ?? "—", bookings: 0, kopeks: 0,
     };
-    entry.bookings++;
-    byResourceMap.set(b.resourceId, entry);
+    dayEntry.bookings++;
+    resourceEntry.bookings++;
+    if (booking.status === "COMPLETED") {
+      const metadata = booking.metadata as Record<string, unknown> | null;
+      const snapshot = metadata?.totalPrice;
+      const price = typeof snapshot === "number" || (typeof snapshot === "string" && snapshot.trim())
+        ? Number(snapshot) : NaN;
+      const hours = (booking.endTime.getTime() - booking.startTime.getTime()) / 3_600_000;
+      const kopeks = Math.round(100 * (Number.isFinite(price) ? price : hours * Number(resource?.pricePerHour ?? 0)));
+      totalKopeks += kopeks;
+      dayEntry.kopeks += kopeks;
+      resourceEntry.kopeks += kopeks;
+    }
+    byDayMap.set(day, dayEntry);
+    byResourceMap.set(booking.resourceId, resourceEntry);
   }
-  const byResource = Array.from(byResourceMap.entries())
-    .map(([resourceId, data]) => ({ resourceId, ...data }))
-    .sort((a, b) => b.bookings - a.bookings);
+  const totalRevenue = totalKopeks / 100;
+  const averageCheck = completed.length ? Math.round(totalRevenue / completed.length) : 0;
+  const byDay = Array.from(byDayMap, ([date, entry]) => ({
+    date, bookings: entry.bookings, revenue: entry.kopeks / 100,
+  })).sort((a, b) => a.date.localeCompare(b.date));
+  const byResource = Array.from(byResourceMap, ([resourceId, entry]) => ({
+    resourceId, resourceName: entry.resourceName, bookings: entry.bookings, revenue: entry.kopeks / 100,
+  })).sort((a, b) => b.bookings - a.bookings);
 
   // Top hours
   const hourCounts = new Map<number, number>();

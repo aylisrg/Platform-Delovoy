@@ -7,7 +7,6 @@ vi.mock("@/lib/rate-limit", () => ({ rateLimit: vi.fn() }));
 vi.mock("@/lib/logger", () => ({ logAudit: vi.fn(), log: { warn: vi.fn(), error: vi.fn(), critical: vi.fn() } }));
 vi.mock("@/modules/notifications/queue", () => ({ enqueueNotification: vi.fn() }));
 vi.mock("@/modules/notifications/channels/email", () => ({ sendTransactionalEmail: vi.fn().mockResolvedValue({ success: true }) }));
-vi.mock("@/lib/google-calendar", () => ({ createCalendarEvent: vi.fn(), deleteCalendarEvent: vi.fn() }));
 vi.mock("@/modules/clients/service", () => ({ upsertClientByPhone: vi.fn() }));
 vi.mock("@/modules/inventory/service", () => ({
   validateAndSnapshotItems: vi.fn(), saleBookingItems: vi.fn(), returnBookingItems: vi.fn(),
@@ -85,7 +84,7 @@ beforeEach(() => {
   vi.mocked(prisma.resource.findFirst).mockResolvedValue({
     id: "table-1", moduleSlug: "ps-park", name: "Стол 1", capacity: 4, pricePerHour: new Prisma.Decimal(500),
   } as never);
-  vi.mocked(prisma.resource.findUnique).mockResolvedValue({ name: "Стол 1", googleCalendarId: null } as never);
+  vi.mocked(prisma.resource.findUnique).mockResolvedValue({ name: "Стол 1" } as never);
   vi.mocked(prisma.$transaction).mockImplementation((async (fn: (tx: unknown) => unknown) => fn(prisma)) as never);
   vi.mocked(prisma.booking.findFirst).mockImplementation((async ({ where }: { where: { id?: string } }) => {
     if (where.id) return bookings.get(where.id) ?? null;

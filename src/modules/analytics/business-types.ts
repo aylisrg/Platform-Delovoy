@@ -22,7 +22,7 @@ export type BusinessReport = {
   lines: BusinessLine[];
   series: { granularity: BusinessGranularity; rows: BusinessBucket[] };
   funnel: { slug: BusinessModule; views: number; started: number; submitted: number; paid: number }[];
-  quality: { excludedLedgerRows: number; duplicateLedgerRows: number; unknownPaymentRows: number; warnings: string[] };
+  quality: { excludedLedgerRows: number; duplicateLedgerRows: number; unknownPaymentRows: number; gazeboUnpostedOnline: number; warnings: string[] };
   marketing: { visits: number | null; adSpend: number | null; clicks: number | null; fetchedAt: string; scope: string };
 };
 export type BusinessPreference = { enabled: boolean; timezone: "Europe/Moscow"; schedule: string; telegramReady: boolean; lastDelivery: { status: string; createdAt: string; sentAt: string | null } | null };

@@ -40,7 +40,7 @@ vi.mock("@/modules/telegram-link/bot-contact", async importOriginal => {
   return { computeBotStatus: actual.computeBotStatus };
 });
 
-import { BUSINESS_WEEKLY_EVENT, buildBusinessReportMessage, getBusinessPreference, processWeeklyBusinessReports, sendBusinessTest, setBusinessPreference, weeklyReportAnchor } from "../business-reports";
+import { BUSINESS_WEEKLY_EVENT, buildBusinessReportMessage, getBusinessPreference, processMonthlyBusinessReports, processWeeklyBusinessReports, sendBusinessTest, setBusinessPreference, weeklyReportAnchor } from "../business-reports";
 
 const viewer = { id: "admin", role: "SUPERADMIN", telegramId: "12345", mergedIntoUserId: null, adminPermissions: [] };
 const money = { receipts: 1000, refunds: 200, adjustments: 50, net: 850, cash: 300, card: 150, online: 600 };
@@ -50,7 +50,7 @@ const report: BusinessReport = {
   totals: money, previous: { ...money, net: 750 },
   lines: [{ ...money, slug: "gazebos", label: "Барбекю Парк", bookings: 2, completed: 1, cancelled: 1, noShows: 0, orders: 0, linkedOrders: 0, knownCustomers: 1, repeatCustomers: 0, unidentifiedOperations: 0, coverage: "Учёт неполный" }],
   series: { granularity: "day", rows: [] }, funnel: [],
-  quality: { excludedLedgerRows: 1, duplicateLedgerRows: 2, unknownPaymentRows: 0, warnings: [] },
+  quality: { excludedLedgerRows: 1, duplicateLedgerRows: 2, unknownPaymentRows: 0, gazeboUnpostedOnline: 0, warnings: [] },
   marketing: { visits: 77, adSpend: 999999, clicks: 33, fetchedAt: "2026-11-02T06:00:00Z", scope: "Весь сайт" },
 };
 const requestId = "d4324b25-578c-4e0f-9869-305fb07c4f48";
@@ -242,5 +242,39 @@ describe("weekly processing", () => {
     expect(text).toContain("Нетто: -50 ₽");
     expect(text).toContain("Учтённые поступления: 0 ₽");
     expect(text).not.toContain("%");
+  });
+});
+
+describe("monthly processing", () => {
+  it("waits until 10:00 Moscow on the first", async () => {
+    await processMonthlyBusinessReports(new Date("2026-12-01T06:59:59Z"));
+    expect(mocks.audience).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["2026-12-01T07:00:00Z", "2026-11-01", "2026-11-30"],
+    ["2027-01-03T08:00:00Z", "2026-12-01", "2026-12-31"],
+    ["2028-03-01T07:00:00Z", "2028-02-01", "2028-02-29"],
+  ])("delivers the previous calendar month at %s", async (instant, from, to) => {
+    const now = new Date(instant);
+    mocks.report.mockResolvedValue({ ...report, period: { ...report.period, from, to } });
+    expect(await processMonthlyBusinessReports(now)).toEqual({ sent: 1, skipped: 0, failed: 0 });
+    expect(mocks.report).toHaveBeenCalledWith({ from, to }, now, false, "month");
+    expect(mocks.log.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
+      id: `business-monthly:admin:${to}`, eventType: "analytics.business_monthly",
+    }) }));
+    const message = mocks.telegram.mock.calls[0][1];
+    expect(message.text).toContain("Беседки · броней 2");
+    expect(message.text).toContain("Предварительные итоги");
+    expect(message.reply_markup.inline_keyboard[0][0].url).toContain(`period=custom&from=${from}&to=${to}&granularity=month`);
+    mocks.log.findUnique.mockResolvedValue({ id: "claimed" });
+    expect(await processMonthlyBusinessReports(now)).toEqual({ sent: 0, skipped: 1, failed: 0 });
+    expect(mocks.telegram).toHaveBeenCalledTimes(1);
+  });
+
+  it("rechecks the monthly subscription before sending", async () => {
+    mocks.preference.findUnique.mockResolvedValue({ enabled: false });
+    expect(await processMonthlyBusinessReports()).toEqual({ sent: 0, skipped: 1, failed: 0 });
+    expect(mocks.telegram).not.toHaveBeenCalled();
   });
 });

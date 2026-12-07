@@ -90,6 +90,16 @@ const REVISIONS: DocumentRevision[] = [
     file: "content/legal/privacy-policy/v2.md",
     publishedAt: "2026-10-28T00:00:00.000Z",
     effectiveAt: "2026-10-28T00:00:00.000Z",
+    isCurrent: false,
+  },
+  {
+    documentKey: "privacy-policy",
+    number: 3,
+    slug: "v3",
+    title: "Политика в отношении обработки персональных данных",
+    file: "content/legal/privacy-policy/v3.md",
+    publishedAt: null,
+    effectiveAt: null,
     isCurrent: true,
   },
 ];

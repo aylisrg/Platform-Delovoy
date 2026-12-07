@@ -4,7 +4,7 @@ import { enqueueNotification } from "./queue";
 import { processTelephonyDailySummaries } from "@/modules/telephony/daily-summary-service";
 import { processTelephonyTelegramSummaries } from "@/modules/telephony/daily-summary-telegram";
 import { runNotificationHousekeeping } from "./housekeeping";
-import { processWeeklyBusinessReports } from "@/modules/analytics/business-reports";
+import { processMonthlyBusinessReports, processWeeklyBusinessReports } from "@/modules/analytics/business-reports";
 import { processWeeklyDigest } from "./weekly-digest";
 import { processStaffLaunchAnnouncement } from "./staff-launch-announcement";
 import { getSessionAlertMinutes } from "@/modules/ps-park/service";
@@ -15,6 +15,9 @@ import { getSessionAlertMinutes } from "@/modules/ps-park/service";
  */
 export async function processScheduledNotifications(): Promise<void> {
   await Promise.allSettled([
+    processMonthlyBusinessReports().catch(() => {
+      console.error("[Scheduler] Business monthly report processing failed");
+    }),
     processWeeklyBusinessReports().catch(() => {
       console.error("[Scheduler] Business weekly report processing failed");
     }),
