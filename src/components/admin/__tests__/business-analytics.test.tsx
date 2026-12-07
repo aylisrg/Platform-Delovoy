@@ -7,7 +7,7 @@ import type { BusinessPreference, BusinessReport } from "@/modules/analytics/bus
 const zero = { receipts: 0, refunds: 0, adjustments: 0, net: 0, cash: 0, card: 0, online: 0 };
 const report: BusinessReport = {
   period: { from: "2026-10-19", to: "2026-10-25", timezone: "Europe/Moscow", days: 7 },
-  generatedAt: "2026-10-26T06:00:00Z", totals: { ...zero, receipts: 1500, refunds: 2000, net: -500, online: 1500 }, previous: zero,
+  generatedAt: "2026-10-26T06:00:00Z", totals: { ...zero, receipts: 1500, refunds: 2000, net: -500, online: 1500 }, previousActivity: { bookings: 90, orders: 41 }, previous: zero,
   lines: [{ ...zero, slug: "gazebos", label: "Барбекю Парк", bookings: 0, completed: 0, cancelled: 0, noShows: 0, orders: 0, linkedOrders: 0, knownCustomers: 0, repeatCustomers: 0, unidentifiedOperations: 0, coverage: "Ручные предоплаты могут отсутствовать." }],
   series: { granularity: "day", rows: [{ ...zero, from: "2026-10-19", to: "2026-10-19", receipts: 1500, refunds: 2000, net: -500, lines: { gazebos: { ...zero, receipts: 1500, refunds: 2000, net: -500, operations: 2, completed: 1, cancelled: 1 }, "ps-park": { ...zero, operations: 0, completed: 0, cancelled: 0 }, cafe: { ...zero, operations: 0, completed: 0, cancelled: 0 } } }] },
   funnel: [{ slug: "gazebos", views: 0, started: 0, submitted: 0, paid: 0 }],

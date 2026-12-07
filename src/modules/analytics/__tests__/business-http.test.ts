@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
-const mocks = vi.hoisted(() => ({ auth: vi.fn(), token: vi.fn(), viewer: vi.fn(), report: vi.fn(), csv: vi.fn(), pref: vi.fn(), set: vi.fn(), test: vi.fn(), limit: vi.fn() }));
+const mocks = vi.hoisted(() => ({ auth: vi.fn(), token: vi.fn(), viewer: vi.fn(), overview: vi.fn(), report: vi.fn(), csv: vi.fn(), pref: vi.fn(), set: vi.fn(), test: vi.fn(), limit: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ auth: mocks.auth }));
 vi.mock("@/lib/webapp-auth", () => ({ verifyWebAppToken: mocks.token }));
 vi.mock("../business-access", () => ({ getBusinessViewer: mocks.viewer }));
+vi.mock("../business-overview", () => ({ getBusinessOverview: mocks.overview }));
 vi.mock("../business-service", () => ({ getBusinessReport: mocks.report, businessCsv: mocks.csv }));
 vi.mock("../business-reports", () => ({ getBusinessPreference: mocks.pref, setBusinessPreference: mocks.set, sendBusinessTest: mocks.test, BusinessReportError: class extends Error {} }));
 vi.mock("@/lib/rate-limit", () => ({ rateLimit: mocks.limit }));
@@ -11,17 +12,17 @@ import { businessHttp, type BusinessAction } from "../business-http";
 beforeEach(() => {
   vi.clearAllMocks(); mocks.auth.mockResolvedValue({ user: { id: "actor", role: "SUPERADMIN" } }); mocks.token.mockResolvedValue({ id: "actor", role: "SUPERADMIN" }); mocks.viewer.mockResolvedValue({ id: "actor", role: "SUPERADMIN" }); mocks.limit.mockResolvedValue(null); mocks.report.mockResolvedValue({ totals: { net: 10 }, period: { from: "2026-10-19", to: "2026-10-25" } }); mocks.csv.mockReturnValue("private,csv"); mocks.pref.mockResolvedValue({ enabled: false }); mocks.test.mockResolvedValue({ sent: true });
 });
-const actions: BusinessAction[] = ["report", "export", "preference", "test"];
+const actions: BusinessAction[] = ["overview", "report", "export", "preference", "test"];
 describe.each([false, true])("financial routes miniapp=%s", mini => {
   it.each(actions)("denies anonymous on %s", async action => {
     mocks.auth.mockResolvedValue(null); mocks.token.mockResolvedValue(null);
     const res = await businessHttp(new NextRequest("https://example.com/api?period=7d"), action, mini);
-    expect(res.status).toBe(401); expect(mocks.report).not.toHaveBeenCalled(); expect(mocks.test).not.toHaveBeenCalled(); expect(res.headers.get("Cache-Control")).toContain("no-store");
+    expect(res.status).toBe(401); expect(mocks.overview).not.toHaveBeenCalled(); expect(mocks.report).not.toHaveBeenCalled(); expect(mocks.test).not.toHaveBeenCalled(); expect(res.headers.get("Cache-Control")).toContain("no-store");
   });
   it.each(actions)("denies revoked role before %s and data query", async action => {
     mocks.viewer.mockResolvedValue(null);
     const res = await businessHttp(new NextRequest("https://example.com/api"), action, mini);
-    expect(res.status).toBe(403); expect(mocks.report).not.toHaveBeenCalled(); expect(mocks.test).not.toHaveBeenCalled(); expect(mocks.pref).not.toHaveBeenCalled();
+    expect(res.status).toBe(403); expect(mocks.overview).not.toHaveBeenCalled(); expect(mocks.report).not.toHaveBeenCalled(); expect(mocks.test).not.toHaveBeenCalled(); expect(mocks.pref).not.toHaveBeenCalled();
   });
   it("returns private aggregate only after guard", async () => {
     const res = await businessHttp(new NextRequest("https://example.com/api?period=7d"), "report", mini);

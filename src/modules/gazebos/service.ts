@@ -38,7 +38,7 @@ import {
 } from "@/modules/booking/offer";
 import { checkRescheduleEligibility, markRescheduleUsed } from "@/modules/booking/manage";
 import { RESCHEDULE_WINDOW_DAYS } from "@/modules/booking/cancellation-summary";
-import { getResourcePricing, computeGazeboPricing } from "./pricing";
+import { getResourcePricing, computeGazeboPricing, gazeboBookingRevenue } from "./pricing";
 import { formatTime, getMoscowHour, parseMoscowDateTime } from "@/lib/format";
 import { log, logAudit } from "@/lib/logger";
 import { upsertClientByPhone } from "@/modules/clients/service";
@@ -1968,12 +1968,7 @@ export async function getAnalytics(period: "week" | "month" | "quarter"): Promis
     dayEntry.bookings++;
     resourceEntry.bookings++;
     if (booking.status === "COMPLETED") {
-      const metadata = booking.metadata as Record<string, unknown> | null;
-      const snapshot = metadata?.totalPrice;
-      const price = typeof snapshot === "number" || (typeof snapshot === "string" && snapshot.trim())
-        ? Number(snapshot) : NaN;
-      const hours = (booking.endTime.getTime() - booking.startTime.getTime()) / 3_600_000;
-      const kopeks = Math.round(100 * (Number.isFinite(price) ? price : hours * Number(resource?.pricePerHour ?? 0)));
+      const { kopeks } = gazeboBookingRevenue(booking, resource?.pricePerHour == null ? null : Number(resource.pricePerHour));
       totalKopeks += kopeks;
       dayEntry.kopeks += kopeks;
       resourceEntry.kopeks += kopeks;

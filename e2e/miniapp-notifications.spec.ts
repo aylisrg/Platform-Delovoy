@@ -35,6 +35,15 @@ async function fixture(page: Page, role: "USER" | "ADMIN" | "MANAGER" | "SUPERAD
     if (path.startsWith("/api/webapp/business-analytics")) {
       state.businessRequests++;
       if (state.forbidden || role === "USER" || role === "MANAGER" || (role === "ADMIN" && !analytics)) return route.fulfill({ status: 403, json: { success: false, error: { code: "FORBIDDEN", message: "Доступ отозван" } } });
+      if (path.endsWith("/overview")) {
+        const { period, totals, previous, previousActivity, lines, series } = populatedBusinessReport;
+        return reply({
+          period, totals, unpostedOnline: 0, previous: { receipts: previous.receipts, ...previousActivity },
+          gazeboRevenue: { amount: 72500, completed: 18, estimated: 0, unpriced: 0 },
+          directions: lines.map(line => ({ slug: line.slug, label: line.label, receipts: line.receipts, count: line.slug === "cafe" ? line.orders : line.bookings })),
+          days: series.rows.map(row => ({ date: row.from, receipts: row.receipts, bookings: row.lines.gazebos.operations + row.lines["ps-park"].operations, orders: row.lines.cafe.operations })),
+        });
+      }
       if (path.endsWith("/subscription")) {
         if (req.method() === "PUT") { state.enabled = req.postDataJSON().enabled; state.writes.push(path); }
         return reply({ ...syntheticBusinessPreference, enabled: state.enabled, telegramReady: true, lastDelivery: null });
@@ -46,6 +55,30 @@ async function fixture(page: Page, role: "USER" | "ADMIN" | "MANAGER" | "SUPERAD
   });
   return state;
 }
+
+test("business home switches period and metric and opens the matching detailed report", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fixture(page, "ADMIN", true);
+  await page.goto("/webapp");
+  const overview = page.getByRole("region", { name: "Бизнес парка" });
+  await expect(overview.getByText("Выручка беседок")).toBeVisible();
+  await Promise.all([
+    page.waitForRequest(req => req.url().endsWith("/overview?period=7d")),
+    overview.getByRole("button", { name: "7 дней" }).click(),
+  ]);
+  await expect(overview.getByRole("img", { name: /Поступления по дням/ })).toBeVisible();
+  if (process.env.CI) await overview.screenshot({ path: "playwright-report/miniapp-business-overview.png", animations: "disabled" });
+  await overview.getByLabel("Показатель графика").selectOption("bookings");
+  await expect(overview.getByRole("img", { name: /Брони по дням/ })).toBeVisible();
+  await expect(overview.getByText("102", { exact: true })).toBeVisible();
+  await overview.getByLabel("Показатель графика").selectOption("orders");
+  await expect(overview.getByRole("img", { name: /Заказы по дням/ })).toBeVisible();
+  await expect(overview.getByRole("button", { name: "7 дней" })).toHaveAttribute("aria-pressed", "true");
+  await overview.getByRole("link", { name: "Открыть полный отчёт" }).click();
+  await expect(page).toHaveURL(/from=2026-10-19&to=2026-10-25&source=home/);
+  await page.getByRole("link", { name: "На главную" }).click();
+  await expect(overview).toBeVisible();
+});
 
 for (const role of ["SUPERADMIN", "ADMIN"] as const) {
   test(`${role}: main screen → weekly settings → report → back, persisted on/off`, async ({ page }) => {

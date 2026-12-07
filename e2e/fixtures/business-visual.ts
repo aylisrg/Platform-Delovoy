@@ -6,14 +6,14 @@ const money = (receipts: number, refunds: number, adjustments: number, cash: num
 });
 
 // Splits a fabricated day between directions so the per-period table has every column filled.
-const bucket = (date: string, receipts: number, refunds: number, adjustments: number, cash: number, card: number, online: number): BusinessBucket => {
+const bucket = (date: string, receipts: number, refunds: number, adjustments: number, cash: number, card: number, online: number, operations = [3, 11, 7]): BusinessBucket => {
   const share = (part: number) => money(receipts * part, refunds * part, adjustments * part, cash * part, card * part, online * part);
   return {
     from: date, to: date, ...money(receipts, refunds, adjustments, cash, card, online),
     lines: {
-      gazebos: { ...share(0.5), operations: 3, completed: 2, cancelled: 1 },
-      "ps-park": { ...share(0.3), operations: 11, completed: 9, cancelled: 1 },
-      cafe: { ...share(0.2), operations: 7, completed: 6, cancelled: 0 },
+      gazebos: { ...share(0.5), operations: operations[0], completed: 2, cancelled: 1 },
+      "ps-park": { ...share(0.3), operations: operations[1], completed: 9, cancelled: 1 },
+      cafe: { ...share(0.2), operations: operations[2], completed: 6, cancelled: 0 },
     },
   };
 };
@@ -22,7 +22,7 @@ export const populatedBusinessReport: BusinessReport = {
   period: { from: "2026-10-19", to: "2026-10-25", timezone: "Europe/Moscow", days: 7 },
   generatedAt: "2026-10-26T06:00:00.000Z",
   totals: money(180000, 20000, 2500, 56500, 62000, 64000),
-  previous: money(150000, 7000, 0, 40000, 50000, 60000),
+  previousActivity: { bookings: 90, orders: 41 }, previous: money(150000, 7000, 0, 40000, 50000, 60000),
   lines: [
     { ...money(80000, 10000, 0, 20000, 10000, 50000), slug: "gazebos", label: "Барбекю Парк", bookings: 24, completed: 18, cancelled: 4, noShows: 2, orders: 0, linkedOrders: 0, knownCustomers: 14, repeatCustomers: 5, unidentifiedOperations: 4, coverage: "Ручные авансы без финансовой проводки могут отсутствовать. Отмена брони сама по себе не означает возврат." },
     { ...money(70000, 8000, 2000, 25000, 40000, 7000), slug: "ps-park", label: "Плей Парк", bookings: 78, completed: 66, cancelled: 9, noShows: 3, orders: 0, linkedOrders: 0, knownCustomers: 48, repeatCustomers: 21, unidentifiedOperations: 12, coverage: "Списания часов абонемента не создают новые поступления. Ручные продажи абонементов без проводки не включены." },
@@ -36,8 +36,8 @@ export const populatedBusinessReport: BusinessReport = {
       bucket("2026-10-21", 8000, 12000, 500, 2500, 2000, 4000),
       bucket("2026-10-22", 0, 0, 0, 0, 0, 0),
       bucket("2026-10-23", 45000, 5000, 0, 15000, 20000, 10000),
-      bucket("2026-10-24", 63000, 0, 2000, 20000, 20000, 25000),
-      bucket("2026-10-25", 32000, 2000, 0, 10000, 10000, 12000),
+      bucket("2026-10-24", 63000, 0, 2000, 20000, 20000, 25000, [4, 12, 6]),
+      bucket("2026-10-25", 32000, 2000, 0, 10000, 10000, 12000, [5, 11, 6]),
     ],
   },
   funnel: [

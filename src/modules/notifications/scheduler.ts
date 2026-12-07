@@ -6,6 +6,7 @@ import { processTelephonyTelegramSummaries } from "@/modules/telephony/daily-sum
 import { runNotificationHousekeeping } from "./housekeeping";
 import { processMonthlyBusinessReports, processWeeklyBusinessReports } from "@/modules/analytics/business-reports";
 import { processWeeklyDigest } from "./weekly-digest";
+import { processBusinessOverviewAnnouncement } from "./business-overview-announcement";
 import { processStaffLaunchAnnouncement } from "./staff-launch-announcement";
 import { getSessionAlertMinutes } from "@/modules/ps-park/service";
 
@@ -24,6 +25,9 @@ export async function processScheduledNotifications(): Promise<void> {
     processWeeklyDigest().catch(() => {
       // No recipient ids or provider payload in logs; claims make the next run safe.
       console.error("[Scheduler] Weekly digest processing failed");
+    }),
+    processBusinessOverviewAnnouncement().catch(() => {
+      console.error("[Scheduler] Business overview announcement processing failed");
     }),
     processStaffLaunchAnnouncement().catch(() => {
       // One-off staff announcement; claims make the next run safe.

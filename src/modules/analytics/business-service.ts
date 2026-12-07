@@ -48,7 +48,7 @@ export async function getBusinessReport(input: BusinessRangeInput, now = new Dat
   // Repeatable snapshot avoids discrepancies between cards and exported totals.
   const [ledger, bookings, orders, events, sessionCounts] = await prisma.$transaction([
     prisma.financialTransaction.findMany({ where: { moduleSlug: moduleFilter, createdAt: { gte: previousStart, lt: end } }, select: { id: true, moduleSlug: true, type: true, totalAmount: true, cashAmount: true, cardAmount: true, metadata: true, createdAt: true } }),
-    prisma.booking.findMany({ where: { moduleSlug: moduleFilter, deletedAt: null, startTime: { gte: previousStart, lt: end } }, select: { id: true, moduleSlug: true, status: true, startTime: true, userId: true } }),
+    prisma.booking.findMany({ where: { moduleSlug: { in: ["gazebos", "ps-park"] }, deletedAt: null, startTime: { gte: previousStart, lt: end } }, select: { id: true, moduleSlug: true, status: true, startTime: true, userId: true } }),
     prisma.order.findMany({ where: { moduleSlug: "cafe", deletedAt: null, createdAt: { gte: previousStart, lt: end } }, select: { id: true, status: true, bookingId: true, createdAt: true, userId: true } }),
     // Entity steps are few; visitor-day steps are counted in SQL so a year of page views never loads into memory.
     prisma.productEvent.findMany({ where: { moduleSlug: moduleFilter, funnel: moduleFilter, step: { in: ["submitted", "paid"] }, createdAt: { gte: start, lt: end } }, select: { funnel: true, step: true, entityId: true } }),
@@ -168,7 +168,11 @@ export async function getBusinessReport(input: BusinessRangeInput, now = new Dat
     if (traffic.status === "fulfilled") marketing.visits = traffic.value.visits;
     if (ads.status === "fulfilled") { marketing.adSpend = ads.value.totals.cost; marketing.clicks = ads.value.totals.clicks; marketing.fetchedAt = ads.value.cachedAt; }
   }
-  return { period: { from, to, timezone: "Europe/Moscow", days }, generatedAt: new Date().toISOString(), totals: rubles(totals), previous: rubles(previous), lines: lines.map(rubles), series: { granularity: granularity ?? defaultGranularity(days), rows: series.rows.map(row => { rubles(row); for (const slug of BUSINESS_MODULES) rubles(row.lines[slug]); return row; }) }, funnel, quality, marketing };
+  const previousActivity = {
+    bookings: bookings.filter(b => b.startTime < start).length,
+    orders: orders.filter(o => o.createdAt < start).length,
+  };
+  return { period: { from, to, timezone: "Europe/Moscow", days }, generatedAt: new Date().toISOString(), totals: rubles(totals), previous: rubles(previous), previousActivity, lines: lines.map(rubles), series: { granularity: granularity ?? defaultGranularity(days), rows: series.rows.map(row => { rubles(row); for (const slug of BUSINESS_MODULES) rubles(row.lines[slug]); return row; }) }, funnel, quality, marketing };
 }
 const GRANULARITY_LABEL: Record<BusinessGranularity, string> = { day: "День", week: "Неделя", month: "Месяц" };
 /**
