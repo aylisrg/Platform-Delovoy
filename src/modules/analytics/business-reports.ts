@@ -41,7 +41,7 @@ async function requireViewer(userId: string): Promise<Viewer> {
   return viewer;
 }
 
-async function telegramReady(viewer: Viewer): Promise<boolean> {
+export async function businessTelegramReady(viewer: Viewer): Promise<boolean> {
   if (!process.env.TELEGRAM_BOT_TOKEN || !viewer.telegramId || !PRIVATE_TELEGRAM_ID.test(viewer.telegramId)) return false;
   const contact = await prisma.telegramBotContact.findUnique({ where: { telegramId: viewer.telegramId } });
   return computeBotStatus(viewer.telegramId, contact, null).state === "STARTED";
@@ -65,7 +65,7 @@ export async function getBusinessPreference(userId: string): Promise<BusinessPre
       orderBy: { createdAt: "desc" },
       select: { status: true, createdAt: true, sentAt: true },
     }),
-    telegramReady(viewer),
+    businessTelegramReady(viewer),
   ]);
   return {
     enabled,
@@ -78,7 +78,7 @@ export async function getBusinessPreference(userId: string): Promise<BusinessPre
 
 export async function setBusinessPreference(userId: string, enabled: boolean): Promise<BusinessPreference> {
   const viewer = await requireViewer(userId);
-  if (enabled && !await telegramReady(viewer)) {
+  if (enabled && !await businessTelegramReady(viewer)) {
     throw new BusinessReportError("TELEGRAM_NOT_READY", 409, "Привяжите личный Telegram и запустите бота");
   }
   await prisma.$transaction(async tx => {
@@ -197,7 +197,7 @@ async function deliver(userId: string, claimId: string, report: BusinessReport, 
     await finishDelivery(claimId, userId, "SKIPPED", "ACCESS_OR_SUBSCRIPTION_REVOKED");
     return { sent: false, status: "SKIPPED" };
   }
-  if (!await telegramReady(viewer)) {
+  if (!await businessTelegramReady(viewer)) {
     await finishDelivery(claimId, userId, "SKIPPED", "TELEGRAM_NOT_READY");
     return { sent: false, status: "TELEGRAM_NOT_READY" };
   }
@@ -233,7 +233,7 @@ async function deliver(userId: string, claimId: string, report: BusinessReport, 
 
 export async function sendBusinessTest(userId: string, requestId: string): Promise<DeliveryResult> {
   const viewer = await requireViewer(userId);
-  if (!await telegramReady(viewer)) throw new BusinessReportError("TELEGRAM_NOT_READY", 409, "Привяжите личный Telegram и запустите бота");
+  if (!await businessTelegramReady(viewer)) throw new BusinessReportError("TELEGRAM_NOT_READY", 409, "Привяжите личный Telegram и запустите бота");
   const claimId = `business-test:${userId}:${requestId}`;
   const existing = await prisma.notificationLog.findUnique({ where: { id: claimId }, select: { status: true, message: true } });
   if (existing) return existingResult(existing);
@@ -271,7 +271,7 @@ async function processScheduledReport(eventType: string, claimPrefix: string, en
       const claimId = `${claimPrefix}:${userId}:${end}`;
       if (await prisma.notificationLog.findUnique({ where: { id: claimId }, select: { id: true } })) { counts.skipped++; continue; }
       const viewer = await getBusinessViewer(userId);
-      if (!viewer || !await telegramReady(viewer)) { counts.skipped++; continue; }
+      if (!viewer || !await businessTelegramReady(viewer)) { counts.skipped++; continue; }
       report ??= { ...await loadReport(), generatedAt: now.toISOString() };
       const result = await deliver(userId, claimId, report, eventType);
       if (result.sent) counts.sent++;
