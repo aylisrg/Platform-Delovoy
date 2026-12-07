@@ -87,8 +87,7 @@ jobs:
   # раньше деплоил, не дожидаясь CI (блокирующие smoke/health и авто-откат
   # остаются последней линией).
   #
-  # Дедуп: HEAD уже задеплоен (git-тег deployed/current, его force-обновляет
-  # сам deploy.yml после успеха через GITHUB_TOKEN — scripts/deploy-state.sh) ⇒ skip за ~10с — так схлопывается хвост pending
+  # Дедуп по последней подтверждённой записи GitHub Deployments: так схлопывается хвост pending
   # рана после того, как бегущий уже выкатил тот же HEAD. Сбой API — fail-open
   # (деплоим). workflow_dispatch не скипается никогда: ручной редеплой того же
   # SHA — осознанное действие.
@@ -97,6 +96,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      deployments: read
     outputs:
       skip: ${{ steps.check.outputs.skip }}
       sha: ${{ steps.check.outputs.sha }}
@@ -130,7 +130,7 @@ jobs:
           fi
           DEPLOYED=$(bash scripts/deploy-state.sh get current || echo "")
           # SHA не секрет: печатаем оба значения, чтобы skip/не-skip было видно в логе.
-          echo "HEAD main: ${HEAD_SHA}; deployed/current: ${DEPLOYED:-<не прочитан>}; event: ${{ github.event_name }} ${{ github.event.workflow_run.conclusion }}"
+          echo "HEAD main: ${HEAD_SHA}; deployed: ${DEPLOYED:-<не прочитан>}; event: ${{ github.event_name }} ${{ github.event.workflow_run.conclusion }}"
           # Skip только при точном совпадении полного SHA (40 hex). Пустое,
           # нечитаемое или устаревшее значение = деплоим (fail-open).
           if [[ "$DEPLOYED" =~ ^[0-9a-f]{40}$ ]] && [ "$DEPLOYED" = "$HEAD_SHA" ]; then
@@ -232,8 +232,8 @@ jobs:
       group: deploy-production
       cancel-in-progress: false
     permissions:
-      contents: write
-      actions: read # одноразовое чтение старой repo variable DEPLOYED_SHA_CURRENT при миграции на теги (#1074)
+      contents: read
+      deployments: write
     steps:
       # Checkout the exact commit build-and-push resolved and built, not
       # whatever main HEAD happens to be when this job starts — a plain
@@ -455,16 +455,21 @@ jobs:
           overwrite: true
 
       - name: Activate compose file on server
+        id: before_switch
         uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
+          capture_stdout: true
           script: |
             set -e
             cd /opt/delovoy-park
             mv docker-compose.prod.yml docker-compose.yml
-            echo "docker-compose.yml updated"
+            container=delovoy-app
+            if [ "$(cat ACTIVE_SLOT 2>/dev/null || echo a)" = b ]; then container=delovoy-app-b; fi
+            serving=$(docker exec "$container" printenv BUILD_GIT_SHA 2>/dev/null || true)
+            if printf '%s\n' "$serving" | grep -Eq '^[0-9a-f]{40}$'; then echo "LIVE_BEFORE=$serving"; fi
 
       - name: Deploy via SSH
         uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
@@ -1108,18 +1113,24 @@ jobs:
             -d "text=✅ Deploy OK — v${{ needs.build-and-push.outputs.version }} (${{ needs.build-and-push.outputs.resolved_sha }})" \
             -d "parse_mode=HTML" || true
 
-      # error-budget-watch (issue #578) и guard-дедуп читают git-теги
-      # deployed/current и deployed/previous. Пишем их GITHUB_TOKEN
-      # (contents: write, force-update тега), без PAT и repo variables.
-      # Шаг стоит последним и падает громко: приложение уже выкачено, но
-      # красный ран + Notify on failure сразу показывают, что состояние
-      # деплоя не записано (Refs #1074).
-      - name: Записать SHA деплоя (теги deployed/current, deployed/previous)
-        if: success()
+      # Always use the recorder from this workflow, even when deploying an older target.
+      - name: Check out deployment recorder
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .deployment-recorder
+          sparse-checkout: scripts/deploy-state.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Record verified production deployment
         env:
           GH_TOKEN: ${{ github.token }}
           RESOLVED_SHA: ${{ needs.build-and-push.outputs.resolved_sha }}
-        run: bash scripts/deploy-state.sh record "$RESOLVED_SHA"
+          BEFORE_SWITCH: ${{ steps.before_switch.outputs.stdout }}
+        run: |
+          previous=$(sed -nE 's/^LIVE_BEFORE=([0-9a-f]{40})$/\1/p' <<< "$BEFORE_SWITCH")
+          bash .deployment-recorder/scripts/deploy-state.sh record "$RESOLVED_SHA" "$previous"
 
       - name: Notify on failure
         if: failure()

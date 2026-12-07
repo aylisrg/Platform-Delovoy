@@ -1,80 +1,84 @@
 #!/usr/bin/env bash
-# Состояние прод-деплоя в git-тегах (issue #1074, #578):
-#   refs/tags/deployed/current  — последний успешно задеплоенный SHA
-#   refs/tags/deployed/previous — предыдущий (цель авто-отката error-budget)
-#
-# Работает только с GITHUB_TOKEN: чтение — contents: read, запись —
-# contents: write (force-update lightweight-тега через Git refs API).
-# Отдельный PAT (DEPLOY_STATE_TOKEN) и repo variables больше не нужны.
-#
-#   scripts/deploy-state.sh get current|previous   # печатает 40-hex SHA или пусто
-#   scripts/deploy-state.sh record <sha>           # current -> previous, sha -> current
-#
-# Нужны env: GITHUB_REPOSITORY (owner/repo), GH_TOKEN (для gh).
-# get: никогда не падает (fail-open: пусто = "неизвестно").
-# record: падает громко, если теги не удалось обновить.
+# Production state is a GitHub Deployment receipt written after the VPS health gates.
+# Use the same task and environment for writes, the deployment guard and rollback.
 set -euo pipefail
 
-REPO="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY не задан}"
-TAG_PREFIX="deployed"
+repo="repos/${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
+task="record-production-release"
+api="$repo/deployments"
 
-is_sha() { [[ "${1:-}" =~ ^[0-9a-f]{40}$ ]]; }
+is_sha() { [[ ${1:-} =~ ^[0-9a-f]{40}$ ]]; }
 
-get_tag() {
-  local name="$1" out type sha
-  out=$(gh api "repos/${REPO}/git/ref/tags/${TAG_PREFIX}/${name}" \
-    --jq '.object.type + " " + .object.sha' 2>/dev/null) || { echo ""; return 0; }
-  type="${out%% *}"
-  sha="${out#* }"
-  # Только lightweight-тег на коммит: аннотированный/битый = "неизвестно".
-  if [ "$type" = "commit" ] && is_sha "$sha"; then echo "$sha"; else echo ""; fi
+latest() {
+  gh api "$api?environment=production&task=$task&per_page=1" | jq -ce '
+    if length == 0 then {}
+    else .[0] | {id, current: .sha, previous: .payload.previous}
+      | select((.id | type == "number") and (.current | test("^[0-9a-f]{40}$"))
+        and (.previous == "" or (.previous | test("^[0-9a-f]{40}$"))))
+    end'
 }
 
-set_tag() {
-  local name="$1" sha="$2"
-  # Тег уже есть -> force-update; нет (404) -> создать.
-  if gh api -X PATCH "repos/${REPO}/git/refs/tags/${TAG_PREFIX}/${name}" \
-    -f sha="$sha" -F force=true >/dev/null 2>&1; then
-    return 0
-  fi
-  gh api -X POST "repos/${REPO}/git/refs" \
-    -f ref="refs/tags/${TAG_PREFIX}/${name}" -f sha="$sha" >/dev/null
+completed() {
+  # Other deployments in the production environment can mark this one inactive.
+  # A success in its history still proves that this receipt was completed.
+  gh api "$api/$1/statuses?per_page=100" --paginate --slurp |
+    jq -r 'any(.[][]; .state == "success")'
 }
 
-cmd="${1:-}"
-case "$cmd" in
+legacy_sha() {
+  gh api "$repo/git/ref/tags/deployed/$1" --jq 'select(.object.type == "commit") | .object.sha' 2>/dev/null || true
+}
+
+case "${1:-}" in
   get)
-    case "${2:-}" in
-      current|previous) get_tag "$2" ;;
-      *) echo "usage: $0 get current|previous" >&2; exit 2 ;;
-    esac
+    case "${2:-}" in current|previous|pair) ;; *) exit 2 ;; esac
+    record=$(latest)
+    id=$(jq -r '.id // empty' <<< "$record")
+    if [[ -z "$id" ]]; then exit 0; fi
+    status=$(completed "$id")
+    if [[ "$status" != true ]]; then exit 0; fi
+    if [[ $2 == pair ]]; then
+      jq -c '{current,previous}' <<< "$record"
+    else
+      jq -r --arg key "$2" '.[$key]' <<< "$record"
+    fi
     ;;
   record)
-    new="${2:-}"
-    if ! is_sha "$new"; then
-      echo "::error::record: ожидался полный SHA (40 hex), получено '${new}'" >&2
-      exit 2
+    new=${2:-}
+    live_before=${3:-}
+    is_sha "$new" || { echo "Invalid target SHA" >&2; exit 2; }
+    [[ -z "$live_before" ]] || is_sha "$live_before" || { echo "Invalid pre-deploy SHA" >&2; exit 2; }
+    record=$(latest)
+    id=$(jq -r '.id // empty' <<< "$record")
+    old=$(jq -r '.current // empty' <<< "$record")
+    recorded_previous=$(jq -r '.previous // empty' <<< "$record")
+    previous=$recorded_previous
+    if [[ -n "$live_before" && "$live_before" != "$new" ]]; then
+      previous=$live_before
+    elif [[ -n "$old" && "$old" != "$new" ]]; then
+      previous=$old
+    elif [[ -z "$id" ]]; then
+      # Migration only, e.g. a rerun with the target already serving on the VPS.
+      previous=$(legacy_sha current)
+      if [[ "$previous" == "$new" ]]; then previous=$(legacy_sha previous); fi
+      if ! is_sha "$previous" || [[ "$previous" == "$new" ]]; then previous=""; fi
     fi
-    old=$(get_tag current)
-    if [ -z "$old" ]; then
-      # Одноразовая миграция со старой схемы (repo variable, #578): чтобы
-      # первый деплой после перехода не потерял цель отката. Только чтение.
-      legacy=$(gh api "repos/${REPO}/actions/variables/DEPLOYED_SHA_CURRENT" --jq .value 2>/dev/null || echo "")
-      if is_sha "$legacy"; then old="$legacy"; fi
+
+    if [[ "$old" != "$new" || "$recorded_previous" != "$previous" ]]; then
+      # This describes a rollout that already passed its checks. Pin the exact
+      # commit, including for explicit rollbacks, regardless of current main.
+      body=$(jq -n --arg ref "$new" --arg task "$task" --arg previous "$previous" \
+        '{ref:$ref, task:$task, environment:"production", auto_merge:false, required_contexts:[],
+          production_environment:true, payload:{previous:$previous}}')
+      id=$(gh api -X POST "$api" --input - <<< "$body" |
+        jq -er --arg sha "$new" 'select(.sha == $sha) | .id | numbers')
+    else
+      status=$(completed "$id")
+      if [[ "$status" == true ]]; then exit 0; fi
     fi
-    if [ -n "$old" ] && [ "$old" != "$new" ]; then
-      set_tag previous "$old"
-    fi
-    set_tag current "$new"
-    now=$(get_tag current)
-    if [ "$now" != "$new" ]; then
-      echo "::error::${TAG_PREFIX}/current=${now:-<пусто>}, ожидалось ${new}" >&2
-      exit 1
-    fi
-    echo "${TAG_PREFIX}/current=${new} (previous: ${old:-<нет>})"
+    gh api -X POST "$api/$id/statuses" -f state=success -F auto_inactive=false \
+      -f description='Verified on the production VPS' | jq -e '.state == "success"' >/dev/null
+    echo "Production SHA $new (previous: ${previous:-none})"
     ;;
-  *)
-    echo "usage: $0 get current|previous | record <sha>" >&2
-    exit 2
-    ;;
+  *) echo "usage: $0 get current|previous|pair | record <sha> [pre-deploy sha]" >&2; exit 2 ;;
 esac
