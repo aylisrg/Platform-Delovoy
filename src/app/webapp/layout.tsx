@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
 import { TelegramProvider } from "@/components/webapp/TelegramProvider";
+import { GuestAccess } from "@/components/webapp/guest-access";
 import { TabBar } from "@/components/webapp/TabBar";
 import "./webapp.css";
 
@@ -22,8 +23,7 @@ const inter = localFont({
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
-  userScalable: false,
+  userScalable: true,
   viewportFit: "cover",
 };
 
@@ -48,7 +48,7 @@ export default function WebAppLayout({
     <div className={inter.variable}>
       <script async src="https://telegram.org/js/telegram-web-app.js" />
       <TelegramProvider>
-        <main className="webapp-content">{children}</main>
+        <main className="webapp-content"><GuestAccess botUrl={`https://t.me/${process.env.TELEGRAM_BOT_USERNAME || "DelovoyPark_bot"}`} />{children}</main>
         <TabBar />
       </TelegramProvider>
     </div>

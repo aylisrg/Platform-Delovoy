@@ -1,5 +1,6 @@
 "use client";
 
+import { useUrlState, updateUrlState } from "@/hooks/use-url-state";
 import { useState, useMemo } from "react";
 import { Badge } from "@/components/ui/badge";
 import { OfficeEditModal } from "./office-edit-modal";
@@ -44,9 +45,10 @@ const typeLabel: Record<OfficeType, string> = {
 };
 
 export function OfficeList({ offices }: { offices: Office[] }) {
-  const [buildingFilter, setBuildingFilter] = useState<number | 0>(0);
-  const [statusFilter, setStatusFilter] = useState<OfficeStatus | "">("");
-  const [typeFilter, setTypeFilter] = useState<OfficeType | "">("");
+  const query = useUrlState();
+  const buildingFilter = Number(query.get("officeBuilding")) || 0;
+  const statusFilter = query.get("officeStatus") ?? "";
+  const typeFilter = query.get("officeType") ?? "";
   const [editing, setEditing] = useState<Office | null>(null);
 
   const buildings = useMemo(
@@ -88,7 +90,7 @@ export function OfficeList({ offices }: { offices: Office[] }) {
       <div className="flex flex-wrap gap-3 mb-4">
         <select
           value={buildingFilter}
-          onChange={(e) => setBuildingFilter(Number(e.target.value))}
+          onChange={(e) => updateUrlState({ officeBuilding: e.target.value })}
           className="px-3 py-2 text-sm border border-zinc-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white"
         >
           <option value={0}>Все корпуса</option>
@@ -98,7 +100,7 @@ export function OfficeList({ offices }: { offices: Office[] }) {
         </select>
         <select
           value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value as OfficeStatus | "")}
+          onChange={(e) => updateUrlState({ officeStatus: e.target.value })}
           className="px-3 py-2 text-sm border border-zinc-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white"
         >
           <option value="">Все статусы</option>
@@ -109,7 +111,7 @@ export function OfficeList({ offices }: { offices: Office[] }) {
         </select>
         <select
           value={typeFilter}
-          onChange={(e) => setTypeFilter(e.target.value as OfficeType | "")}
+          onChange={(e) => updateUrlState({ officeType: e.target.value })}
           className="px-3 py-2 text-sm border border-zinc-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white"
         >
           <option value="">Все типы</option>

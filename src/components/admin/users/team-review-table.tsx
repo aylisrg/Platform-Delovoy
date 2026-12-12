@@ -190,7 +190,7 @@ export function TeamReviewTable({ reloadKey = 0 }: { reloadKey?: number }) {
         ) : rows.length === 0 ? (
           <div className="p-6 text-sm text-zinc-400">Никого не найдено</div>
         ) : (
-          <table className="w-full text-sm">
+          <table className="admin-responsive-table w-full text-sm">
             <thead className="bg-zinc-50 text-left text-xs uppercase tracking-wider text-zinc-500">
               <tr>
                 <th className="px-4 py-3">Сотрудник</th>
@@ -208,7 +208,7 @@ export function TeamReviewTable({ reloadKey = 0 }: { reloadKey?: number }) {
             <tbody className="divide-y divide-zinc-100">
               {rows.map((row) => (
                 <tr key={row.id} className="align-top">
-                  <td className="px-4 py-3">
+                  <td data-label="Сотрудник" className="px-4 py-3">
                     <Link href={`/admin/users/${row.id}`} className="font-medium text-zinc-900 hover:text-blue-600">
                       {row.name || row.email || "Без имени"}
                     </Link>
@@ -221,16 +221,16 @@ export function TeamReviewTable({ reloadKey = 0 }: { reloadKey?: number }) {
                       ))}
                     </div>
                   </td>
-                  <td className="px-2 py-3 text-center">
+                  <td data-label="Email" className="px-2 py-3 text-center">
                     <Check ok={Boolean(row.email)} title={row.emailVerified ? "Email подтверждён" : "Email"} />
                   </td>
-                  <td className="px-2 py-3 text-center">
+                  <td data-label="Telegram" className="px-2 py-3 text-center">
                     <Check ok={row.hasTelegram} title="Telegram" />
                   </td>
-                  <td className="px-2 py-3">
+                  <td data-label="Бот" className="px-2 py-3">
                     <BotStatusBadge status={row.botStatus} />
                   </td>
-                  <td className="px-2 py-3">
+                  <td data-label="Разделы" className="px-2 py-3">
                     <details>
                       <summary className="cursor-pointer text-zinc-700">{row.sections.length}</summary>
                       <ul className="mt-1 space-y-0.5 text-xs text-zinc-500">
@@ -243,13 +243,13 @@ export function TeamReviewTable({ reloadKey = 0 }: { reloadKey?: number }) {
                       </ul>
                     </details>
                   </td>
-                  <td className="px-2 py-3 text-xs text-zinc-600">
+                  <td data-label="Модули" className="px-2 py-3 text-xs text-zinc-600">
                     {row.modules.length ? row.modules.map((m) => m.name).join(", ") : "—"}
                   </td>
-                  <td className="px-2 py-3 whitespace-nowrap text-zinc-700">
+                  <td data-label="Подписки" className="px-2 py-3 whitespace-nowrap text-zinc-700">
                     {row.subscriptions.active} из {row.subscriptions.available}
                   </td>
-                  <td className="px-2 py-3">
+                  <td data-label="Релизы" className="px-2 py-3">
                     <button
                       type="button"
                       role="switch"
@@ -262,8 +262,8 @@ export function TeamReviewTable({ reloadKey = 0 }: { reloadKey?: number }) {
                       <span className={`block h-4 w-4 rounded-full bg-white transition-transform ${row.releases ? "translate-x-4" : "translate-x-0.5"}`} />
                     </button>
                   </td>
-                  <td className="px-2 py-3 whitespace-nowrap text-zinc-600">{formatDate(row.lastLoginAt)}</td>
-                  <td className="px-4 py-3">
+                  <td data-label="Последний вход" className="px-2 py-3 whitespace-nowrap text-zinc-600">{formatDate(row.lastLoginAt)}</td>
+                  <td data-label="Действия" className="px-4 py-3">
                     <div className="flex justify-end gap-2 whitespace-nowrap">
                       <button type="button" className="text-xs text-blue-600 hover:underline" onClick={() => setPermissionsUser(row)}>
                         Права

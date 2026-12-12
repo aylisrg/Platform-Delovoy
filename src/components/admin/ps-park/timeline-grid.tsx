@@ -1,4 +1,6 @@
 "use client";
+import { useScheduleUrl } from "@/hooks/use-schedule-url";
+import { updateUrlState } from "@/hooks/use-url-state";
 
 import { useState, useCallback, useEffect, useRef } from "react";
 import { DateNavigator } from "@/components/admin/shared/date-navigator";
@@ -101,6 +103,7 @@ export function TimelineGrid({ initialData, initialDate }: TimelineGridProps) {
   const loadTimeline = useCallback(async (newDate: string) => {
     if (!newDate) return;
     const request = ++timelineRequest.current;
+    updateUrlState({ date: newDate });
     setDate(newDate);
     setLoading(true);
     setLoadError(false);
@@ -119,6 +122,7 @@ export function TimelineGrid({ initialData, initialDate }: TimelineGridProps) {
       if (request === timelineRequest.current) setLoading(false);
     }
   }, []);
+  useScheduleUrl(date, initialDate, loadTimeline);
 
   function getBookingsForResource(resourceId: string): TimelineBooking[] {
     return data.bookings.filter((b) => b.resourceId === resourceId);

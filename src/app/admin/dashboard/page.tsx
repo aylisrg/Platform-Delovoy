@@ -1,3 +1,4 @@
+import { Workday } from "@/components/admin/workday";
 import { AdminHeader } from "@/components/admin/header";
 import { ServerStatusCard } from "@/components/admin/server-status-card";
 import { StatusWidget } from "@/components/admin/status-widget";
@@ -16,12 +17,7 @@ export default async function DashboardPage() {
   const sections = session?.user?.id ? await getUserAdminSections(session.user.id) : [];
   const stats = await getDashboardStats(sections);
   const cards: { id: string; node: ReactNode }[] = [];
-  if (sections.includes("monitoring")) cards.push({ id: "server", node: <ServerStatusCard /> });
   if (stats) {
-    if (stats.activeModules !== null) cards.push({
-      id: "modules",
-      node: <StatusWidget title="Активные модули" value={stats.activeModules} status="info" description={`из ${stats.totalModules} доступных`} href="/admin/modules" />,
-    });
     const bookingLinks = [
       { label: "Барбекю Парк", href: "/admin/gazebos", count: stats.gazeboBookingsToday },
       { label: "Плей Парк", href: "/admin/ps-park", count: stats.psParkBookingsToday },
@@ -37,13 +33,15 @@ export default async function DashboardPage() {
   }
   const services = visibleTeamServices(session?.user?.role, sections).filter((service) => service.section !== "dashboard");
   const quickLinks = session?.user?.role === "SUPERADMIN"
-    ? services.filter((service) => ["architect", "modules", "monitoring", "users"].includes(service.section))
+    ? services.filter((service) => ["gazebos", "ps-park", "cafe", "tasks"].includes(service.section))
     : services.slice(0, 4);
 
   return (
     <>
-      <AdminHeader title="Дашборд" />
+      <AdminHeader title="Рабочий день" />
       <div className="p-4 lg:p-8">
+        <p className="mb-4 text-sm text-zinc-600">Деловой Парк · Рабочие очереди по вашим разделам · Время по Москве</p>
+        {session?.user?.id && <Suspense fallback={<p className="mb-6 text-sm text-zinc-500">Загружаем рабочие очереди…</p>}><Workday sections={sections} userId={session.user.id} role={session.user.role} /></Suspense>}
         {stats === null && (
           <div role="alert" className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
             <p>Не удалось загрузить показатели. Данные временно недоступны.</p>
@@ -68,6 +66,7 @@ export default async function DashboardPage() {
             </div>
           </div>
         )}
+        {sections.includes("monitoring") && <details className="mt-8 rounded-xl border border-zinc-200 p-4"><summary className="cursor-pointer font-medium">Состояние системы</summary><div className="mt-4"><ServerStatusCard /></div></details>}
       </div>
     </>
   );

@@ -105,13 +105,14 @@ export function ProblemsBlock({
                 {eventsWithoutPersonalRecipients.eventTypes.map((t) => eventLabels.get(t) ?? t).join(", ")}
                 {" · "}
                 <Link href="/admin/notifications/matrix" className="text-blue-700 hover:underline">
-                  Открыть матрицу
+                  Проверить получателей
                 </Link>
               </p>
             </ProblemLine>
           )}
         </ul>
       )}
+      <Link href="/admin/notifications?view=rules" className="mt-3 inline-flex min-h-11 items-center text-sm text-blue-700">Проверить правила и адреса доставки →</Link>
     </section>
   );
 }

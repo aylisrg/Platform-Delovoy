@@ -22,6 +22,7 @@ vi.mock("@/lib/db", () => ({
       update: vi.fn(),
     },
     order: {
+      groupBy: vi.fn(),
       findFirst: vi.fn(),
       findMany: vi.fn(),
       create: vi.fn(),
@@ -41,6 +42,7 @@ vi.mock("@/lib/db", () => ({
 }));
 
 import {
+  getCafeQueueCounts,
   createOrder,
   createCheckout,
   getCafeStats,
@@ -81,6 +83,12 @@ const mockOrder = (overrides = {}) => ({
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(isYooKassaConfigured).mockReturnValue(false);
+});
+
+it("counts the active cafe queue including unfinished orders from previous days", async () => {
+  vi.mocked(prisma.order.groupBy).mockResolvedValue([{ status: "NEW", _count: { _all: 3 } }] as never);
+  expect(await getCafeQueueCounts()).toEqual({ NEW: 3 });
+  expect(prisma.order.groupBy).toHaveBeenCalledWith({ by: ["status"], where: { moduleSlug: "cafe", deletedAt: null, status: { in: ["NEW", "PREPARING", "READY"] } }, _count: { _all: true } });
 });
 
 // ===== MENU ORDERING =====

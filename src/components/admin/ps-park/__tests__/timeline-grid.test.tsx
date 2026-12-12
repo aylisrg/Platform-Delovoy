@@ -60,6 +60,7 @@ describe("TimelineGrid (ps-park) — недельный вид (issue #740, AC-5
   afterEach(() => {
     vi.unstubAllGlobals();
     cleanup();
+    history.replaceState(null, "", "/");
   });
 
   it("переключатель показывает недельную матрицу Плей Парка с подписями стола и прячет дневную сетку", () => {

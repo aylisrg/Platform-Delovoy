@@ -2,6 +2,8 @@
 
 import Link from "next/link";
 import { useState } from "react";
+import { usePathname } from "next/navigation";
+import { useSession } from "next-auth/react";
 import { MobileNav } from "./mobile-nav";
 import { NotificationBell } from "./notification-bell";
 import { ThemeToggle } from "./theme-toggle";
@@ -15,6 +17,9 @@ import { ThemeToggle } from "./theme-toggle";
  */
 export function MobileTopBar() {
   const [navOpen, setNavOpen] = useState(false);
+  const pathname = usePathname();
+  const { data: session } = useSession();
+  const nedelovoy = pathname?.startsWith("/admin/nedelovoy");
 
   return (
     <>
@@ -35,8 +40,9 @@ export function MobileTopBar() {
           </svg>
         </button>
 
-        <Link href="/admin/dashboard" className="text-base font-semibold text-zinc-900">
-          Деловой Парк
+        <Link href={nedelovoy ? "/admin/nedelovoy" : "/admin/dashboard"} className="min-w-0 text-center text-sm font-semibold text-zinc-900">
+          <span className="block truncate">{nedelovoy ? "НеДеловой" : "Деловой Парк"}</span>
+          <span className="block text-xs font-normal text-zinc-600">{session?.user?.role === "SUPERADMIN" ? "Владелец" : session?.user?.role === "ADMIN" ? "Администратор" : "Менеджер"}</span>
         </Link>
 
         <div className="flex items-center gap-1">

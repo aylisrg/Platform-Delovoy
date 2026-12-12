@@ -1,53 +1,99 @@
 "use client";
 
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
 import type { OrderStatus } from "@prisma/client";
 
-type Props = {
-  orderId: string;
-  currentStatus: OrderStatus;
-};
-
+type Props = { orderId: string; currentStatus: OrderStatus };
 export function OrderActions({ orderId, currentStatus }: Props) {
   const router = useRouter();
-
+  const [busy, setBusy] = useState(false);
+  const pending = useRef(false);
+  const [error, setError] = useState("");
+  const [confirmCancel, setConfirmCancel] = useState(false);
   async function updateStatus(status: OrderStatus) {
-    const res = await fetch(`/api/cafe/orders/${orderId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status }),
-    });
-
-    if (res.ok) {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await fetch(`/api/cafe/orders/${orderId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        setError(json.error?.message ?? "Не удалось обновить заказ");
+        return;
+      }
+      setConfirmCancel(false);
       router.refresh();
+    } catch {
+      setError("Не удалось связаться с сервером. Повторите действие.");
+    } finally {
+      pending.current = false;
+      setBusy(false);
     }
   }
-
-  if (currentStatus === "CANCELLED" || currentStatus === "DELIVERED") {
+  if (currentStatus === "CANCELLED" || currentStatus === "DELIVERED")
     return null;
-  }
-
+  const next: { status: OrderStatus; label: string } =
+    currentStatus === "NEW"
+      ? { status: "PREPARING", label: "Начать готовить" }
+      : currentStatus === "PREPARING"
+        ? { status: "READY", label: "Заказ готов" }
+        : { status: "DELIVERED", label: "Выдать заказ" };
   return (
-    <div className="flex gap-2">
-      {currentStatus === "NEW" && (
-        <Button size="sm" onClick={() => updateStatus("PREPARING")}>
-          Готовить
-        </Button>
+    <div>
+      <div className="flex flex-wrap gap-2">
+        <button
+          disabled={busy}
+          onClick={() => updateStatus(next.status)}
+          className="min-h-11 rounded-lg bg-blue-600 px-4 text-sm font-medium text-white disabled:opacity-50"
+        >
+          {busy ? "Сохраняем…" : next.label}
+        </button>
+        <button
+          disabled={busy}
+          onClick={() => {
+            setError("");
+            setConfirmCancel(true);
+          }}
+          className="min-h-11 rounded-lg border border-red-200 px-4 text-sm text-red-700"
+        >
+          Отменить
+        </button>
+      </div>
+      {!confirmCancel && error && (
+        <p role="alert" className="mt-2 text-sm text-red-700">
+          {error}
+        </p>
       )}
-      {currentStatus === "PREPARING" && (
-        <Button size="sm" onClick={() => updateStatus("READY")}>
-          Готово
-        </Button>
+      {confirmCancel && (
+        <Dialog
+          title="Отменить заказ?"
+          busy={busy}
+          onClose={() => setConfirmCancel(false)}
+        >
+          <p className="mb-4">
+            Заказ №{orderId.slice(-6).toUpperCase()} будет отменён.
+          </p>
+          {error && (
+            <p role="alert" className="mb-3 text-red-700">
+              {error}
+            </p>
+          )}
+          <button
+            disabled={busy}
+            onClick={() => updateStatus("CANCELLED")}
+            className="min-h-11 rounded-lg bg-red-700 px-4 text-white"
+          >
+            {busy ? "Отменяем…" : "Отменить заказ"}
+          </button>
+        </Dialog>
       )}
-      {currentStatus === "READY" && (
-        <Button size="sm" variant="secondary" onClick={() => updateStatus("DELIVERED")}>
-          Доставлен
-        </Button>
-      )}
-      <Button size="sm" variant="danger" onClick={() => updateStatus("CANCELLED")}>
-        Отменить
-      </Button>
     </div>
   );
 }
