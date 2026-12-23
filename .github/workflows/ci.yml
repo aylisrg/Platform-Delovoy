@@ -53,6 +53,8 @@ jobs:
         run: bash scripts/__tests__/cron-upsert.test.sh
       - name: TLS edge deploy-hook safety gates
         run: bash scripts/__tests__/certbot-edge-hook.test.sh
+      - name: Watchdog 5xx summary (masking + counts)
+        run: bash scripts/__tests__/nginx-5xx-summary.test.sh
 
   typecheck:
     name: TypeScript Check

@@ -19,6 +19,7 @@ APP_URL="http://127.0.0.1:${APP_PORT}/api/health"
 PUBLIC_URL="${PUBLIC_URL:-https://delovoy-park.ru/}"
 ENV_FILE="/opt/delovoy-park/.env"
 REMEDIATE="/opt/delovoy-park/scripts/watchdog-remediate.sh"
+FIVEXX_SUMMARY="/opt/delovoy-park/scripts/nginx-5xx-summary.sh"
 FAIL_MARKER="/tmp/.local-watchdog-fails"
 ALERT_MARKER="/tmp/.local-watchdog-alerted"
 LOCK_DIR="/tmp/.local-watchdog-lock"
@@ -134,9 +135,14 @@ check_5xx_spike() {
     [ -z "$COUNT" ] && COUNT=0
     [ "$COUNT" -ge "$FIVEXX_THRESHOLD" ] || return 0
 
+    # Какие роуты сыпят: без этого алерт нельзя разобрать, не заходя на VPS.
+    TOP=$($SUDO tail -c "+$((LAST_OFFSET + 1))" "$PERF_LOG" 2>/dev/null | sh "$FIVEXX_SUMMARY" 2>/dev/null || true)
+
     echo "$(ts) 5xx spike: $COUNT за последнюю минуту"
+    [ -n "$TOP" ] && echo "$TOP"
     telegram_alert "⚠️ <b>Local watchdog: всплеск 5xx</b>
-${COUNT} ответов 5xx за последнюю минуту (порог ${FIVEXX_THRESHOLD})." "$FIVEXX_ALERT_MARKER"
+${COUNT} ответов 5xx за последнюю минуту (порог ${FIVEXX_THRESHOLD}).
+${TOP}" "$FIVEXX_ALERT_MARKER"
 }
 
 app_ok() {

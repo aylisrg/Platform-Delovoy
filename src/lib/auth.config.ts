@@ -88,6 +88,10 @@ export const authConfig: NextAuthConfig = {
     signIn: "/auth/signin",
     newUser: "/auth/redirect",
     verifyRequest: "/auth/redirect",
+    // Без своей страницы Auth.js рисует встроенную /api/auth/error, а она на
+    // error=Configuration отвечает 500. Туда попадает любой мусорный запрос
+    // сканера (GET /api/auth/signin/<провайдер>), и watchdog шлёт «всплеск 5xx».
+    error: "/auth/signin",
   },
   providers: [],
   callbacks: {

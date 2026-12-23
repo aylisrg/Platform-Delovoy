@@ -1,11 +1,22 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { ImageResponse } from "next/og";
 
-export const runtime = "edge";
+// Рантайм — Node.js (по умолчанию), не edge: src/instrumentation.ts тянет
+// node:crypto, и единственный edge-роут отвечал 500 на каждый запрос превью.
+// Без edge картинка рендерится один раз на сборке и отдаётся статикой.
 export const alt = "Деловой Парк — Бизнес-парк в Селятино";
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 
-export default function OgImage() {
+/** Шрифт свой: иначе next/og идёт за кириллицей в Google Fonts (#495). */
+function loadFont(weight: 400 | 700) {
+  return readFile(join(process.cwd(), `src/app/fonts/og-inter-${weight}.ttf`));
+}
+
+export default async function OgImage() {
+  const [regular, bold] = await Promise.all([loadFont(400), loadFont(700)]);
+
   return new ImageResponse(
     (
       <div
@@ -17,7 +28,7 @@ export default function OgImage() {
           justifyContent: "space-between",
           background: "linear-gradient(135deg, #09090b 0%, #18181b 60%, #1c1917 100%)",
           padding: "72px 80px",
-          fontFamily: "sans-serif",
+          fontFamily: "Inter",
         }}
       >
         {/* Top accent line */}
@@ -102,6 +113,12 @@ export default function OgImage() {
         </div>
       </div>
     ),
-    { ...size }
+    {
+      ...size,
+      fonts: [
+        { name: "Inter", data: regular, weight: 400, style: "normal" },
+        { name: "Inter", data: bold, weight: 700, style: "normal" },
+      ],
+    }
   );
 }

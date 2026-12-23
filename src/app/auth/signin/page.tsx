@@ -105,18 +105,23 @@ function SignInInner() {
     );
   }, [searchParams, redirectAfterLogin]);
 
-  // Handle error params from verify-email redirect
+  // Handle error params: verify-email redirect (link-*) and Auth.js errors
+  // (pages.error in auth.config.ts — Configuration, AccessDenied, ...)
   useEffect(() => {
     const errorParam = searchParams.get("error");
     if (!errorParam) return;
 
-    setView("email");
-    setEmailSubView("form");
-    if (errorParam === "link-expired") {
-      setError("Ссылка истекла. Запросите новую.");
-    } else if (errorParam === "invalid-link") {
-      setError("Недействительная ссылка. Запросите новую.");
+    if (errorParam === "link-expired" || errorParam === "invalid-link") {
+      setView("email");
+      setEmailSubView("form");
+      setError(
+        errorParam === "link-expired"
+          ? "Ссылка истекла. Запросите новую."
+          : "Недействительная ссылка. Запросите новую."
+      );
+      return;
     }
+    setError("Не удалось войти. Попробуйте ещё раз или выберите другой способ.");
   }, [searchParams]);
 
   const handlePasswordLogin = useCallback(async (e: React.FormEvent) => {
