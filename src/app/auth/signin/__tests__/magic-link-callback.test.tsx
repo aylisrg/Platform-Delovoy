@@ -104,3 +104,21 @@ describe("страница входа — magic-link несёт адрес во�
     expect(body.callbackUrl).toBeUndefined();
   });
 });
+
+describe("страница входа — ошибка из query", () => {
+  it("ошибка Auth.js (pages.error) показывает общий текст на главном экране входа", async () => {
+    mockSearchParams.value = new URLSearchParams("error=Configuration");
+    render(<SignInPage />);
+
+    expect(await screen.findByText(/Не удалось войти/)).toBeTruthy();
+    expect(screen.queryByLabelText(/email/i)).toBeNull();
+  });
+
+  it("истёкшая ссылка по-прежнему открывает форму email", async () => {
+    mockSearchParams.value = new URLSearchParams("error=link-expired");
+    render(<SignInPage />);
+
+    expect(await screen.findByText(/Ссылка истекла/)).toBeTruthy();
+    expect(screen.getByLabelText(/email/i)).toBeTruthy();
+  });
+});

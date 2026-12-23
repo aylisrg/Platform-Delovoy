@@ -174,6 +174,10 @@ GitHub держит максимум «1 бегущий + 1 pending» ран, п
 2. Основные страницы: `/`, `/cafe`, `/ps-park`, `/gazebos`, `/rental`
 3. Логи: `ssh deploy@VPS "docker logs delovoy-app --tail 50"`
 
+Пришёл алерт «Local watchdog: всплеск 5xx» — в нём топ путей (токены и id
+скрыты звёздочкой). История за 7 дней по роутам: `timeweb-manage.yml →
+ops-diagnose`, блок «5xx by route».
+
 ### Site Watchdog — постоянный внешний надзор + авто-восстановление
 
 Workflow `.github/workflows/site-watchdog.yml` каждые ~5 минут проверяет

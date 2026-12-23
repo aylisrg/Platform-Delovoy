@@ -382,6 +382,15 @@ jobs:
             docker logs --tail 100 delovoy-app 2>&1 | tail -100 || echo "No delovoy-app container"
 
             echo ""
+            echo "=== 5xx by route, last 7 days (paths masked) ==="
+            for LOG in $($SUDO sh -c 'ls -1 /var/log/delovoy-park/nginx-perf.log*' 2>/dev/null); do
+              echo "--- $LOG ---"
+              $SUDO zcat -f "$LOG" 2>/dev/null | sh /opt/delovoy-park/scripts/nginx-5xx-summary.sh
+            done
+            echo "--- watchdog 5xx alerts ---"
+            grep "5xx spike" /var/log/delovoy-local-watchdog.log 2>/dev/null | tail -20 || true
+
+            echo ""
             echo "=== Crontab (root/current user) ==="
             crontab -l 2>/dev/null || echo "No crontab"
             echo ""
