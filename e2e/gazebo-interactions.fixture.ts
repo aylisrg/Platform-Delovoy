@@ -42,7 +42,7 @@ for (const width of [320, 390, 768, 1024, 1440]) {
   test(`responsive components have no horizontal overflow at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 1000 });
     await page.goto("/gazebos");
-    await expect(page.getByRole("heading", { name: "Барбекю Парк", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Аренда беседок с мангалом" })).toBeVisible();
     await page.evaluate(() => document.fonts.ready);
     expect(await page.evaluate(() => document.documentElement.scrollWidth), "page width").toBeLessThanOrEqual(width);
     const visibleHeaderLinks = await page.locator("header a").evaluateAll((links) => links

@@ -19,7 +19,7 @@ createRoot(document.getElementById("root")!).render(
       <main>
         <div className={`${styles.container} ${styles.intro}`}>
           <p role="status">ТЕСТОВЫЙ СТЕНД — без настоящих фото и данных</p>
-          <h1 className={styles.title}>Барбекю Парк</h1>
+          <h1 className={styles.title}>Аренда беседок с мангалом</h1>
           <p className={styles.tagline}>Своя беседка. Своя компания.</p>
           <p className={styles.introText}>Проверка компонентов. Эта страница не является релизом.</p>
         </div>

@@ -5,7 +5,7 @@ test.describe("Главная страница", () => {
     const response = await page.goto("/");
     expect(response?.status()).toBe(200);
 
-    await expect(page.getByRole("heading", { level: 1 })).toContainText("доверяют");
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("Бизнес-парк");
     await expect(page.getByRole("link", { name: "Барбекю Парк", exact: true })).toHaveAttribute("href", "/gazebos");
     await expect(page.getByRole("link", { name: "Плей Парк", exact: true })).toHaveAttribute("href", "/ps-park");
     await expect(page.getByRole("link", { name: "Кафе", exact: true })).toHaveAttribute("href", "/cafe");
