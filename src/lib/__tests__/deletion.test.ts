@@ -167,6 +167,7 @@ describe("authorizeSuperadminDeletion", () => {
 
     const req = makeRequest(
       { password: "correct", reason: "  тестовая причина  " },
+      // Начало цепочки присылает сам клиент; последний адрес дописал nginx.
       { "x-forwarded-for": "1.2.3.4, 9.9.9.9", "user-agent": "vitest" }
     );
     const session = {
@@ -179,7 +180,7 @@ describe("authorizeSuperadminDeletion", () => {
       expect(result.actor.id).toBe("sa");
       expect(result.actor.email).toBe("s@x.com");
       expect(result.reason).toBe("тестовая причина");
-      expect(result.ipAddress).toBe("1.2.3.4");
+      expect(result.ipAddress).toBe("9.9.9.9");
       expect(result.userAgent).toBe("vitest");
     }
   });

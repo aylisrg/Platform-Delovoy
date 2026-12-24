@@ -12,10 +12,13 @@ import {
 
 vi.mock("@/lib/db", () => ({
   prisma: {
+    $transaction: vi.fn(async (operations: Promise<unknown>[]) => Promise.all(operations)),
     user: {
       findUniqueOrThrow: vi.fn(),
       findUnique: vi.fn(),
+      findFirst: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn(),
     },
     account: {
       deleteMany: vi.fn(),
@@ -48,6 +51,7 @@ vi.mock("@/modules/notifications/channels/email", () => ({
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { redis } from "@/lib/redis";
 
@@ -181,7 +185,43 @@ describe("confirmEmailAttach", () => {
     expect(result.email).toBe("test@test.com");
     expect(prisma.user.update).toHaveBeenCalledWith({
       where: { id: "user-1" },
-      data: { email: "test@test.com", emailVerified: expect.any(Date) },
+      data: {
+        email: "test@test.com",
+        emailNormalized: "test@test.com",
+        emailVerified: expect.any(Date),
+      },
+    });
+  });
+
+  it("снимает ключ адреса с аккаунта, от которого адрес раньше отвязали", async () => {
+    vi.mocked(redis.get).mockResolvedValue("tok:test@test.com" as never);
+    vi.mocked(prisma.user.findUnique).mockResolvedValue(null);
+
+    await confirmEmailAttach("user-1", { token: "tok" });
+
+    expect(prisma.user.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({
+        id: { not: "user-1" },
+        emailNormalized: "test@test.com",
+        // Аккаунт, где это действующий адрес, не трогаем.
+        OR: [
+          { email: null },
+          { NOT: { email: { equals: "test@test.com", mode: "insensitive" } } },
+        ],
+      }),
+      data: { emailNormalized: null },
+    });
+  });
+
+  it("адрес заняли между проверкой и записью — понятная ошибка, а не 500", async () => {
+    vi.mocked(redis.get).mockResolvedValue("tok:test@test.com" as never);
+    vi.mocked(prisma.user.findUnique).mockResolvedValue(null);
+    vi.mocked(prisma.$transaction).mockRejectedValueOnce(
+      new Prisma.PrismaClientKnownRequestError("unique", { code: "P2002", clientVersion: "6" }),
+    );
+
+    await expect(confirmEmailAttach("user-1", { token: "tok" })).rejects.toMatchObject({
+      code: "EMAIL_IN_USE",
     });
   });
 
@@ -248,12 +288,13 @@ describe("confirmEmailAttach – race condition", () => {
 // ── attachPhone ───────────────────────────────────────────────────────────────
 
 describe("attachPhone", () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(prisma.user.findFirst).mockResolvedValue(null);
+  });
 
   it("directly attaches a new phone number", async () => {
-    vi.mocked(prisma.user.findUnique)
-      .mockResolvedValueOnce({ phone: null } as never)
-      .mockResolvedValueOnce(null);
+    vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({ phone: null } as never);
     vi.mocked(prisma.user.update).mockResolvedValue({} as never);
 
     const result = await attachPhone("user-1", { phone: "79001234567" });
@@ -261,14 +302,12 @@ describe("attachPhone", () => {
     expect(result.phone).toBe("+79001234567");
     expect(prisma.user.update).toHaveBeenCalledWith({
       where: { id: "user-1" },
-      data: { phone: "+79001234567" },
+      data: { phone: "+79001234567", phoneNormalized: null },
     });
   });
 
   it("normalizes 8-prefixed Russian numbers", async () => {
-    vi.mocked(prisma.user.findUnique)
-      .mockResolvedValueOnce({ phone: null } as never)
-      .mockResolvedValueOnce(null);
+    vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({ phone: null } as never);
     vi.mocked(prisma.user.update).mockResolvedValue({} as never);
 
     const result = await attachPhone("user-1", { phone: "89001234567" });
@@ -287,13 +326,73 @@ describe("attachPhone", () => {
   });
 
   it("throws PHONE_IN_USE if owned by another user", async () => {
-    vi.mocked(prisma.user.findUnique)
-      .mockResolvedValueOnce({ phone: null } as never)
-      .mockResolvedValueOnce({ id: "other" } as never);
+    vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({ phone: null } as never);
+    vi.mocked(prisma.user.findFirst).mockResolvedValueOnce({ id: "other" } as never);
 
     await expect(
       attachPhone("user-1", { phone: "79001234567" }),
     ).rejects.toMatchObject({ code: "PHONE_IN_USE" });
+  });
+
+  it("номер в свободном виде занят, только если в аккаунт можно войти: карточка гостя не мешает", async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({ phone: null } as never);
+    vi.mocked(prisma.user.update).mockResolvedValue({} as never);
+
+    await attachPhone("user-1", { phone: "89001234567" });
+
+    expect(vi.mocked(prisma.user.findFirst).mock.calls[0][0]?.where).toEqual({
+      id: { not: "user-1" },
+      mergedIntoUserId: null,
+      OR: [
+        { phone: "+79001234567" },
+        {
+          phoneNormalized: "+79001234567",
+          OR: ["email", "telegramId", "vkId", "passwordHash"].map((field) => ({ [field]: { not: null } })),
+        },
+      ],
+    });
+  });
+
+  it("гонка за номер → PHONE_IN_USE (409), а не 500", async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({ phone: null } as never);
+    vi.mocked(prisma.user.update).mockRejectedValueOnce(
+      Object.assign(new Error("Unique constraint failed"), { code: "P2002" }),
+    );
+    await expect(
+      attachPhone("user-1", { phone: "79001234567" }),
+    ).rejects.toMatchObject({ code: "PHONE_IN_USE" });
+  });
+
+  // phoneNormalized — ключ входа через Telegram. Человек, вписавший чужой
+  // номер, не должен стать «хозяином» этого номера для бота.
+  it("непроверенный номер не становится ключом входа, прежний ключ снимается", async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({
+      phone: "+79007654321",
+      phoneNormalized: "+79007654321",
+    } as never);
+    vi.mocked(prisma.user.update).mockResolvedValue({} as never);
+
+    await attachPhone("user-1", { phone: "79001234567" });
+
+    expect(prisma.user.update).toHaveBeenCalledWith({
+      where: { id: "user-1" },
+      data: { phone: "+79001234567", phoneNormalized: null },
+    });
+  });
+
+  it("номер, уже подтверждённый у этого аккаунта, подтверждение не теряет", async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({
+      phone: "8 (900) 123-45-67",
+      phoneNormalized: "+79001234567",
+    } as never);
+    vi.mocked(prisma.user.update).mockResolvedValue({} as never);
+
+    await attachPhone("user-1", { phone: "79001234567" });
+
+    expect(prisma.user.update).toHaveBeenCalledWith({
+      where: { id: "user-1" },
+      data: { phone: "+79001234567" },
+    });
   });
 
   it("throws VALIDATION_ERROR for invalid phone", async () => {
@@ -325,6 +424,20 @@ describe("detachChannel", () => {
     expect(prisma.user.update).toHaveBeenCalledWith({
       where: { id: "user-1" },
       data: { telegramId: null },
+    });
+  });
+
+  it("отвязка телефона снимает и ключ входа через Telegram", async () => {
+    vi.mocked(prisma.user.findUniqueOrThrow).mockResolvedValue(
+      mockUser({ email: "a@b.com", phone: "+79001234567", accounts: [] }) as never,
+    );
+    vi.mocked(prisma.user.update).mockResolvedValue({} as never);
+
+    await detachChannel("user-1", "phone");
+
+    expect(prisma.user.update).toHaveBeenCalledWith({
+      where: { id: "user-1" },
+      data: { phone: null, phoneNormalized: null },
     });
   });
 
@@ -391,6 +504,11 @@ describe("detachChannel", () => {
 
     await detachChannel("user-1", "email");
 
+    // По emailNormalized бот привязывает Telegram: ключ не должен пережить адрес.
+    expect(prisma.user.update).toHaveBeenCalledWith({
+      where: { id: "user-1" },
+      data: { email: null, emailNormalized: null, emailVerified: null },
+    });
     expect(prisma.auditLog.create).toHaveBeenCalledWith({
       data: {
         userId: "user-1",

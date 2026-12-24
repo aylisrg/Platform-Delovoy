@@ -179,3 +179,16 @@ describe("GET /api/auth/telegram/status", () => {
     expect(body.error.code).toBe("AUTH_NOT_CONFIGURED");
   });
 });
+
+describe("GET /api/auth/telegram/status — лимит по доверенному IP", () => {
+  it("подменённое начало X-Forwarded-For не заводит новый счётчик", async () => {
+    mockRedis.get.mockResolvedValue(null);
+    await GET(makeReq("tok", "1.1.1.1, 203.0.113.10") as never);
+    const first = mockRedis.incr.mock.calls.map((c) => c[0]);
+    mockRedis.incr.mockClear();
+    await GET(makeReq("tok", "2.2.2.2, 203.0.113.10") as never);
+
+    expect(first.length).toBeGreaterThan(0);
+    expect(mockRedis.incr.mock.calls.map((c) => c[0])).toEqual(first);
+  });
+});

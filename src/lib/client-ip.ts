@@ -1,5 +1,3 @@
-import { NextRequest } from "next/server";
-
 /**
  * Доверенный IP клиента за nginx.
  *
@@ -13,7 +11,7 @@ import { NextRequest } from "next/server";
  * (произвольная строка = обход rate-limit по ключу). Порядок доверия:
  * X-Real-IP → последний элемент XFF (его добавил nginx) → "unknown".
  */
-export function getClientIp(request: NextRequest): string {
+export function getClientIp(request: Pick<Request, "headers">): string {
   const realIp = request.headers.get("x-real-ip")?.trim();
   if (realIp) return realIp;
 

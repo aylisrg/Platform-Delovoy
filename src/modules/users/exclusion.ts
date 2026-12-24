@@ -30,7 +30,8 @@ import {
  * суперадминов блокируются `SELECT … FOR UPDATE`, затем роль → USER, bump
  * версии сессии и снятие всего «сотруднического». Клиентская часть аккаунта
  * (каналы доставки, клиентские уведомления, брони, заказы, абонементы, задачи,
- * чаты, журнал) не трогается (AC-A1.4).
+ * личные чаты и собственные обращения, журнал) не трогается (AC-A1.4); из
+ * служебных чатов человек выходит — это доступ, а не история.
  */
 
 export const EXCLUDE_AUDIT_ACTION = "user.team.exclude";
@@ -260,6 +261,19 @@ export async function excludeFromTeam(
       await tx.adminPermission.deleteMany({ where: { userId: targetId } });
       await tx.moduleAssignment.deleteMany({ where: { userId: targetId } });
       await tx.moduleNotificationRecipient.deleteMany({ where: { userId: targetId } });
+      // Закрываем чаты, где человек был сотрудником. Обращения, которые он сам
+      // писал парку как клиент (роль MEMBER), и личные переписки остаются.
+      await tx.chatParticipant.updateMany({
+        where: {
+          userId: targetId,
+          leftAt: null,
+          OR: [
+            { role: "ADMIN", chat: { kind: { in: ["SUPPORT", "TOPIC_BOOKINGS", "TOPIC_CONTRACTS"] } } },
+            { chat: { kind: "GROUP" } },
+          ],
+        },
+        data: { leftAt: new Date() },
+      });
       // Delete (not disable) catalog subscriptions: an explicit «off» row would
       // also mute the person's own client notifications of the same type (AC-A1.4).
       await tx.notificationEventPreference.deleteMany({

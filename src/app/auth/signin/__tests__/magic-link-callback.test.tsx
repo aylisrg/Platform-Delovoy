@@ -24,6 +24,7 @@ vi.mock("@/components/auth/telegram-polling", () => ({
   TelegramSignInBlock: () => null,
 }));
 
+import { signIn } from "next-auth/react";
 import SignInPage from "../page";
 
 /** Тело последнего POST на /api/auth/email/send. */
@@ -120,5 +121,29 @@ describe("страница входа — ошибка из query", () => {
 
     expect(await screen.findByText(/Ссылка истекла/)).toBeTruthy();
     expect(screen.getByLabelText(/email/i)).toBeTruthy();
+  });
+});
+
+describe("страница входа — неверный пароль", () => {
+  async function submitPassword(result: Record<string, unknown>) {
+    vi.mocked(signIn).mockResolvedValueOnce(result as never);
+    render(<SignInPage />);
+    await waitFor(() => expect(screen.queryByText("Другие способы")).toBeNull());
+    fireEvent.click(await screen.findByRole("button", { name: "Войти по Email" }));
+    fireEvent.change(await screen.findByLabelText(/email/i), { target: { value: "u@e.com" } });
+    const password = document.querySelector<HTMLInputElement>('input[type="password"]')!;
+    fireEvent.change(password, { target: { value: "secret-password" } });
+    fireEvent.submit(password.closest("form")!);
+  }
+
+  // next-auth отвечает на неверный пароль 200 и ok: true — признак отказа в error.
+  it("показывает ошибку и никуда не уводит", async () => {
+    await submitPassword({ ok: true, status: 200, error: "CredentialsSignin", code: "credentials" });
+    expect(await screen.findByText("Неверный email или пароль")).toBeTruthy();
+  });
+
+  it("исчерпан лимит попыток — объясняет, что делать", async () => {
+    await submitPassword({ ok: true, status: 200, error: "CredentialsSignin", code: "rate_limited" });
+    expect(await screen.findByText(/Слишком много попыток входа/)).toBeTruthy();
   });
 });

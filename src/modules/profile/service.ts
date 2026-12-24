@@ -1,6 +1,8 @@
 import crypto from "crypto";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { redis } from "@/lib/redis";
+import { normalizePhone as normalizeMobile } from "@/lib/phone";
 import { sendTransactionalEmail } from "@/modules/notifications/channels/email";
 import { recordDashboardEvent } from "@/modules/analytics/dashboard-events";
 import type {
@@ -130,7 +132,9 @@ export async function detachChannel(
       }
       await prisma.user.update({
         where: { id: userId },
-        data: { email: null, emailVerified: null },
+        // emailNormalized тоже: по нему бот привязывает Telegram, и новый
+        // владелец адреса попал бы в этот кабинет.
+        data: { email: null, emailNormalized: null, emailVerified: null },
       });
       break;
 
@@ -143,7 +147,9 @@ export async function detachChannel(
       }
       await prisma.user.update({
         where: { id: userId },
-        data: { phone: null },
+        // Оба поля: по phoneNormalized входят через Telegram и сливают
+        // аккаунты, и новый владелец номера попал бы в этот кабинет.
+        data: { phone: null, phoneNormalized: null },
       });
       break;
 
@@ -312,14 +318,31 @@ export async function confirmEmailAttach(
     });
   }
 
-  // Attach email
-  await prisma.user.update({
-    where: { id: userId },
-    data: {
-      email: storedEmail,
-      emailVerified: new Date(),
-    },
-  });
+  // Attach email. Владение адресом только что доказано ссылкой из письма, так
+  // что ключ, оставшийся от прежней отвязки в чужом аккаунте, снимаем.
+  await prisma
+    .$transaction([
+      prisma.user.updateMany({
+        where: {
+          id: { not: userId },
+          emailNormalized: storedEmail,
+          OR: [{ email: null }, { NOT: { email: { equals: storedEmail, mode: "insensitive" } } }],
+        },
+        data: { emailNormalized: null },
+      }),
+      prisma.user.update({
+        where: { id: userId },
+        data: { email: storedEmail, emailNormalized: storedEmail, emailVerified: new Date() },
+      }),
+    ])
+    .catch((error: unknown) => {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+        throw Object.assign(new Error("Email уже привязан к другому аккаунту"), {
+          code: "EMAIL_IN_USE",
+        });
+      }
+      throw error;
+    });
 
   // Clean up
   await redis.del(key);
@@ -356,7 +379,7 @@ export async function attachPhone(
 
   const currentUser = await prisma.user.findUnique({
     where: { id: userId },
-    select: { phone: true },
+    select: { phone: true, phoneNormalized: true },
   });
 
   if (currentUser?.phone === phoneFormatted) {
@@ -365,21 +388,55 @@ export async function attachPhone(
     });
   }
 
-  const existingOwner = await prisma.user.findUnique({
-    where: { phone: phoneFormatted },
-    select: { id: true },
-  });
-
-  if (existingOwner && existingOwner.id !== userId) {
-    throw Object.assign(new Error("Номер уже привязан к другому аккаунту"), {
+  const mobile = normalizeMobile(phoneFormatted);
+  const phoneInUse = () =>
+    Object.assign(new Error("Номер уже привязан к другому аккаунту. Если он ваш, напишите администратору — он объединит данные"), {
       code: "PHONE_IN_USE",
     });
-  }
 
-  await prisma.user.update({
-    where: { id: userId },
-    data: { phone: phoneFormatted },
+  // Номер в свободном виде находит только phoneNormalized. Карточка, которую
+  // менеджер завёл при брони по телефону, — ещё не аккаунт: войти в неё нельзя,
+  // и отказ из-за неё не дал бы гостю вписать собственный номер.
+  const existingOwner = await prisma.user.findFirst({
+    where: {
+      id: { not: userId },
+      mergedIntoUserId: null,
+      OR: [
+        { phone: phoneFormatted },
+        ...(mobile
+          ? [{
+              phoneNormalized: mobile,
+              OR: [
+                { email: { not: null } },
+                { telegramId: { not: null } },
+                { vkId: { not: null } },
+                { passwordHash: { not: null } },
+              ],
+            }]
+          : []),
+      ],
+    },
+    select: { id: true },
   });
+  if (existingOwner) throw phoneInUse();
+
+  // Владение номером здесь никто не проверял, а phoneNormalized — ключ, по
+  // которому вход через Telegram и слияние признают хозяина. Поэтому его не
+  // заполняем, а отпечаток прежнего номера снимаем.
+  const verified = mobile !== null && currentUser?.phoneNormalized === mobile;
+  try {
+    await prisma.user.update({
+      where: { id: userId },
+      data: {
+        phone: phoneFormatted,
+        ...(verified ? {} : { phoneNormalized: null }),
+      },
+    });
+  } catch (err) {
+    // Номер заняли между проверкой и записью.
+    if ((err as { code?: string }).code === "P2002") throw phoneInUse();
+    throw err;
+  }
 
   await prisma.auditLog.create({
     data: {

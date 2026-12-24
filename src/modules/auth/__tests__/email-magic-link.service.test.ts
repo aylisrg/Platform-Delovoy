@@ -68,6 +68,7 @@ import {
   generateSignInNonce,
   consumeSignInNonce,
 } from "../email-magic-link.service";
+import { bindPasswordHash } from "../magic-link-browser";
 import { sendTransactionalEmail } from "@/modules/notifications/channels/email";
 
 beforeEach(() => {
@@ -171,14 +172,23 @@ describe("generateAndStoreMagicLink", () => {
     expect(diffMs).toBeLessThanOrEqual(16 * 60 * 1000);
   });
 
-  it("stores password hash in Redis when password provided", async () => {
-    await generateAndStoreMagicLink("test@example.com", "mypassword");
+  it("stores password hash in Redis bound to the requesting browser", async () => {
+    await generateAndStoreMagicLink("test@example.com", "mypassword", null, "browser-nonce");
     expect(mockRedis.set).toHaveBeenCalledWith(
       expect.stringContaining("magic-link:pw:"),
-      "hashed-password",
+      bindPasswordHash("hashed-password", "browser-nonce"),
       "EX",
       expect.any(Number)
     );
+    // Сам nonce остаётся только в cookie: чтения Redis не хватит, чтобы применить пароль.
+    expect(JSON.stringify(mockRedis.set.mock.calls)).not.toContain("browser-nonce");
+  });
+
+  it("does not store a password that is not bound to a browser", async () => {
+    await generateAndStoreMagicLink("test@example.com", "mypassword");
+    expect(
+      mockRedis.set.mock.calls.some((c) => String(c[0]).includes("magic-link:pw:"))
+    ).toBe(false);
   });
 
   it("does not store password hash when no password", async () => {
@@ -305,15 +315,37 @@ describe("verifyMagicLink", () => {
     expect(result.isNewUser).toBe(true);
   });
 
-  it("creates new user with passwordHash from Redis when available", async () => {
-    mockRedis.get.mockResolvedValue("stored-hash");
-    await verifyMagicLink("valid-token", "user@example.com");
+  it("creates new user with passwordHash when the link is opened in the same browser", async () => {
+    mockRedis.get.mockResolvedValue(bindPasswordHash("stored-hash", "browser-nonce"));
+    await verifyMagicLink("valid-token", "user@example.com", "browser-nonce");
     expect(mockUser.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         passwordHash: "stored-hash",
       }),
     });
     expect(mockRedis.del).toHaveBeenCalledWith("magic-link:pw:valid-token");
+  });
+
+  // Посторонний запрашивает ссылку на чужой email со СВОИМ паролем; владелец
+  // ящика открывает её у себя. Адрес подтверждён, а пароль — нет: раньше
+  // посторонний после этого входил в аккаунт жертвы по email и паролю.
+  it.each([
+    ["без cookie", undefined],
+    ["с cookie другого браузера", "victim-nonce"],
+  ])("чужой пароль не попадает в аккаунт: ссылка открыта %s", async (_label, nonce) => {
+    mockRedis.get.mockResolvedValue(bindPasswordHash("attacker-hash", "attacker-nonce"));
+
+    const result = await verifyMagicLink("valid-token", "user@example.com", nonce);
+
+    expect(result.isNewUser).toBe(true);
+    expect(JSON.stringify(mockUser.create.mock.calls)).not.toContain("attacker-hash");
+    expect(mockRedis.del).toHaveBeenCalledWith("magic-link:pw:valid-token");
+  });
+
+  it("запись прошлого релиза (голый хэш без браузера) пароль не задаёт", async () => {
+    mockRedis.get.mockResolvedValue("stored-hash");
+    await verifyMagicLink("valid-token", "user@example.com", "browser-nonce");
+    expect(JSON.stringify(mockUser.create.mock.calls)).not.toContain("stored-hash");
   });
 
   it("logs in existing user without overwriting passwordHash", async () => {

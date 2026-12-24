@@ -149,3 +149,24 @@ describe("GET /api/auth/verify-email — адрес возврата", () => {
     expect(res.status).toBeLessThan(400);
   });
 });
+
+describe("GET /api/auth/verify-email — браузер, запросивший ссылку", () => {
+  beforeEach(() => {
+    mockVerifyMagicLink.mockResolvedValue({ userId: "u1", isNewUser: true });
+    mockGenerateSignInNonce.mockResolvedValue("a".repeat(64));
+  });
+
+  it("nonce из cookie доезжает до сервиса", async () => {
+    const req = new Request("https://example.test/api/auth/verify-email?token=t&email=u%40e.com", {
+      headers: { cookie: "other=1; magic_link_browser=nonce-1" },
+    });
+    await GET(req);
+    expect(mockVerifyMagicLink).toHaveBeenCalledWith("t", "u@e.com", "nonce-1");
+  });
+
+  it("без cookie вход работает, но пароль применить нечем", async () => {
+    const res = await GET(urlWith({ token: "t", email: "u@e.com" }));
+    expect(mockVerifyMagicLink).toHaveBeenCalledWith("t", "u@e.com", undefined);
+    expect(res.headers.get("location")).toContain("magic=");
+  });
+});

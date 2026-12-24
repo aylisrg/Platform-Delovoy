@@ -91,7 +91,9 @@ describe("handleVkIdSignIn", () => {
   });
 
   it("calls autoMergeOnLogin with phone match candidates", async () => {
-    mockUserFindMany.mockResolvedValueOnce([{ id: "old-user", role: "USER" }]);
+    mockUserFindMany.mockResolvedValueOnce([
+      { id: "old-user", role: "USER", phoneNormalized: "+79001234567" },
+    ]);
     mockUserFindMany.mockResolvedValueOnce([]);
     await handleVkIdSignIn("user-new", BASE_PROFILE);
     expect(mockAutoMerge).toHaveBeenCalledWith({
@@ -99,6 +101,33 @@ describe("handleVkIdSignIn", () => {
       candidates: [{ id: "old-user", role: "USER", matchedBy: "phone" }],
       provider: "vk-id",
     });
+  });
+
+  // phone уникален: запись номера, занятого старым аккаунтом, падала с P2002 —
+  // и вместе с ней терялись vkId и само слияние.
+  it("номер, занятый другим аккаунтом, не пишется до слияния", async () => {
+    mockUserFindMany.mockResolvedValueOnce([
+      { id: "old-user", role: "USER", phoneNormalized: "+79001234567" },
+    ]);
+    mockUserFindMany.mockResolvedValueOnce([]);
+    await handleVkIdSignIn("user-new", BASE_PROFILE);
+
+    const { data } = mockUserUpdate.mock.calls[0][0];
+    expect(data).toMatchObject({ vkId: "123456" });
+    expect(data).not.toHaveProperty("phone");
+    expect(data).not.toHaveProperty("phoneNormalized");
+    expect(mockAutoMerge).toHaveBeenCalled();
+  });
+
+  it("с аккаунтом, где номер вписан без проверки, не сливает — но vkId пишет", async () => {
+    mockUserFindMany.mockResolvedValueOnce([{ id: "stranger", role: "USER", phoneNormalized: null }]);
+    mockUserFindMany.mockResolvedValueOnce([]);
+    await handleVkIdSignIn("user-new", BASE_PROFILE);
+
+    const { data } = mockUserUpdate.mock.calls[0][0];
+    expect(data).toMatchObject({ vkId: "123456" });
+    expect(data).not.toHaveProperty("phone");
+    expect(mockAutoMerge).not.toHaveBeenCalled();
   });
 
   it("calls autoMergeOnLogin with email match candidates when no phone match", async () => {

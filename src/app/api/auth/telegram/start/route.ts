@@ -13,6 +13,7 @@
 import type { NextRequest } from "next/server";
 import { apiResponse, apiError } from "@/lib/api-response";
 import { hashIp, logAuthEvent } from "@/lib/audit";
+import { getClientIp } from "@/lib/client-ip";
 import {
   checkStartRateLimit,
   createPendingToken,
@@ -35,9 +36,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const ip =
-    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown";
-  const ipHash = hashIp(ip);
+  const ipHash = hashIp(getClientIp(request));
 
   const rl = await checkStartRateLimit(ipHash);
   if (!rl.allowed) {

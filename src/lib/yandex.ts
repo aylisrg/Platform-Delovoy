@@ -13,6 +13,7 @@
 
 const DIRECT_API_URL = "https://api.direct.yandex.com/json/v5/reports";
 const METRIKA_API_URL = "https://api-metrika.yandex.net/stat/v1/data";
+const REQUEST_TIMEOUT_MS = 10_000;
 
 export type YandexDirectStats = {
   impressions: number;
@@ -20,6 +21,8 @@ export type YandexDirectStats = {
   cost: number; // kopecks → we convert to rubles
   ctr: number; // percentage
   configured: boolean;
+  /** Яндекс не ответил или отчёт ещё готовится: нули — это «нет данных». */
+  failed?: boolean;
 };
 
 export type YandexMetrikaStats = {
@@ -27,6 +30,7 @@ export type YandexMetrikaStats = {
   callsFromBusiness: number; // make-call events
   routesFromBusiness: number; // make-route events
   configured: boolean;
+  failed?: boolean;
 };
 
 export type YandexMarketingStats = {
@@ -86,9 +90,12 @@ export async function getYandexDirectStats(
       },
       body: JSON.stringify(body),
       next: { revalidate: 0 },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
 
-    if (!res.ok) return { ...empty, configured: true };
+    // 201/202 — отчёт поставлен в очередь, тело пустое. Имя отчёта постоянное,
+    // поэтому следующий запрос получит его готовым.
+    if (res.status !== 200) return { ...empty, configured: true, failed: true };
 
     // TSV format: Impressions\tClicks\tCost\tCtr per line, last line is totals
     const text = await res.text();
@@ -104,7 +111,7 @@ export async function getYandexDirectStats(
 
     return { impressions, clicks, cost, ctr, configured: true };
   } catch {
-    return { ...empty, configured: true };
+    return { ...empty, configured: true, failed: true };
   }
 }
 
@@ -132,6 +139,7 @@ export async function getYandexMetrikaStats(
         {
           headers: { Authorization: `OAuth ${token}` },
           next: { revalidate: 0 },
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         }
       ),
       // Business events: make-call and make-route from Yandex Business card
@@ -142,6 +150,7 @@ export async function getYandexMetrikaStats(
         {
           headers: { Authorization: `OAuth ${token}` },
           next: { revalidate: 0 },
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         }
       ),
     ]);
@@ -165,9 +174,10 @@ export async function getYandexMetrikaStats(
       routesFromBusiness = data?.totals?.[1] ?? 0;
     }
 
-    return { visits, callsFromBusiness, routesFromBusiness, configured: true };
+    const failed = [visitsRes, eventsRes].some((r) => r.status === "rejected" || !r.value.ok);
+    return { visits, callsFromBusiness, routesFromBusiness, configured: true, ...(failed && { failed }) };
   } catch {
-    return { ...empty, configured: true };
+    return { ...empty, configured: true, failed: true };
   }
 }
 

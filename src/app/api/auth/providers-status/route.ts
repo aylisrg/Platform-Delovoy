@@ -30,10 +30,14 @@ type ProviderStatus = {
 
 async function shouldSendAlert(key: string): Promise<boolean> {
   if (!redisAvailable) return true;
-  const existing = await redis.get(key);
-  if (existing) return false;
-  await redis.set(key, "1", "EX", ALERT_COOLDOWN_SECONDS);
-  return true;
+  try {
+    const acquired = await redis.set(key, "1", "EX", ALERT_COOLDOWN_SECONDS, "NX");
+    return acquired !== null;
+  } catch {
+    // Redis отвалился между проверкой и командой. Ответ страницы входа важнее:
+    // без него она прячет вход по email.
+    return true;
+  }
 }
 
 export async function GET() {

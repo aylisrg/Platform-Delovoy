@@ -2,6 +2,7 @@ import { auth } from "@/lib/auth";
 import { apiResponse, apiError, apiForbidden, apiUnauthorized, apiValidationError } from "@/lib/api-response";
 import { createUserSchema, listUsersSchema } from "@/modules/users/validation";
 import { createUser, listUsers } from "@/modules/users/service";
+import { isDomainError } from "@/modules/users/errors";
 
 export async function GET(request: Request) {
   const session = await auth();
@@ -42,12 +43,13 @@ export async function POST(request: Request) {
       return apiValidationError(message);
     }
 
-    const user = await createUser(parsed.data);
+    const user = await createUser(parsed.data, session.user.id);
     return apiResponse(user, undefined, 201);
   } catch (error) {
     if (error instanceof Error && error.message === "USER_EXISTS") {
       return apiError("USER_EXISTS", "Пользователь с таким email уже существует", 409);
     }
+    if (isDomainError(error)) return apiError(error.code, error.message, error.status);
     return apiError("INTERNAL_ERROR", "Ошибка создания пользователя", 500);
   }
 }

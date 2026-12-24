@@ -1,7 +1,11 @@
 import { auth } from "@/lib/auth";
 import { apiResponse, apiError } from "@/lib/api-response";
+import { getClientIp } from "@/lib/client-ip";
+import { retryAfterText, takeAttempt } from "@/lib/rate-limit";
 import { requestEmailAttach } from "@/modules/profile/service";
 import { attachEmailRequestSchema } from "@/modules/profile/validation";
+
+const SEND_WINDOW_SECONDS = 10 * 60;
 
 /**
  * POST /api/profile/contacts/email/request
@@ -24,6 +28,21 @@ export async function POST(request: Request) {
   if (!parsed.success) {
     const message = parsed.error.issues[0]?.message ?? "Ошибка валидации";
     return apiError("VALIDATION_ERROR", message, 422);
+  }
+
+  // Письмо уходит на адрес, который назвал пользователь, — без лимита любой
+  // аккаунт рассылал бы их от имени парка в чужие ящики.
+  const attempt = await takeAttempt("email-attach", [
+    { name: "user", subject: session.user.id, limit: 5, windowSeconds: SEND_WINDOW_SECONDS },
+    { name: "ip", subject: getClientIp(request), limit: 30, windowSeconds: SEND_WINDOW_SECONDS },
+    { name: "email", subject: parsed.data.email, limit: 8, windowSeconds: SEND_WINDOW_SECONDS },
+  ]);
+  if (!attempt.allowed) {
+    return apiError(
+      "RATE_LIMIT",
+      `Слишком много писем. Попробуйте ${retryAfterText(attempt.retryAfterSeconds)}`,
+      429,
+    );
   }
 
   try {

@@ -1,9 +1,9 @@
 import { type NextRequest } from "next/server";
 import { auth } from "@/lib/auth";
 import { subscribeAdminEvents } from "@/lib/admin-events";
-import { getUserAdminSections } from "@/lib/permissions";
-import { markAdminOnline, markAdminOffline, refreshHeartbeat } from "@/lib/realtime/presence";
-import { createSseResponse } from "@/lib/realtime/sse";
+import { getUserAdminAccess } from "@/lib/permissions";
+import { markAdminOnline, markAdminOffline } from "@/lib/realtime/presence";
+import { createSseResponse, type SseHandle } from "@/lib/realtime/sse";
 import { randomUUID } from "crypto";
 
 /**
@@ -25,8 +25,15 @@ export async function GET(request: NextRequest) {
   }
 
   const userId = session.user.id;
-  const sections = await getUserAdminSections(userId);
+  let access = await getUserAdminAccess(userId);
   const connId = randomUUID();
+
+  // Поток живёт часами: снятый раздел или исключение из команды должны
+  // действовать и на уже открытую вкладку.
+  async function recheckAccess(sse: SseHandle): Promise<void> {
+    access = await getUserAdminAccess(userId);
+    if (access.role === null || access.role === "USER") sse.close();
+  }
 
   return createSseResponse({
     signal: request.signal,
@@ -37,15 +44,18 @@ export async function GET(request: NextRequest) {
       sse.addCleanup(
         subscribeAdminEvents((event) => {
           // Filter events by manager's allowed sections
-          if (role !== "SUPERADMIN" && !sections.includes(event.moduleSlug)) {
+          if (access.role !== "SUPERADMIN" && !access.sections.includes(event.moduleSlug)) {
             return;
           }
           sse.sendEvent(event);
         })
       );
     },
-    onKeepalive: () => refreshHeartbeat(userId),
-    onClose: () => markAdminOffline(userId),
+    async onKeepalive(sse) {
+      await markAdminOnline(userId, connId);
+      await recheckAccess(sse);
+    },
+    onClose: () => markAdminOffline(userId, connId),
   });
 }
 

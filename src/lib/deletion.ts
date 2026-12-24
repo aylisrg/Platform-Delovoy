@@ -8,6 +8,7 @@ import {
   apiUnauthorized,
   apiValidationError,
 } from "./api-response";
+import { getClientIp } from "./client-ip";
 import { logAudit, logEvent } from "./logger";
 
 /**
@@ -74,11 +75,8 @@ export async function verifyUserPassword(
 }
 
 function pickIp(request: NextRequest): string | null {
-  const fwd = request.headers.get("x-forwarded-for");
-  if (fwd) return fwd.split(",")[0]?.trim() || null;
-  const real = request.headers.get("x-real-ip");
-  if (real) return real.trim();
-  return null;
+  const ip = getClientIp(request);
+  return ip === "unknown" ? null : ip;
 }
 
 /**

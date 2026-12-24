@@ -1,13 +1,13 @@
 import NextAuth from "next-auth";
 import { PrismaAdapter } from "@auth/prisma-adapter";
 import Credentials from "next-auth/providers/credentials";
-import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { prisma } from "./db";
 import { authConfig } from "./auth.config";
 import { getUserAdminSections } from "./permissions";
-import { getAuthState } from "./session-revocation";
+import { getAuthState, passwordTag, passwordWasReset } from "./session-revocation";
 import { authorizeMagicLinkNonce } from "@/modules/auth/magic-link-authorize";
+import { authorizePassword } from "@/modules/auth/password-authorize";
 import { verifyTelegramTokenJwt } from "@/modules/auth/telegram-token-jwt";
 import { reserveJti } from "@/modules/auth/telegram-deep-link";
 import { logAuthEvent } from "@/lib/audit";
@@ -52,31 +52,6 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
   adapter: PrismaAdapter(prisma) as never,
   callbacks: {
     ...authConfig.callbacks,
-    async signIn({ user, account, profile }) {
-      // NOTE: Yandex/Google OAuth providers were removed in Wave 1 of the
-      // auth refactor (ADR 2026-04-27, §8). New flows (Telegram deep-link,
-      // VK ID) come in Waves 2-3. Pre-existing Account rows with provider
-      // = "yandex"/"google" are intentionally NOT deleted — those users
-      // will simply re-login via Telegram/email and auto-merge will pick
-      // them up.
-
-      // VK ID v2 — update User.vkId, phone, source and run auto-merge.
-      // PrismaAdapter creates the User and Account rows; we fill in the
-      // VK-specific columns and channel record here.
-      if (account?.provider === "vk-id" && user?.id && profile) {
-        try {
-          await handleVkIdSignIn(user.id, profile as unknown as VkIdProfile);
-        } catch (err) {
-          // Non-fatal: vkId update failure must not block login.
-          console.error("[Auth] VK ID post-signIn error:", err);
-        }
-      }
-
-      if (authConfig.callbacks?.signIn) {
-        return (authConfig.callbacks.signIn as (args: unknown) => Promise<boolean | string>)({ user, account, profile });
-      }
-      return true;
-    },
     async jwt({ token, user, trigger }) {
       // Call the base jwt callback first
       const result = authConfig.callbacks?.jwt
@@ -92,11 +67,26 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         try {
           const dbUser = await prisma.user.findUnique({
             where: { id: userId },
-            select: { role: true, sessionVersion: true, name: true, email: true, image: true },
+            select: {
+              role: true,
+              sessionVersion: true,
+              name: true,
+              email: true,
+              image: true,
+              passwordHash: true,
+            },
           });
           if (dbUser) {
+            const current = {
+              sessionVersion: dbUser.sessionVersion,
+              passwordTag: passwordTag(dbUser.passwordHash),
+            };
+            // `update` запрашивает сам клиент — чужая сессия не должна
+            // пережить сброс пароля, попросив обновить себя первой.
+            if (!user && passwordWasReset(result, current)) return null;
             result.role = dbUser.role;
-            result.sv = dbUser.sessionVersion;
+            result.sv = current.sessionVersion;
+            result.pwd = current.passwordTag;
             result.name = dbUser.name;
             result.email = dbUser.email;
             result.picture = dbUser.image;
@@ -116,6 +106,9 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       const state = await getAuthState(userId);
       if (state === "unavailable") return result; // fail open: no Redis and no DB
       if (state === null || state.merged) return null; // Auth.js clears the cookie
+      if (passwordWasReset(result, state)) return null;
+      // Токены, выпущенные до появления `pwd`, получают отпечаток здесь.
+      if (state.passwordTag !== undefined) result.pwd = state.passwordTag;
       if ((result.sv ?? 0) !== state.sessionVersion) {
         try {
           result.adminSections = await getUserAdminSections(userId);
@@ -138,6 +131,17 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       const provider = message.account?.provider;
       const isNewUser = message.isNewUser;
       if (!userId) return;
+      // VK ID: PrismaAdapter заводит User и Account, vkId/телефон/слияние — за
+      // нами. Именно здесь, а не в callback signIn: тот вызывается ДО создания
+      // пользователя, и при первом входе писать было бы некуда.
+      if (provider === "vk-id" && message.profile) {
+        try {
+          await handleVkIdSignIn(userId, message.profile as unknown as VkIdProfile);
+        } catch (err) {
+          // Non-fatal: vkId update failure must not block login.
+          console.error("[Auth] VK ID post-signIn error:", err);
+        }
+      }
       // «Последний вход» for every provider, incl. telegram-token (AC-B1.2).
       try {
         await prisma.user.update({ where: { id: userId }, data: { lastLoginAt: new Date() } });
@@ -167,6 +171,8 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       await logAuthEvent("auth.signout", userId as string, {});
     },
   },
+  // Yandex/Google OAuth убраны (ADR 2026-04-27 §8); их старые строки Account
+  // намеренно не удалены — эти люди входят через Telegram/email.
   providers: [
     // Email + Password
     Credentials({
@@ -176,38 +182,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         email: { label: "Email", type: "email" },
         password: { label: "Password", type: "password" },
       },
-      async authorize(credentials) {
-        if (!credentials?.email || !credentials?.password) return null;
-
-        const normalizedEmail = (credentials.email as string).toLowerCase().trim();
-
-        const user = await prisma.user.findUnique({
-          where: { email: normalizedEmail },
-        });
-
-        if (!user || !user.passwordHash) {
-          await logAuthEvent("auth.signin.failure", user?.id ?? null, {
-            provider: "credentials",
-            reason: "USER_NOT_FOUND_OR_NO_PASSWORD",
-          });
-          return null;
-        }
-
-        const isValid = await bcrypt.compare(
-          credentials.password as string,
-          user.passwordHash
-        );
-
-        if (!isValid) {
-          await logAuthEvent("auth.signin.failure", user.id, {
-            provider: "credentials",
-            reason: "BAD_PASSWORD",
-          });
-          return null;
-        }
-
-        return user;
-      },
+      authorize: authorizePassword,
     }),
 
     // Telegram Login Widget — DEPRECATED, scheduled for removal 2026-05-28
