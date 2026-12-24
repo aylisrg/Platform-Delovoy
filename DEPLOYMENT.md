@@ -71,10 +71,10 @@ docker compose logs -f bot   # убедиться что бот стартану
 ```
 Рабочий процесс:
 1. claude/fix-thing  или  feature/module-feature  ← рабочая ветка
-2. Push в GitHub
-3. CI автоматически: lint → test → typecheck → build
-4. Если CI зелёный → PR → Review → Merge в main
-5. Merge в main → автодеплой на VPS (деплой-трейн)
+2. Push в GitHub → draft PR (CI не запускается)
+3. Ready for review → CI: lint, test, typecheck → E2E и сборка образа
+4. Если CI зелёный → Merge в main
+5. Merge в main → сборка образа и автодеплой на VPS (деплой-трейн)
 ```
 
 Исключений нет. Даже hotfix идёт через PR (можно с пометкой `hotfix/`).
@@ -92,14 +92,15 @@ GitHub держит максимум «1 бегущий + 1 pending» ран, п
 
 ## Правило №2: CI — обязательный гейт
 
-На **каждый PR** автоматически запускается:
+На **каждый готовый PR** (не черновик) автоматически запускается:
 
 | Шаг | Что проверяет | Время |
 |-----|--------------|-------|
 | `lint` | ESLint — стиль кода, ошибки | ~30 сек |
 | `test` | Vitest — юнит-тесты | ~1 мин |
 | `typecheck` | `tsc --noEmit` — типы TypeScript | ~30 сек |
-| `build` | Docker build — приложение собирается | ~2 мин |
+| `e2e` | Playwright против живого стека; только если изменён код | ~5 мин |
+| `build` | Docker build — приложение собирается; только если изменён код | ~3 мин |
 
 **PR нельзя мержить, если CI красный.** Настрой в GitHub:
 - Settings → Branches → Branch protection rules → `main`
@@ -114,7 +115,7 @@ GitHub держит максимум «1 бегущий + 1 pending» ран, п
 При push/merge в `main`:
 
 1. **Snapshot** — снапшот сервера через Timeweb API (если токен настроен)
-2. **Build** — Docker-образ собирается в GitHub Actions
+2. **Build** — `deploy.yml` один раз собирает Docker-образ (при откате берёт готовый из GHCR)
 3. **Push** — образ пушится в GitHub Container Registry (GHCR)
 4. **Deploy** — GitHub Actions по SSH:
    - Делает `docker pull` нового образа
@@ -179,7 +180,9 @@ ops-diagnose`, блок «5xx by route».
 
 ### Site Watchdog — постоянный внешний надзор + авто-восстановление
 
-Workflow `.github/workflows/site-watchdog.yml` каждые ~5 минут проверяет
+Workflow `.github/workflows/site-watchdog.yml` по расписанию (раз в 30 минут;
+GitHub исполняет cron «по возможности», на деле раз в несколько часов —
+поминутный надзор даёт `scripts/local-watchdog.sh` на VPS) проверяет
 `https://delovoy-park.ru` (главная + `/api/health`) с раннера GitHub.
 При недоступности: SSH на VPS → `scripts/watchdog-remediate.sh`
 (диагностика + ступенчатое восстановление: зомби-контейнеры → nginx →

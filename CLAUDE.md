@@ -183,11 +183,19 @@ If a module is not here it does not exist.
 - **Ветки:** `main` — прод; работа в `claude/{task}` или `feature/{module}-{feature}`. Прямой пуш в `main` запрещён.
 - **Коммиты:** conventional commits (`feat:`, `fix:`, `chore:`, `refactor:`, `test:`, `docs:`).
 - **PR → зелёный CI → мерж руками.** Авто-мержа нет. Мерж в `main` = деплой в прод
-  (`ci.yml` собирает образ → `deploy.yml`: blue-green, миграции, сиды; при
-  серии мержей выкатывается новейший HEAD). SHA успешной выкладки и цель отката записываются вместе в GitHub Deployments.
+  (`deploy.yml` один раз собирает образ и выкатывает: blue-green, миграции, сиды; при
+  серии мержей выкатывается новейший HEAD). Документация, `e2e/` и `.github/`
+  (кроме самого `deploy.yml`) деплой не запускают. SHA успешной выкладки и цель отката записываются вместе в GitHub Deployments.
+- **Черновик не запускает CI.** Работаем и пушим в draft PR; «Ready for review»
+  запускает один полный прогон. В готовый PR пушим уже собранными изменениями:
+  каждый пуш — новый прогон. Готовые PR выпускаем пачкой: собираем в одну ветку
+  отдельными коммитами и мержим через **rebase** — один CI, один деплой, а
+  откатить можно любую часть. ADR `2026-12-24-actions-minutes`.
 - **CI на PR** (`ci.yml`): Lint, Test, TypeScript Check (приложение + бот),
   Build Docker Image — required; E2E (Playwright) и Prisma migrations match
-  schema — тоже должны быть зелёными.
+  schema — тоже должны быть зелёными. E2E и сборка образа стартуют после быстрых
+  проверок и пропускаются, если изменены только документы; миграции сверяются,
+  когда PR трогает `prisma/` или зависимости (`scripts/ci-scope.sh`).
   E2E собирается на Ubuntu 24.04 и запускается в официальном Playwright noble
   Docker-образе версии установленного `@playwright/test` (из `npm ci`), без
   установки apt-зависимостей на runner. Host network сохраняет loopback-only
@@ -208,7 +216,7 @@ If a module is not here it does not exist.
 | Группа | Workflow-ы |
 |--------|-----------|
 | Сборка и выкладка | `ci`, `deploy`, `release`, `deploy-staging` (кнопка в админке) |
-| Наблюдение | `site-watchdog` (каждые 5 мин: проба, авто-ремедиация по SSH, Telegram), `deploy-error-budget` (15 мин после деплоя; ×5 ошибок → авто-откат), `disk-space-monitor`, `docker-cleanup` |
+| Наблюдение | `site-watchdog` (по расписанию раз в 30 мин, GitHub исполняет реже: проба, авто-ремедиация по SSH, Telegram), `deploy-error-budget` (15 мин после деплоя; ×5 ошибок → авто-откат), `disk-space-monitor` (раз в сутки), `docker-cleanup` |
 | Ручные ops-инструменты (`workflow_dispatch`) | `ops-env`, `ops-nginx`, `ops-docker-ipv6`, `timeweb-manage`, `timeweb-provision`, `run-seed`, `telegram-diagnose`, `infra-audit`, `yookassa-smoke` |
 
 Разовый ops-скрипт или workflow (правка данных на проде, диагностика

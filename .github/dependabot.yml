@@ -2,6 +2,8 @@ version: 2
 # Минимальный режим: раз в месяц по одному групповому PR на экосистему,
 # только minor+patch. Мажоры не предлагаются вообще — их обновляем руками,
 # отдельной задачей с ревью. Мержит человек после зелёного CI.
+# rebase-strategy: disabled — иначе каждый мерж в main перезапускал бы полный
+# CI на открытых PR Dependabot. При конфликте: комментарий `@dependabot rebase`.
 # Security-алерты Dependabot (настройки репозитория) работают независимо от
 # этого файла.
 updates:
@@ -12,6 +14,7 @@ updates:
       time: "01:00"
       timezone: "Europe/Moscow"
     open-pull-requests-limit: 1
+    rebase-strategy: "disabled"
     labels:
       - "dependencies"
     commit-message:
@@ -37,6 +40,7 @@ updates:
       time: "01:00"
       timezone: "Europe/Moscow"
     open-pull-requests-limit: 1
+    rebase-strategy: "disabled"
     labels:
       - "dependencies"
     commit-message:

@@ -2,7 +2,7 @@
 
 ## Уже работает в проде
 
-Прод-образ собирается на GitHub Actions (`docker/build-push-action@v7`, GHA cache) и
+Прод-образ собирается на GitHub Actions (`docker/build-push-action@v7`) и
 попадает на VPS через `docker pull` (`deploy.yml`) — `docker compose up --build`
 на самом VPS не происходит. Место на VPS всё равно накапливается: старые слои
 образов после `pull`, builder cache от локальных ad-hoc сборок, старые бэкапы,
@@ -15,7 +15,7 @@
   старых логов (`*.gz` старше 7 дней, `journalctl --vacuum-size=50M`), `/tmp`
   старше 3 дней, apt-кэш. Если после очистки диск всё ещё > 85% — Telegram-алерт
   админ-группе.
-- **`.github/workflows/disk-space-monitor.yml`** — проверка каждые 6 часов.
+- **`.github/workflows/disk-space-monitor.yml`** — проверка раз в сутки.
   🟡 WARNING от 75%, 🔴 CRITICAL от 90% (прогон падает, чтобы это было видно и
   в Actions), в CRITICAL-сообщении подсказка `gh workflow run docker-cleanup.yml`.
 - **`timeweb-manage.yml`** сам ставит на VPS eженедельный cron

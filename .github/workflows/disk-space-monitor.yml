@@ -2,8 +2,9 @@ name: Disk Space Monitor
 
 on:
   schedule:
-    # Check every 6 hours (00:00, 06:00, 12:00, 18:00 UTC)
-    - cron: "0 */6 * * *"
+    # Раз в сутки, 08:23 МСК. Диск заполняют деплои, а после каждого из них
+    # docker-cleanup чистит образы и сам шлёт алерт при >85 %.
+    - cron: "23 5 * * *"
   workflow_dispatch:
 
 permissions:
