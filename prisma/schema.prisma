@@ -424,6 +424,8 @@ model OrderItem {
   name       String? // снапшот названия позиции на момент заказа (menuItemId — без FK)
   quantity   Int
   price      Decimal
+
+  @@index([orderId])
 }
 
 model MenuItem {
@@ -848,6 +850,8 @@ model SystemEvent {
 
   @@index([level, createdAt])
   @@index([source])
+  @@index([source, createdAt])
+  @@index([createdAt])
 }
 
 enum EventLevel {

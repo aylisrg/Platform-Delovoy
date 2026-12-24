@@ -1,49 +1,25 @@
-"use client";
-
-import { useState } from "react";
+import Image from "next/image";
+import { HeroVideo } from "./hero-video";
 
 const yandexMapsUrl = process.env.NEXT_PUBLIC_YANDEX_MAPS_URL || "#";
 
 export function HeroSectionWithVideo() {
-  const [videoError, setVideoError] = useState(false);
-
   return (
     <section className="relative min-h-screen flex flex-col justify-center bg-[#f5f5f7] pt-14 overflow-hidden">
-      {/* Video background + fog (desktop only). Wrapper always renders (even
-          if the video errors out, e.g. no H.264 decoder in a headless
-          browser) so e2e visual-regression masking always finds a stable
-          target — see issue #579. */}
-      <div className="absolute inset-0 hidden md:block" data-testid="hero-video">
-        {!videoError && (
-          <>
-            <video
-              className="w-full h-full object-cover"
-              autoPlay
-              loop
-              muted
-              playsInline
-              preload="none"
-              poster="/media/hero-poster.jpg"
-              onError={() => setVideoError(true)}
-            >
-              <source src="/media/hero.mp4" type="video/mp4" />
-            </video>
-            {/* White fog — only over the video */}
-            <div className="absolute inset-0 bg-white/60" />
-          </>
-        )}
-      </div>
-
-      {/* Mobile poster */}
-      <div className="absolute inset-0 md:hidden">
-        <img
+      {/* Постер для всех, видео поверх него — только на больших экранах (HeroVideo).
+          Обёртка рендерится всегда: на неё опирается e2e visual-regression (#579). */}
+      <div className="absolute inset-0" data-testid="hero-video">
+        <Image
           src="/media/hero-poster.jpg"
-          className="w-full h-full object-cover opacity-30"
           alt=""
-          onError={(e) => {
-            e.currentTarget.style.display = "none";
-          }}
+          fill
+          priority
+          sizes="100vw"
+          className="object-cover opacity-30 md:opacity-100"
         />
+        <HeroVideo />
+        {/* White fog — only over the video */}
+        <div className="absolute inset-0 hidden bg-white/60 md:block" />
       </div>
 
       {/* Content */}
@@ -105,12 +81,11 @@ export function HeroSectionWithVideo() {
         </h1>
 
         {/* Sub */}
-        <p className="mt-6 text-[#86868b] font-[family-name:var(--font-inter)] text-lg max-w-xl leading-relaxed" style={{ textShadow: "0 1px 3px rgba(255,255,255,0.5)" }}>
-          Каждый отзыв — 5 звёзд. Это не случайность,
-          это&nbsp;то, как мы работаем каждый день.
-          <br />
-          <span className="text-[#1d1d1f]/40 text-sm mt-1 block">
-            Селятино, Московская область
+        <p className="mt-6 text-[#424245] font-[family-name:var(--font-inter)] text-lg max-w-xl leading-relaxed" style={{ textShadow: "0 1px 3px rgba(255,255,255,0.5)" }}>
+          Офисы от 15&nbsp;м², беседки с&nbsp;мангалом, PlayStation&nbsp;5
+          по&nbsp;часам, кафе и&nbsp;охраняемая стоянка на&nbsp;одной территории.
+          <span className="text-[#1d1d1f]/70 text-sm mt-2 block">
+            Селятино, Московская область · 30&nbsp;км от&nbsp;Москвы по&nbsp;Киевскому шоссе
           </span>
         </p>
 

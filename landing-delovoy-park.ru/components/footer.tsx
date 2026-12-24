@@ -1,10 +1,32 @@
+import Link from "next/link";
 import { LegalFooterLinks } from "@/components/legal/legal-footer-links";
 import { PUBLIC_CONTACTS } from "@/lib/public-contacts";
+
+const SECTIONS = [
+  { href: "/rental", label: "Аренда офисов в Селятино" },
+  { href: "/gazebos", label: "Беседки с мангалом" },
+  { href: "/ps-park", label: "PlayStation 5 по часам" },
+  { href: "/cafe", label: "Кафе в Селятино" },
+  { href: "/avtostoyanka", label: "Охраняемая стоянка" },
+  { href: "/parking", label: "Парковка" },
+] as const;
 
 export function Footer() {
   return (
     <footer className="bg-[#f5f5f7] px-6 py-10">
       <div className="max-w-[1200px] mx-auto flex flex-col gap-5">
+        <nav aria-label="Разделы сайта" className="flex flex-wrap gap-x-6 border-b border-black/[0.06] pb-4">
+          {SECTIONS.map(({ href, label }) => (
+            <Link
+              key={href}
+              href={href}
+              prefetch={false}
+              className="inline-block py-2 text-sm text-[#1d1d1f] hover:text-[#0071e3] transition-colors"
+            >
+              {label}
+            </Link>
+          ))}
+        </nav>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {Object.values(PUBLIC_CONTACTS).map((contact) => (
             <div key={contact.phone}>

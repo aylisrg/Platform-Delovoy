@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useSession, signOut } from "next-auth/react";
 
@@ -21,11 +21,29 @@ export function Navbar({ dark = false, action = { href: "/rental#inquiry-form", 
 }) {
   const [open, setOpen] = useState(false);
   const [userMenu, setUserMenu] = useState(false);
+  const userButtonRef = useRef<HTMLButtonElement>(null);
+  const burgerRef = useRef<HTMLButtonElement>(null);
   const { data: session, status } = useSession();
 
   const isLoggedIn = status === "authenticated" && !!session?.user;
   const isAdmin =
-    session?.user?.role === "SUPERADMIN" || session?.user?.role === "MANAGER";
+    session?.user?.role === "SUPERADMIN" ||
+    session?.user?.role === "ADMIN" ||
+    session?.user?.role === "MANAGER";
+
+  useEffect(() => {
+    if (!open && !userMenu) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      // Меню исчезает вместе с фокусом внутри него — возвращаем на кнопку.
+      (userMenu ? userButtonRef : burgerRef).current?.focus();
+      setUserMenu(false);
+      setOpen(false);
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [open, userMenu]);
+
   const mobileVisibility = collapseAt === "xl" ? "xl:hidden" : "md:hidden";
   const desktopVisibility = collapseAt === "xl" ? "hidden xl:flex" : "hidden md:flex";
 
@@ -114,7 +132,11 @@ export function Navbar({ dark = false, action = { href: "/rental#inquiry-form", 
             (isLoggedIn ? (
               <div className="relative">
                 <button
+                  ref={userButtonRef}
+                  type="button"
                   onClick={() => setUserMenu(!userMenu)}
+                  aria-expanded={userMenu}
+                  aria-controls="public-user-menu"
                   className={userBtnCls}
                 >
                   {session.user.image ? (
@@ -137,7 +159,7 @@ export function Navbar({ dark = false, action = { href: "/rental#inquiry-form", 
                       className="fixed inset-0 z-40"
                       onClick={() => setUserMenu(false)}
                     />
-                    <div className={dropdownCls}>
+                    <div id="public-user-menu" className={dropdownCls}>
                       <Link
                         href={isAdmin ? "/admin/dashboard" : "/dashboard"}
                         onClick={() => setUserMenu(false)}
@@ -163,6 +185,8 @@ export function Navbar({ dark = false, action = { href: "/rental#inquiry-form", 
         </div>
 
         <button
+          ref={burgerRef}
+          type="button"
           className={burgerCls}
           onClick={() => setOpen(!open)}
           aria-label="Меню"

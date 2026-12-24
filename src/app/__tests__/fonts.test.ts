@@ -37,8 +37,8 @@ describe("fonts — no next/font/google dependency (#495)", () => {
   });
 
   it("all referenced local font files exist on disk", () => {
+    expect(existsSync(join(FONTS_DIR, "inter-variable.woff2"))).toBe(true);
     for (const weight of ["400", "500", "600", "700"]) {
-      expect(existsSync(join(FONTS_DIR, `inter-${weight}.woff2`))).toBe(true);
       expect(existsSync(join(FONTS_DIR, `manrope-${weight}.woff2`))).toBe(true);
     }
   });
@@ -49,5 +49,12 @@ describe("fonts — no next/font/google dependency (#495)", () => {
       const { size } = statSync(join(FONTS_DIR, file));
       expect(size).toBeGreaterThan(10_000);
     }
+  });
+
+  it("шрифты предзагружаются на каждой странице и остаются лёгкими", () => {
+    const total = readdirSync(FONTS_DIR)
+      .filter((file) => file.endsWith(".woff2"))
+      .reduce((sum, file) => sum + statSync(join(FONTS_DIR, file)).size, 0);
+    expect(total).toBeLessThan(200_000);
   });
 });
