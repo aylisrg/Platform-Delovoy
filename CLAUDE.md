@@ -61,6 +61,12 @@ A manager can be assigned to multiple modules. Check via `hasModuleAccess(userId
 Middleware chain: `Rate Limit → Auth → Role → Module Access → Handler → Logging`
 
 Отзыв доступа: исключение из команды, понижение роли, снятие раздела и вливание аккаунта инкрементируют `User.sessionVersion`; полный `jwt`-callback сверяет `sv` через Redis-кэш (TTL 60 с), админка опрашивает `/api/auth/session` (`SessionWatcher`), Mini App сверяет `sv` в своём токене. `src/proxy.ts` остаётся без БД. `getUserAdminSections` — единственный источник разделов (ADMIN: гранты ∪ gazebos/ps-park/inventory). ADR `2026-10-25-team-access-notifications`.
+Сброс пароля закрывает веб-сессии целиком (claim `pwd` — отпечаток пароля).
+
+Проверка раздела — одна политика в двух формах: `requireAdminSection(session, slug)` в API и
+`requireAdminSectionPage(slug)` первой строкой серверной страницы `/admin/*`, которая сама читает БД.
+Claim `adminSections` в `proxy.ts` — только первый рубеж: он отстаёт от отзыва прав.
+Новый публичный путь в `auth.config.ts` добавляется точным совпадением, не префиксом.
 
 ---
 
@@ -85,6 +91,9 @@ DELETE /api/{module}/:id      soft delete
 GET    /api/{module}/health   module health check
 ```
 
+**Health-пробы публичные:** `/api/health` и `/api/{module}/health` отдают только статус и метрики; текст
+ошибки (в нём адрес базы) — только в журнал.
+
 **Validation:** all inputs via Zod schemas in `src/modules/{module}/validation.ts`.
 
 **Rate limits (Redis sliding window):**
@@ -95,7 +104,7 @@ GET    /api/{module}/health   module health check
 
 ---
 
-## Real module list (source of truth, as of 2026-11-09)
+## Real module list (source of truth, as of 2026-12-24)
 
 If a module is not here it does not exist.
 
@@ -103,7 +112,7 @@ If a module is not here it does not exist.
 |--------|--------|---------|
 | `auth` | ✅ | NextAuth, magic-link, providers |
 | `monitoring` | ✅ | Health checks, SystemEvent logging |
-| `notifications` | ✅ | Channel-agnostic dispatcher (`src/modules/notifications/dispatch/`), `INotificationChannel`, `ChannelRegistry`; Центр уведомлений в Mini App (`catalog.ts`, `webapp-center.ts` — персональные подписки сотрудников по типам событий); идемпотентный релиз-анонс `system.release` (`ReleaseAnnouncement`, `release-notify.ts`) — ADR `2026-08-13-miniapp-role-rebuild`; единый резолвер получателей `audience.ts`/`audience-rules.ts` (рассылка и экраны считают одной функцией, явное «выкл» сильнее любого пути), списки получателей разделов в `ModuleNotificationRecipient`, трекинг-ссылки `/r/[code]` (`NotificationLink`), пропуски доставки (`NotificationDeliverySkip`), статистика доставки и реакций `/admin/notifications/stats`, матрица «кто что получает» `/admin/notifications/matrix` — ADR `2026-10-25-team-access-notifications`; путь «по умолчанию» (`defaultEnabled` в каталоге: у ADMIN и SUPERADMIN включено всё по их разделам, события брони — и у MANAGER с разделом, сводка звонков в Telegram — суперадмину; явное «выкл» сильнее), разовый анонс команде `staff-launch-announcement.ts` (до 13.11.2026, затем удалить), еженедельные подсказки и новости бота всем пользователям с фильтром по роли/разделам (`weekly-digest.ts`, `system.weekly_digest`) — ADR `2026-11-09-staff-booking-reports-digest` |
+| `notifications` | ✅ | Channel-agnostic dispatcher (`src/modules/notifications/dispatch/`), `INotificationChannel`, `ChannelRegistry`; Центр уведомлений в Mini App (`catalog.ts`, `webapp-center.ts` — персональные подписки сотрудников по типам событий); идемпотентный релиз-анонс `system.release` (`ReleaseAnnouncement`, `release-notify.ts`) — ADR `2026-08-13-miniapp-role-rebuild`; единый резолвер получателей `audience.ts`/`audience-rules.ts` (рассылка и экраны считают одной функцией, явное «выкл» сильнее любого пути), списки получателей разделов в `ModuleNotificationRecipient`, трекинг-ссылки `/r/[code]` (`NotificationLink`), пропуски доставки (`NotificationDeliverySkip`), статистика доставки и реакций `/admin/notifications/stats`, матрица «кто что получает» `/admin/notifications/matrix` — ADR `2026-10-25-team-access-notifications`; путь «по умолчанию» (`defaultEnabled` в каталоге: у ADMIN и SUPERADMIN включено всё по их разделам, события брони — и у MANAGER с разделом, сводка звонков в Telegram — суперадмину; явное «выкл» сильнее), еженедельные подсказки и новости бота всем пользователям с фильтром по роли/разделам (`weekly-digest.ts`, `system.weekly_digest`) — ADR `2026-11-09-staff-booking-reports-digest` |
 | `gazebos` | ✅ | Gazebo bookings; публичная оферта и акцепт перед оплатой — PRD `2026-08-21` |
 | `ps-park` | ✅ | PlayStation Park bookings, веб-бронь со 100% предоплатой в ЮKassa и акцептом оферты, перенос оплаченного времени оператором. Переключатель онлайн-брони доступен суперадмину в настройках модуля. |
 | `cafe` | ✅ | Menu CRUD (+фото), заказы, гостевой QR-чекаут с онлайн-оплатой (ЮKassa, `PaymentSubjectType.ORDER`), статистика продаж — PRD `2026-07-22` |
@@ -154,6 +163,15 @@ If a module is not here it does not exist.
 нет в `ADMIN_SECTIONS` (issue #914). Заглушки в каталог не попадают
 (`sauna` — issue #915). `callbackUrl` везде нормализуется через
 `src/lib/safe-callback-url.ts`: `startsWith("/")` пропускал `//evil.com`.
+
+**SEO и карта (не модуль):** заголовки, canonical, превью и JSON-LD публичных страниц собираются только
+через `src/lib/seo/site.ts` (`pageMetadata`, `placeJsonLd`, `faqJsonLd`…) и `src/components/seo/`. Цены,
+часы и вместимость в текстах и разметке берутся из данных модуля; рейтинг и отзывы в разметку не
+пишем. Новая публичная страница добавляется в `SITEMAP_PATHS` (`src/app/sitemap.ts`). Служебные
+страницы закрываются заголовком `X-Robots-Tag` в `next.config.ts`, а не `Disallow` в `robots.txt`:
+закрытую от обхода страницу поисковик не прочитает и запрета индексации не увидит. Карта —
+`YandexMap` (`src/components/ui/`): виджет весит около 2 МБ, поэтому на телефоне грузится по кнопке,
+на компьютере — у видимой области. Шрифты в `src/app/fonts/` — урезанные наборы символов.
 
 **Integrations (not modules):**
 - `avito` → lives in `src/lib/avito/`, `src/app/api/avito/`, `src/app/admin/avito/`. Does NOT create `src/modules/avito/`. See `docs/architecture/2026-04-28-delovoy-avito-adr.md`.
@@ -251,6 +269,7 @@ TLS: `timeweb-manage` → `ops-tls-diagnose` сравнивает публичн
 - `update` block of upsert: only update descriptive fields. Never overwrite `isActive`, `createdAt`, `config` JSON, prices, or UI-editable fields.
 - No PII in orchestrated seeders (they run on every deploy). Real tenants/contracts → separate admin-only script.
 - Domain seeder = pure function `(prisma) => Promise<void>`. No `$connect/$disconnect`, no `process.exit`.
+- Справочники, которыми дальше управляет админка (беседки, столы, меню, офисы, расходы), сидер заполняет только в пустую таблицу: сверка по имени возвращала переименованное и удалённое.
 
 ### Tests (mandatory, same commit as code)
 - Framework: **Vitest** (`npm test` = `vitest run`)
@@ -261,10 +280,12 @@ TLS: `timeweb-manage` → `ops-tls-diagnose` сравнивает публичн
 - Mock DB/Redis: `vi.mock('@/lib/db')` — no real DB in unit tests
 - `npm test` must stay green after every change
 - Схема БД меняется только миграцией (`npx prisma migrate dev --create-only`), не `db push` — CI сверяет миграции со схемой
+- Новая текстовая колонка с личными данными → строка в `scripts/sanitize-dump.sql`, иначе она уйдёт в обезличенный дамп как есть
 
 ### VPS / infra facts
 - **Перед любыми инфраструктурными выводами или изменениями — получи живые факты о сервере**, не доверяй цифрам из документации (они справочные и устаревают): `timeweb-manage.yml → server-status` (фактический тариф/CPU/RAM), `ops-diagnose` (память, рестарты, OOM-события, cron, TZ), `server-logs` (контейнеры, логи).
 - Изменил тариф/топологию сервера — обнови DEPLOYMENT.md в том же PR. Автоматический синк фактов: issue #358.
+- Логи с сервера в workflow печатаем только через `scripts/mask-logs.sh`: репозиторий публичный, журнал Actions виден всем.
 
 ### Security
 - Never return passwords, tokens, or internal IDs in public API responses

@@ -7,7 +7,7 @@
 ```
 https://staging.delovoy-park.ru
   ├─ Nginx (Basic Auth, первый слой)
-  │   └─ 127.0.0.1:3001 → delovoy-staging-app
+  │   └─ 127.0.0.1:3002 → delovoy-staging-app
   │       ├─ Next.js middleware (Basic Auth, второй слой)
   │       ├─ StagingBanner — жёлтая полоса сверху
   │       └─ delovoy-staging-postgres (изолированная БД)
@@ -137,6 +137,21 @@ curl -u staging:<пароль> https://staging.delovoy-park.ru | grep -i STAGING
 
 Можно также из админки: `/admin/architect/deploy` → кнопка "Deploy to Staging"
 (требует `GITHUB_DISPATCH_TOKEN` в прод `.env`).
+
+### Перенос уже развёрнутого staging с порта 3001 на 3002
+
+Порт 3001 занимает слот `app-b` прода. Compose и vhost на сервере деплой не
+обновляет (compose копирует только bootstrap), поэтому обе правки — вручную и
+вместе: старый vhost на 3001 показал бы под staging-адресом прод.
+
+```bash
+cd /opt/delovoy-park-staging
+# положить сюда новый docker-compose.staging.yml из репозитория
+sudo install -d -o 1001 -g 1001 -m 0750 uploads uploads/cafe uploads/feedback
+sudo sed -i 's/127\.0\.0\.1:3001/127.0.0.1:3002/' /etc/nginx/sites-available/staging.delovoy-park.ru
+docker compose -f docker-compose.staging.yml up -d app
+sudo nginx -t && sudo systemctl reload nginx
+```
 
 ## 9. Troubleshooting
 

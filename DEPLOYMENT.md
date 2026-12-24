@@ -119,7 +119,7 @@ GitHub держит максимум «1 бегущий + 1 pending» ран, п
 3. **Push** — образ пушится в GitHub Container Registry (GHCR)
 4. **Deploy** — GitHub Actions по SSH:
    - Делает `docker pull` нового образа
-   - Делает **бэкап БД** (`pg_dump`)
+   - Делает **бэкап БД** (`pg_dump`) и проверяет его восстановлением
    - Запускает новый контейнер (`docker compose up -d --no-deps app`)
    - Ждёт health check (до 30 попыток по 5 сек = 2.5 мин)
 4. **Verify** — проверяет `https://delovoy-park.ru/api/health`
@@ -130,17 +130,41 @@ GitHub держит максимум «1 бегущий + 1 pending» ран, п
 
 ## Правило №4: Бэкапы автоматические
 
-- **Перед каждым деплоем** — полный дамп PostgreSQL
-- Хранение: `/opt/backups/db-YYYYMMDD-HHMMSS.sql.gz`
+- **Перед каждым деплоем** — полный дамп PostgreSQL в
+  `/opt/backups/deploy/db-<UTC-время>-<pid>.dump` (custom-формат). Дамп тут же
+  восстанавливается во временный контейнер без сети; не восстановился — деплой
+  отменён. Хранятся последние 10
+- Проверочная база живёт в RAM: tmpfs 768 МБ, лимит контейнера 1 ГБ. Замер
+  2026-12-24: база 108 МБ занимает при восстановлении ~190 МБ. Лимиты compose в
+  этот момент — ~2,6 ГБ (postgres 512, redis 128, app 1536, edge 128, bot 256,
+  autoheal 32; второй слот app ещё не поднят), вместе с проверкой ~3,6 из 3,9 ГБ.
+  Когда база перерастёт ~400 МБ, лимиты нужно пересматривать
 - **Ежедневный бэкап** — cron `30 1 * * *` UTC (04:30 MSK) запускает
   `/opt/delovoy-park/scripts/cron-backup.sh` (регистрируется автоматически
   шагом деплоя; `pg_dump` через `docker exec`, `nice/ionice`, GFS-ротация,
   S3-загрузка, запись в `BackupLog`)
-- Автоочистка: cron удаляет бэкапы старше 30 дней
+- Вместе с ним архивируются загрузки — `/opt/backups/postgres/uploads/uploads_*.tar`:
+  новый архив только при изменении файлов, хранятся последние 7
+- Автоочистка (`/opt/backups/postgres`): daily — 7 дней, weekly — 28, monthly — 90
 - Ручной бэкап:
   ```bash
   ssh deploy@VPS "docker compose -f /opt/delovoy-park/docker-compose.yml exec -T postgres pg_dump -U delovoy delovoy_park | gzip > /opt/backups/manual-$(date +%Y%m%d).sql.gz"
   ```
+
+---
+
+### Загруженные файлы
+
+Фото меню и скриншоты обращений лежат на диске сервера в
+`/var/www/delovoy/uploads` и монтируются в оба слота app как `/data/uploads`.
+Каталог создаёт `deploy.yml` с владельцем uid 1001 (пользователь приложения);
+содержимое деплой не трогает. У staging — `/opt/delovoy-park-staging/uploads`.
+
+### Логи в Actions
+
+Репозиторий публичный — логи запусков видны всем. Всё, что workflow печатает из
+логов приложения, nginx и crontab, проходит через `scripts/mask-logs.sh`
+(секреты, токены в путях, телефоны, e-mail, IP). Имена людей фильтр не узнаёт.
 
 ---
 
@@ -214,6 +238,8 @@ VPS, ни от релея, сейчас отсутствует — восста�
 graceful reload, публичная верификация, 30 с дренажа, стоп старого слота.
 Встроенный даунтайм-метр (проба каждые 2 с) валит деплой при >10 с не-200.
 Активный слот — `/opt/delovoy-park/ACTIVE_SLOT`; watchdog-скрипты slot-aware.
+Ops-workflow'ы (`run-seed`, `yookassa-smoke`, `ops-env`, `server-logs`) тоже
+работают с активным слотом. Порт staging — 3002 (3000 и 3001 заняты слотами).
 Аварийный путь: deploy.yml → Run workflow → `force_legacy_deploy=true`
 (возвращает трафик на 3000 и катит по-старому).
 
@@ -354,6 +380,9 @@ GitHub → Settings → Branches → Add rule:
 gh workflow run timeweb-provision.yml -f action=full-provision -f preset_id=2453 -f ssh_public_key="ssh-ed25519 AAAA..."
 ```
 
+Пару ключей создайте у себя (`ssh-keygen -t ed25519 -f deploy_key`): workflow
+принимает только публичный, приватный сразу кладите в секрет `VPS_SSH_KEY`.
+
 Это автоматически:
 1. Добавит SSH-ключ в Timeweb
 2. Создаст сервер (Ubuntu 24.04, 2 CPU / 4 GB RAM / 50 GB NVMe)
@@ -455,8 +484,8 @@ ssh deploy@YOUR_VPS "cd /opt/delovoy-park && \
   docker tag ghcr.io/aylisrg/platform-delovoy:PREVIOUS_SHA ghcr.io/aylisrg/platform-delovoy:latest && \
   docker compose up -d app"
 
-# 3. Если нужно откатить БД
-ssh deploy@YOUR_VPS "zcat /opt/backups/db-YYYYMMDD-HHMMSS.sql.gz | docker compose exec -T postgres psql -U delovoy delovoy_park"
+# 3. Если нужно откатить БД (скрипт сам снимет страховочный дамп и спросит подтверждение)
+ssh -t deploy@YOUR_VPS "cd /opt/delovoy-park && DB_NAME=delovoy_park bash scripts/restore-backup.sh /opt/backups/deploy/db-<время>-<pid>.dump"
 ```
 
 ---

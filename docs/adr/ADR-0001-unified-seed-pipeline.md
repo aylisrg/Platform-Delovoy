@@ -96,10 +96,7 @@ main().catch((e) => { console.error("❌ Seed failed:", e); process.exit(1); });
 |----------|---------------------------|
 | `User` (admin) | `telegramId` |
 | `Module` | `slug` |
-| `Resource` (gazebo/ps) | `(moduleSlug, name)` через find→update/create (нет составного unique в схеме) |
-| `MenuItem` | `(moduleSlug, name)` через find→create |
-| `Office` | `(building, floor, number)` |
-| `RecurringExpense` | `name` через find→create |
+| `Resource` (gazebo/ps), `MenuItem`, `Office`, `RecurringExpense` | только в пустую таблицу модуля (`seedIfEmpty`): сверка по имени возвращала переименованное и удалённое в админке |
 | `TaskBoard` | `slug` |
 | `TaskColumn` | `(boardId, sortOrder)` через find→update/create |
 | `TaskCategory` | `slug` |

@@ -146,6 +146,11 @@ docker compose exec -T postgres psql -U delovoy -c "DROP DATABASE delovoy_park_o
 
 ### 5a. Работа с `PARTIAL` бекапами
 
+**Где загруженные файлы (фото меню, скриншоты обращений)?** Не в дампе БД, а в
+`/opt/backups/postgres/uploads/uploads_<время>_<отпечаток>.tar` (последние 7 разных состояний).
+Вернуть: `sudo tar -C /var/www/delovoy/uploads -xf <архив>` — недостающие файлы появятся, одноимённые
+перезапишутся версией из архива.
+
 **Что такое PARTIAL?** `pg_dump` отработал успешно и дамп лежит локально в `/opt/backups/postgres/...`,
 но последующий `aws s3 cp` упал (сеть, квоты, креды). Такой `BackupLog` получает `status=PARTIAL`,
 поле `storagePath` указывает на локальный файл (начинается с `/`, не `s3://`), поле `error` содержит
