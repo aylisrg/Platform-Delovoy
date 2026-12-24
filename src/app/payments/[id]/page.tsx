@@ -22,6 +22,7 @@ type PublicStatus = {
     orderNumber: string;
     deliveryTo: string | null;
     items: { name: string; quantity: number }[];
+    cancelled?: true;
   } | null;
 };
 
@@ -79,6 +80,8 @@ export default function PaymentWaitPage() {
       state.status === "PARTIALLY_REFUNDED");
 
   const isCafe = state?.moduleSlug === "cafe";
+  // Предоплата игрового стола; у беседок reservationStatus тоже приходит.
+  const isPsReservation = state?.moduleSlug === "ps-park" && Boolean(state.reservationStatus);
 
   // Заказ оплачен — корзина кафе в localStorage больше не нужна. При отменённой
   // оплате ключ намеренно остаётся: клиент вернётся в меню к собранной корзине.
@@ -123,7 +126,22 @@ export default function PaymentWaitPage() {
         state.reservationStatus && !["CONFIRMED", "CHECKED_IN", "COMPLETED"].includes(state.reservationStatus) ? (
           <>
             <h1 className="mt-4 text-xl font-semibold">Оплата получена, бронь отменена</h1>
-            <p className="mt-2 text-sm text-gray-500">Первоначальное время не забронировано. Обратитесь в парк для сверки оплаты и переноса.</p>
+            {isPsReservation ? (
+              <p className="mt-2 text-sm text-gray-500">Первоначальное время не забронировано. Обратитесь в парк для сверки оплаты и переноса.</p>
+            ) : (
+              <p className="mt-2 text-sm text-gray-500">
+                Время за вами не закреплено. Если вы оплатили уже после отмены, деньги вернёт администратор:{" "}
+                <a href={`tel:${PUBLIC_CONTACTS.gazebos.phone}`} className="underline">{PUBLIC_CONTACTS.gazebos.displayPhone}</a>.
+              </p>
+            )}
+          </>
+        ) : isCafe && state.order?.cancelled ? (
+          <>
+            <h1 className="mt-4 text-xl font-semibold">Оплата получена, заказ отменён</h1>
+            <p className="mt-2 text-sm text-gray-500">
+              Заказ №{state.order.orderNumber} отменён. Деньги вернёт администратор:{" "}
+              <a href={`tel:${PUBLIC_CONTACTS.cafe.phone}`} className="underline">{PUBLIC_CONTACTS.cafe.displayPhone}</a>.
+            </p>
           </>
         ) : isCafe ? (
           <>
@@ -172,12 +190,12 @@ export default function PaymentWaitPage() {
               Бронирование подтверждено. Чек придёт на указанный контакт, подробности — в
               уведомлении.
             </p>
-            {state.reservationStatus && <p className="mt-3 text-sm text-gray-500">Для переноса обратитесь к администратору: <a href={`tel:${PUBLIC_CONTACTS["ps-park"].phone}`} className="underline">{PUBLIC_CONTACTS["ps-park"].displayPhone}</a> или <a href="mailto:info@delovoy-park.ru" className="underline">info@delovoy-park.ru</a>. Сохраните эту страницу оплаты.</p>}
+            {isPsReservation && <p className="mt-3 text-sm text-gray-500">Для переноса обратитесь к администратору: <a href={`tel:${PUBLIC_CONTACTS["ps-park"].phone}`} className="underline">{PUBLIC_CONTACTS["ps-park"].displayPhone}</a> или <a href="mailto:info@delovoy-park.ru" className="underline">info@delovoy-park.ru</a>. Сохраните эту страницу оплаты.</p>}
             <Link
-              href={state.reservationStatus ? "/ps-park" : "/dashboard"}
+              href={isPsReservation ? "/ps-park" : "/dashboard"}
               className="mt-6 rounded-xl bg-emerald-600 px-6 py-3 text-sm font-medium text-white hover:bg-emerald-700"
             >
-              {state.reservationStatus ? "Вернуться в Плей Парк" : "Мои бронирования"}
+              {isPsReservation ? "Вернуться в Плей Парк" : "Мои бронирования"}
             </Link>
           </>
         )
@@ -201,10 +219,12 @@ export default function PaymentWaitPage() {
             <div className="text-5xl">😔</div>
             <h1 className="mt-4 text-xl font-semibold">Оплата не прошла</h1>
             <p className="mt-2 text-sm text-gray-500">
-              Бронирование не подтверждено — слот освобождён. Попробуйте забронировать ещё раз.
+              {state.moduleSlug === "gazebos" && state.reservationStatus && !["CANCELLED", "NO_SHOW"].includes(state.reservationStatus)
+                ? "Деньги по этой ссылке не списаны. Сама бронь не отменена."
+                : "Бронирование не подтверждено — слот освобождён. Попробуйте забронировать ещё раз."}
             </p>
             <Link
-              href={state.reservationStatus ? "/ps-park" : "/gazebos"}
+              href={isPsReservation ? "/ps-park" : "/gazebos"}
               className="mt-6 rounded-xl bg-emerald-600 px-6 py-3 text-sm font-medium text-white hover:bg-emerald-700"
             >
               К бронированию

@@ -68,7 +68,7 @@ export async function POST(
       const status =
         error.code === "BOOKING_NOT_FOUND"
           ? 404
-          : error.code === "SLOT_TAKEN" || error.code === "ALREADY_RESTORED"
+          : ["SLOT_TAKEN", "ALREADY_RESTORED", "ACTIVE_SUBSCRIPTION_EXISTS"].includes(error.code)
             ? 409
             : 422;
       return apiError(error.code, error.message, status, error.metadata);

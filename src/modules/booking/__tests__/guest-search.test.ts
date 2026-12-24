@@ -22,7 +22,7 @@ describe("searchGuestsByPhone (issue #666)", () => {
         where: expect.objectContaining({
           moduleSlug: "gazebos",
           deletedAt: null,
-          clientPhone: { contains: "999" },
+          OR: [{ clientPhone: { contains: "999" } }, { user: { phone: { contains: "999" } } }],
         }),
       })
     );
@@ -48,6 +48,34 @@ describe("searchGuestsByPhone (issue #666)", () => {
     const result = await searchGuestsByPhone("gazebos", "999");
 
     expect(result).toEqual([]);
+  });
+
+  it("находит гостя, забронировавшего из кабинета или бота, — имя и телефон в учётной записи", async () => {
+    mockFindMany.mockResolvedValue([
+      {
+        clientName: null,
+        clientPhone: null,
+        createdAt: new Date(),
+        user: { name: "Мария", phone: "+79991112233" },
+      },
+    ]);
+
+    const result = await searchGuestsByPhone("gazebos", "999");
+
+    expect(result).toEqual([{ name: "Мария", phone: "+79991112233" }]);
+  });
+
+  it("не предлагает телефон брони, если совпал только телефон учётной записи", async () => {
+    mockFindMany.mockResolvedValue([
+      {
+        clientName: "Друг Марии",
+        clientPhone: "+78880001122",
+        createdAt: new Date(),
+        user: { name: "Мария", phone: "+79991112233" },
+      },
+    ]);
+
+    expect(await searchGuestsByPhone("gazebos", "999")).toEqual([]);
   });
 
   it("ограничивает выдачу 8 гостями", async () => {

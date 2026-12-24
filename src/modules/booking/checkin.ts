@@ -34,6 +34,7 @@ export async function findAutoNoShowCandidates(
   const bookings = await prisma.booking.findMany({
     where: {
       moduleSlug,
+      deletedAt: null,
       status: "CONFIRMED",
       startTime: { lte: cutoffTime },
     },

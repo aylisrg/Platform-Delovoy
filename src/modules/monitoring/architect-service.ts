@@ -1,6 +1,8 @@
 import { prisma } from "@/lib/db";
 import { redis, redisAvailable } from "@/lib/redis";
 import { logAudit, log } from "@/lib/logger";
+import { toISODate } from "@/lib/format";
+import { moscowDayRange } from "@/lib/moscow-day-range";
 import { getEventStats } from "./service";
 import type {
   HealthStatus,
@@ -24,9 +26,52 @@ export class ArchitectError extends Error {
 
 // ─── System Map ──────────────────────────────────────────────────────────────
 
+// Эти проверки закрыты сессией: запрос сервера к самому себе получал 401, и
+// работающий модуль показывался недоступным. Спрашиваем их напрямую.
+const PRIVATE_HEALTH: Record<string, () => Promise<unknown>> = {
+  management: async () => (await import("@/modules/management/service")).getHealth(),
+  sauna: async () => (await import("@/modules/sauna/health")).getSaunaHealth(),
+  telephony: async () => (await import("@/modules/telephony/service")).getTelephonyHealth(),
+  payments: async () => {
+    const res = await (await import("@/app/api/payments/health/route")).GET();
+    if (!res.ok) throw new Error(`payments health: ${res.status}`);
+    return res.json();
+  },
+};
+
+/** Форматы проб разные: с обёрткой `data` и без, `healthy`, `ok` или `ok: true`. */
+function parseHealth(body: unknown): { status: HealthStatus; metrics: Record<string, unknown> } {
+  const root = (body ?? {}) as Record<string, unknown>;
+  const data = (root.data ?? root) as Record<string, unknown>;
+  const raw = data.status ?? (data.ok === true ? "ok" : undefined);
+  const status: HealthStatus =
+    raw === "healthy" || raw === "ok"
+      ? "healthy"
+      : raw === "degraded" || raw === "stub"
+        ? "degraded"
+        : "unhealthy";
+  // Карточка печатает значения строкой: вложенный { status } показываем его статусом.
+  const metrics = Object.fromEntries(
+    Object.entries({ ...(data.checks as object), ...(data.metrics as object) }).map(([key, value]) => [
+      key,
+      value && typeof value === "object" ? ((value as { status?: unknown }).status ?? JSON.stringify(value)) : value,
+    ])
+  );
+  return { status, metrics };
+}
+
 async function fetchModuleHealth(
   slug: string
 ): Promise<{ status: HealthStatus; metrics: Record<string, unknown> }> {
+  const direct = PRIVATE_HEALTH[slug];
+  if (direct) {
+    try {
+      return parseHealth(await direct());
+    } catch {
+      return { status: "unhealthy", metrics: {} };
+    }
+  }
+
   const baseUrl = process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000";
   try {
     const res = await fetch(`${baseUrl}/api/${slug}/health`, {
@@ -36,24 +81,7 @@ async function fetchModuleHealth(
     if (!res.ok) {
       return { status: "unhealthy", metrics: { httpStatus: res.status } };
     }
-    const body = (await res.json()) as {
-      data?: { status?: string; checks?: Record<string, unknown> };
-    };
-    const data = body.data ?? {};
-    const rawStatus = data.status as string | undefined;
-    const status: HealthStatus =
-      rawStatus === "healthy"
-        ? "healthy"
-        : rawStatus === "degraded"
-          ? "degraded"
-          : "unhealthy";
-    const metrics: Record<string, unknown> = {};
-    if (data.checks) {
-      for (const [k, v] of Object.entries(data.checks)) {
-        metrics[k] = v;
-      }
-    }
-    return { status, metrics };
+    return parseHealth(await res.json());
   } catch {
     return { status: "offline", metrics: {} };
   }
@@ -148,23 +176,23 @@ export async function getSystemMap(): Promise<ModuleMapEntry[]> {
 
 // ─── Analytics ───────────────────────────────────────────────────────────────
 
+function addDays(date: Date, days: number): Date {
+  return new Date(date.getTime() + days * 86_400_000);
+}
+
 export async function getAggregateAnalytics(
   filter: AnalyticsFilter = {}
 ): Promise<AggregateAnalytics> {
   const now = new Date();
 
-  const todayStart = new Date(now);
-  todayStart.setHours(0, 0, 0, 0);
-
-  const weekStart = new Date(now);
-  weekStart.setDate(weekStart.getDate() - 7);
-  weekStart.setHours(0, 0, 0, 0);
-
-  const dateFrom = filter.dateFrom ? new Date(filter.dateFrom) : weekStart;
-  const dateTo = filter.dateTo ? new Date(filter.dateTo) : now;
-
-  const in30Days = new Date(now);
-  in30Days.setDate(in30Days.getDate() + 30);
+  // Сутки московские. `Booking.date` и `endDate` — календарные даты полуночью
+  // UTC, `Order.createdAt` — момент времени: границы у них разные.
+  const today = toISODate(now);
+  const todayDate = new Date(today);
+  const tomorrowDate = addDays(todayDate, 1);
+  const weekAgoDate = addDays(todayDate, -7);
+  const todayMoments = moscowDayRange(today);
+  const weekMoments = moscowDayRange(toISODate(weekAgoDate));
 
   const [
     bookingsTodayTotal,
@@ -181,35 +209,43 @@ export async function getAggregateAnalytics(
   ] = await Promise.all([
     prisma.booking.count({
       where: {
-        date: { gte: todayStart },
+        date: { gte: todayDate, lt: tomorrowDate },
         status: { not: "CANCELLED" },
+        deletedAt: null,
       },
     }),
     prisma.booking.groupBy({
       by: ["moduleSlug"],
       where: {
-        date: { gte: dateFrom, lte: dateTo },
+        date: {
+          gte: filter.dateFrom ? new Date(filter.dateFrom) : weekAgoDate,
+          lt: filter.dateTo ? addDays(new Date(filter.dateTo), 1) : tomorrowDate,
+        },
         status: { not: "CANCELLED" },
+        deletedAt: null,
       },
       _count: { id: true },
     }),
     prisma.order.count({
       where: {
-        createdAt: { gte: todayStart },
+        createdAt: todayMoments,
         status: { not: "CANCELLED" },
+        deletedAt: null,
       },
     }),
     prisma.order.aggregate({
       where: {
-        createdAt: { gte: todayStart },
+        createdAt: todayMoments,
         status: { not: "CANCELLED" },
+        deletedAt: null,
       },
       _sum: { totalAmount: true },
     }),
     prisma.order.aggregate({
       where: {
-        createdAt: { gte: weekStart },
+        createdAt: weekMoments,
         status: { not: "CANCELLED" },
+        deletedAt: null,
       },
       _sum: { totalAmount: true },
     }),
@@ -225,7 +261,7 @@ export async function getAggregateAnalytics(
     prisma.rentalContract.count({
       where: {
         status: { in: ["ACTIVE", "EXPIRING"] },
-        endDate: { gte: now, lte: in30Days },
+        endDate: { gte: todayDate, lte: addDays(todayDate, 30) },
       },
     }),
     getEventStats(),
@@ -275,14 +311,7 @@ export async function getPaginatedAuditLogs(
     ...(userId && { userId }),
     ...(entity && { entity }),
     ...(action && { action: { contains: action } }),
-    ...(dateFrom || dateTo
-      ? {
-          createdAt: {
-            ...(dateFrom && { gte: new Date(dateFrom) }),
-            ...(dateTo && { lte: new Date(dateTo + "T23:59:59.999Z") }),
-          },
-        }
-      : {}),
+    ...((dateFrom || dateTo) && { createdAt: moscowDayRange(dateFrom, dateTo) }),
   };
 
   const [rawLogs, total] = await Promise.all([

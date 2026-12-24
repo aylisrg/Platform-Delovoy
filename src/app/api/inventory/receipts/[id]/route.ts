@@ -3,36 +3,24 @@ import { auth } from "@/lib/auth";
 import {
   apiResponse,
   apiUnauthorized,
-  apiForbidden,
   apiNotFound,
   apiValidationError,
   apiError,
   apiServerError,
+  requireAdminSection,
 } from "@/lib/api-response";
 import { prisma } from "@/lib/db";
 import { logAudit } from "@/lib/logger";
 import { authorizeSuperadminDeletion, logDeletion } from "@/lib/deletion";
-import { hasModuleAccess } from "@/lib/permissions";
 import { updateReceipt, deleteReceipt } from "@/modules/inventory/stock";
 import { InventoryError } from "@/modules/inventory/errors";
 import { updateReceiptSchema } from "@/modules/inventory/validation";
-
-const INVENTORY_MODULE_SLUGS = ["cafe", "bbq", "ps-park"] as const;
-
-async function managerHasInventoryAccess(userId: string): Promise<boolean> {
-  for (const slug of INVENTORY_MODULE_SLUGS) {
-    if (await hasModuleAccess(userId, slug)) return true;
-  }
-  return false;
-}
 
 /**
  * PATCH /api/inventory/receipts/:id — edit a legacy RECEIPT/INITIAL transaction.
  * Body: { quantity?, receivedAt? (YYYY-MM-DD), note? }
  *
- * Roles:
- *  - SUPERADMIN / ADMIN: always allowed
- *  - MANAGER: requires module access on at least one inventory module
+ * Доступ — раздел «Склад».
  */
 export async function PATCH(
   request: NextRequest,
@@ -41,14 +29,8 @@ export async function PATCH(
   try {
     const session = await auth();
     if (!session?.user?.id) return apiUnauthorized();
-    const { role } = session.user;
-    if (role !== "SUPERADMIN" && role !== "ADMIN" && role !== "MANAGER") {
-      return apiForbidden();
-    }
-    if (role === "MANAGER") {
-      const allowed = await managerHasInventoryAccess(session.user.id);
-      if (!allowed) return apiForbidden();
-    }
+    const denied = await requireAdminSection(session, "inventory");
+    if (denied) return denied;
 
     const { id } = await params;
 

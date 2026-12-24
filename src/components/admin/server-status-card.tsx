@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useVisiblePolling } from "@/hooks/use-visible-polling";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import type {
@@ -81,38 +82,40 @@ export function ServerStatusCard() {
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [shown, setShown] = useState(false);
+
+  // На дашборде карточка лежит в свёрнутом <details>: пока его не раскрыли,
+  // проверять сервер каждые 30 секунд не для кого.
   useEffect(() => {
-    let cancelled = false;
-
-    async function load() {
-      try {
-        const res = await fetch("/api/system/status", { cache: "no-store" });
-        const body = await res.json();
-        if (cancelled) return;
-        if (!res.ok || !body?.success) {
-          setError(body?.error?.message ?? "Не удалось получить статус");
-          return;
-        }
-        setData(body.data as SystemStatusReport);
-        setError(null);
-      } catch (err) {
-        if (cancelled) return;
-        setError(err instanceof Error ? err.message : "Сетевая ошибка");
-      } finally {
-        if (!cancelled) setIsLoading(false);
-      }
-    }
-
-    load();
-    const interval = setInterval(load, POLL_INTERVAL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(interval);
-    };
+    const details = rootRef.current?.closest("details");
+    const sync = () => setShown(!details || details.open);
+    sync();
+    details?.addEventListener("toggle", sync);
+    return () => details?.removeEventListener("toggle", sync);
   }, []);
 
+  const load = useCallback(async () => {
+    try {
+      const res = await fetch("/api/system/status", { cache: "no-store" });
+      const body = await res.json();
+      if (!res.ok || !body?.success) {
+        setError(body?.error?.message ?? "Не удалось получить статус");
+        return;
+      }
+      setData(body.data as SystemStatusReport);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Сетевая ошибка");
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+  useVisiblePolling(load, POLL_INTERVAL_MS, shown);
+
   return (
-    <Card className="lg:col-span-2">
+    <div ref={rootRef} className="lg:col-span-2">
+    <Card>
       <CardHeader>
         <div className="flex items-center justify-between">
           <div>
@@ -131,8 +134,11 @@ export function ServerStatusCard() {
         </div>
       </CardHeader>
       <CardContent>
-        {error && !data && (
-          <p className="text-sm text-red-600">Ошибка: {error}</p>
+        {error && (
+          <p role="alert" className="mb-2 text-sm text-red-600">
+            Ошибка: {error}
+            {data && " — ниже последние полученные данные"}
+          </p>
         )}
         {data && (
           <>
@@ -175,5 +181,6 @@ export function ServerStatusCard() {
         )}
       </CardContent>
     </Card>
+    </div>
   );
 }

@@ -183,7 +183,9 @@ export const NOTIFICATION_CATALOG: ManagedCategory[] = [
     label: "Аренда",
     description: "Договоры и заявки на офисы",
     icon: "building",
-    sections: ["rental"],
+    // Событие проверяется по разделу своего парка: договор «НеДелового» видит
+    // только тот, кому этот раздел выдан явно.
+    sections: ["rental", "nedelovoy"],
     events: [
       {
         eventType: "contract.created",
@@ -291,9 +293,9 @@ export const EVENT_MODULE_CONTEXTS: Record<string, Array<string | null>> = {
   "booking.ending_soon": ["gazebos", "ps-park"],
   "order.placed": ["cafe"],
   "order.cancelled": ["cafe"],
-  "contract.created": ["rental"],
-  "contract.expiring": ["rental"],
-  "inquiry.created": ["rental-inquiry"],
+  "contract.created": ["rental", "nedelovoy"],
+  "contract.expiring": ["rental", "nedelovoy"],
+  "inquiry.created": ["rental-inquiry", "nedelovoy"],
   "payment.succeeded": ["gazebos", "ps-park", "cafe"],
   "payment.refund.succeeded": ["gazebos", "ps-park", "cafe"],
   "avito.lead.new": ["gazebos", "ps-park", null],

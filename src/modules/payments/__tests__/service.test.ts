@@ -7,7 +7,7 @@ vi.mock("@/modules/notifications/queue", () => ({
 
 
 vi.mock("@/modules/inventory/service", () => ({
-  saleBookingItems: vi.fn().mockResolvedValue(undefined),
+  sellAvailableBookingItems: vi.fn().mockResolvedValue([]),
 }));
 
 vi.mock("@/lib/logger", () => ({
@@ -29,6 +29,8 @@ vi.mock("@/lib/yookassa/client", async (importOriginal) => {
     getPayment: vi.fn(),
     cancelPayment: vi.fn(),
     createRefund: vi.fn(),
+    getRefund: vi.fn(),
+    listPaymentRefunds: vi.fn(),
   };
 });
 
@@ -50,6 +52,8 @@ vi.mock("@/lib/db", () => ({
       updateMany: vi.fn(),
       findUnique: vi.fn(),
       findUniqueOrThrow: vi.fn(),
+      findFirst: vi.fn(),
+      findMany: vi.fn(),
     },
     booking: {
       findUnique: vi.fn(),
@@ -83,6 +87,7 @@ vi.mock("@/lib/db", () => ({
 import { prisma } from "@/lib/db";
 import { createPayment as yooCreate, getPayment as yooGet, createRefund as yooRefund, isYooKassaConfigured, YooKassaError } from "@/lib/yookassa/client";
 import { enqueueNotification } from "@/modules/notifications/queue";
+import { log } from "@/lib/logger";
 import {
   createOnlinePayment,
   syncPaymentByProviderId,
@@ -140,6 +145,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(isYooKassaConfigured).mockReturnValue(true);
   vi.mocked(prisma.productEvent.findFirst).mockResolvedValue(null);
+  vi.mocked(prisma.payment.findFirst).mockResolvedValue(null);
+  vi.mocked(prisma.paymentRefund.findFirst).mockResolvedValue(null);
+  vi.mocked(prisma.paymentRefund.updateMany).mockResolvedValue({ count: 1 });
   delete process.env.YOOKASSA_RECEIPTS_ENABLED;
   delete process.env.YOOKASSA_VAT_CODE;
 });
@@ -435,6 +443,36 @@ describe("syncPaymentByProviderId (вебхук с re-fetch)", () => {
         data: expect.objectContaining({ status: "CANCELLED" }),
       })
     );
+  });
+
+  it("canceled при живом втором платеже: клиенту не пишем «оформите бронь заново»", async () => {
+    vi.mocked(prisma.payment.findUnique).mockResolvedValue(paymentRow());
+    vi.mocked(yooGet).mockResolvedValue({ ...remoteSucceeded, status: "canceled", paid: false } as never);
+    vi.mocked(prisma.payment.updateMany).mockResolvedValue({ count: 1 });
+    vi.mocked(prisma.payment.findUniqueOrThrow).mockResolvedValue(paymentRow({ status: "CANCELED" }));
+    vi.mocked(prisma.booking.findUnique).mockResolvedValue({ id: "book1", moduleSlug: "gazebos", status: "PENDING" } as never);
+    vi.mocked(prisma.payment.findFirst).mockResolvedValue({ id: "pay2" } as never);
+
+    await syncPaymentByProviderId("yk1");
+
+    expect(prisma.booking.updateMany).not.toHaveBeenCalled();
+    expect(enqueueNotification).not.toHaveBeenCalled();
+  });
+
+  it("succeeded по удалённой брони: смена видит «оплата по отменённой», а не «подтверждена»", async () => {
+    vi.mocked(prisma.payment.findUnique).mockResolvedValue(paymentRow());
+    vi.mocked(yooGet).mockResolvedValue(remoteSucceeded as never);
+    vi.mocked(prisma.payment.updateMany).mockResolvedValue({ count: 1 });
+    vi.mocked(prisma.payment.findUniqueOrThrow).mockResolvedValue(paymentRow({ status: "SUCCEEDED" }));
+    vi.mocked(prisma.booking.findUnique).mockResolvedValue({
+      id: "book1", moduleSlug: "gazebos", status: "PENDING", deletedAt: new Date(), metadata: {},
+    } as never);
+
+    await syncPaymentByProviderId("yk1");
+
+    expect(vi.mocked(enqueueNotification).mock.calls.map(([event]) => [event.type, event.data.bookingStatus]))
+      .toEqual([["payment.succeeded", "CANCELLED"]]);
+    expect(log.critical).toHaveBeenCalledTimes(1);
   });
 
   describe("уведомление об отмене неоплаченной брони", () => {
@@ -750,9 +788,51 @@ describe("refundPayment", () => {
     await expect(
       refundPayment("pay1", { reason: "тест", performedById: "admin1", performedByName: "Admin" })
     ).rejects.toMatchObject({ code: "REFUND_INSUFFICIENT_FUNDS" });
-    expect(prisma.paymentRefund.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { status: "canceled" } })
+    expect(prisma.paymentRefund.updateMany).toHaveBeenCalledWith({
+      where: { id: "ref1", status: "pending" },
+      data: { status: "canceled" },
+    });
+  });
+
+  it("чек возврата предоплаты сохраняет признак расчёта продажи", async () => {
+    process.env.YOOKASSA_RECEIPTS_ENABLED = "true";
+    vi.mocked(prisma.payment.findUnique).mockResolvedValue(
+      paymentRow({
+        status: "SUCCEEDED",
+        metadata: {
+          vatCode: 7,
+          receiptItems: [
+            { description: "Аренда беседки", amount: "1500.00", quantity: 1, paymentMode: "full_prepayment" },
+          ],
+        } as never,
+      })
     );
+    vi.mocked(prisma.paymentRefund.create).mockResolvedValue({ id: "ref1", amount: 1500 } as never);
+    vi.mocked(yooRefund).mockResolvedValue({
+      id: "ykref1", status: "pending", amount: { value: "1500.00", currency: "RUB" }, payment_id: "yk1",
+    } as never);
+
+    await refundPayment("pay1", { reason: "тест", performedById: "admin1", performedByName: "Admin" });
+
+    expect(vi.mocked(yooRefund).mock.calls[0][0].receipt?.items[0].payment_mode).toBe("full_prepayment");
+  });
+
+  it.each([
+    ["беседка", "gazebos", {}],
+    ["счёт сессии Плей Парка", "ps-park", {}],
+  ])("%s: возврат уменьшает оплаченную сумму брони", async (_name, moduleSlug, metadata) => {
+    vi.mocked(prisma.paymentRefund.findUniqueOrThrow).mockResolvedValue({ id: "ref1", amount: 1500, paymentId: "pay1" } as never);
+    vi.mocked(prisma.payment.findUniqueOrThrow).mockResolvedValue(paymentRow({ moduleSlug, status: "SUCCEEDED" }));
+    vi.mocked(prisma.booking.findUnique).mockResolvedValue({
+      id: "book1", moduleSlug, metadata: { ...metadata, onlinePaidAmount: "1500.00", totalPrice: "1500.00" },
+    } as never);
+
+    await finalizeRefund("ref1");
+
+    expect(prisma.booking.update).toHaveBeenCalledExactlyOnceWith({
+      where: { id: "book1" },
+      data: { metadata: { onlinePaidAmount: "0.00", totalPrice: "1500.00" } },
+    });
   });
 });
 
@@ -818,7 +898,7 @@ describe("autoRefundOnCancellation (политика владельца)", () =>
     vi.mocked(prisma.payment.findFirst).mockResolvedValue(paymentRow({ status: "SUCCEEDED" }));
     vi.mocked(prisma.payment.findUnique).mockResolvedValue(paymentRow({ status: "SUCCEEDED" }));
     vi.mocked(prisma.paymentRefund.create).mockResolvedValue({ id: "ref1" } as never);
-    vi.mocked(yooRefund).mockRejectedValue(new YooKassaError("internal_server_error", "boom", 500));
+    vi.mocked(yooRefund).mockRejectedValue(new YooKassaError("invalid_request", "boom", 400));
 
     const result = await autoRefundOnCancellation({
       subjectType: "BOOKING",
@@ -826,6 +906,21 @@ describe("autoRefundOnCancellation (политика владельца)", () =>
       trigger: "park_cancellation",
     });
     expect(result).toEqual({ refunded: false, reason: "refund_failed" });
+  });
+
+  it("5xx провайдера — это не отказ: возврат в обработке, его доведёт сверка", async () => {
+    vi.mocked(prisma.payment.findFirst).mockResolvedValue(paymentRow({ status: "SUCCEEDED" }));
+    vi.mocked(prisma.payment.findUnique).mockResolvedValue(paymentRow({ status: "SUCCEEDED" }));
+    vi.mocked(prisma.paymentRefund.create).mockResolvedValue({ id: "ref1" } as never);
+    vi.mocked(yooRefund).mockRejectedValue(new YooKassaError("internal_server_error", "boom", 500));
+
+    const result = await autoRefundOnCancellation({
+      subjectType: "BOOKING",
+      subjectId: "book1",
+      trigger: "park_cancellation",
+    });
+    expect(result).toMatchObject({ refunded: true, refundId: "ref1" });
+    expect(prisma.paymentRefund.updateMany).not.toHaveBeenCalled();
   });
 });
 
@@ -952,6 +1047,22 @@ describe("getPublicPaymentStatus — payload для страницы ожида�
     });
   });
 
+  it.each([
+    ["CANCELLED", true],
+    ["DELIVERED", undefined],
+  ])("оплаченный заказ в статусе %s: признак отмены — %s", async (status, cancelled) => {
+    vi.mocked(prisma.payment.findUnique).mockResolvedValue({
+      id: "pay1", status: "SUCCEEDED", confirmationUrl: null, moduleSlug: "cafe",
+      subjectType: "ORDER", subjectId: "order1xyz",
+    } as never);
+    vi.mocked(prisma.order.findUnique).mockResolvedValue({
+      id: "order1xyz", status, deliveryTo: null, items: [],
+    } as never);
+
+    expect((await getPublicPaymentStatus("pay1"))?.order?.cancelled).toBe(cancelled);
+    expect(vi.mocked(prisma.order.findUnique).mock.calls[0][0].select).toMatchObject({ status: true });
+  });
+
   it("BOOKING: order = null, к таблице заказов не обращается", async () => {
     vi.mocked(prisma.payment.findUnique).mockResolvedValue({
       id: "pay1",
@@ -968,6 +1079,29 @@ describe("getPublicPaymentStatus — payload для страницы ожида�
     expect(status?.moduleSlug).toBe("gazebos");
     expect(status?.confirmationUrl).toBe("https://yookassa.example/pay");
     expect(prisma.order.findUnique).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["отменена", { status: "CANCELLED", deletedAt: null }, "CANCELLED"],
+    ["удалена до оплаты", { status: "PENDING", deletedAt: new Date() }, "CANCELLED"],
+    ["подтверждена", { status: "CONFIRMED", deletedAt: null }, "CONFIRMED"],
+  ])("оплаченная беседка: бронь %s — страница узнаёт об этом", async (_name, booking, expected) => {
+    vi.mocked(prisma.payment.findUnique).mockResolvedValue({
+      id: "pay1", status: "SUCCEEDED", confirmationUrl: null, moduleSlug: "gazebos",
+      subjectType: "BOOKING", subjectId: "book1", metadata: null,
+    } as never);
+    vi.mocked(prisma.booking.findUnique).mockResolvedValue(booking as never);
+
+    expect((await getPublicPaymentStatus("pay1"))?.reservationStatus).toBe(expected);
+  });
+
+  it("счёт сессии Плей Парка бронь не подтверждает — статуса брони в ответе нет", async () => {
+    vi.mocked(prisma.payment.findUnique).mockResolvedValue({
+      id: "pay1", status: "SUCCEEDED", confirmationUrl: null, moduleSlug: "ps-park",
+      subjectType: "BOOKING", subjectId: "book1", metadata: null,
+    } as never);
+
+    expect(await getPublicPaymentStatus("pay1")).not.toHaveProperty("reservationStatus");
   });
 });
 
@@ -1011,7 +1145,7 @@ describe("активация абонемента по оплате", () => {
     );
   });
 
-  it("при существующем ACTIVE-абонементе активация не выполняется, пишется CRITICAL", async () => {
+  it("при существующем ACTIVE-абонементе активация не выполняется: деньги в леджере, CRITICAL в Telegram", async () => {
     vi.mocked(prisma.payment.findUnique).mockResolvedValue(
       paymentRow({ subjectType: "SUBSCRIPTION", subjectId: "sub1", moduleSlug: "ps-park" })
     );
@@ -1031,12 +1165,50 @@ describe("активация абонемента по оплате", () => {
 
     await syncPaymentByProviderId("yk1");
 
-    expect(prisma.subscription.updateMany).not.toHaveBeenCalled();
-    expect(prisma.systemEvent.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ level: "CRITICAL" }),
-      })
+    expect(prisma.subscription.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: { status: "ACTIVE" } })
     );
+    expect(prisma.subscriptionTransaction.create).not.toHaveBeenCalled();
+    expect(prisma.financialTransaction.create).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ data: expect.objectContaining({ type: "ONLINE_PAYMENT", totalAmount: 1500 }) })
+    );
+    // log.critical — единственный уровень, который уходит в Telegram.
+    expect(log.critical).toHaveBeenCalledExactlyOnceWith(
+      "payments",
+      expect.stringContaining("pay1"),
+      expect.objectContaining({ paymentId: "pay1", subscriptionId: "sub1" })
+    );
+  });
+
+  it("просроченный, но не пересчитанный абонемент активации не мешает", async () => {
+    vi.mocked(prisma.payment.findUnique).mockResolvedValue(
+      paymentRow({ subjectType: "SUBSCRIPTION", subjectId: "sub1", moduleSlug: "ps-park" })
+    );
+    vi.mocked(yooGet).mockResolvedValue(remoteSucceeded as never);
+    vi.mocked(prisma.payment.updateMany).mockResolvedValue({ count: 1 });
+    vi.mocked(prisma.payment.findUniqueOrThrow).mockResolvedValue(
+      paymentRow({ subjectType: "SUBSCRIPTION", subjectId: "sub1", moduleSlug: "ps-park", status: "SUCCEEDED" })
+    );
+    let newStatus = "PENDING_PAYMENT";
+    let staleStatus = "ACTIVE";
+    vi.mocked(prisma.subscription.findUnique).mockImplementation((async () => ({
+      id: "sub1", userId: "user1", moduleSlug: "ps-park", status: newStatus, totalHours: 10,
+    })) as never);
+    vi.mocked(prisma.subscription.findFirst).mockImplementation((async () =>
+      staleStatus === "ACTIVE" ? { id: "sub-stale" } : null) as never);
+    vi.mocked(prisma.subscription.updateMany).mockImplementation((async (args: {
+      where: { validTo?: unknown }; data: { status: string };
+    }) => {
+      if (args.where.validTo) staleStatus = args.data.status;
+      if (args.data.status === "ACTIVE") newStatus = "ACTIVE";
+      return { count: 1 };
+    }) as never);
+
+    await syncPaymentByProviderId("yk1");
+
+    expect(staleStatus).toBe("EXPIRED");
+    expect(newStatus).toBe("ACTIVE");
+    expect(log.critical).not.toHaveBeenCalled();
   });
 });
 

@@ -384,3 +384,71 @@ describe("handleAuthContact", () => {
     ).toBe(true);
   });
 });
+
+describe("handleAuthContact — номер уже числится за другим аккаунтом", () => {
+  /** Прогоняет вход; findFirst отвечает по порядку: telegramId, phoneNormalized, phone. */
+  async function signIn(found: [unknown, unknown, unknown], existing: Record<string, unknown> = {}) {
+    const ctx = makeCtx({
+      message: { contact: { phone_number: "+79001234567", user_id: 12345 } },
+    });
+    mockRedis.get.mockReset();
+    mockRedis.get.mockResolvedValue(
+      JSON.stringify({ status: "PENDING", createdAt: new Date().toISOString() })
+    );
+    mockRedis.get.mockResolvedValueOnce("longLongLongTokenValueXXX");
+
+    const findFirst = vi.fn();
+    for (const row of found) findFirst.mockResolvedValueOnce(row);
+    const user = {
+      findFirst,
+      findUnique: vi.fn().mockResolvedValue({
+        telegramId: "12345",
+        phone: null,
+        phoneNormalized: null,
+        name: "Иван",
+        ...existing,
+      }),
+      create: vi.fn().mockResolvedValue({ id: "created", role: "USER" }),
+      update: vi.fn().mockResolvedValue({}),
+    };
+    vi.mocked(prisma.$transaction).mockImplementationOnce((async (fn: (tx: unknown) => unknown) =>
+      fn({
+        user,
+        userNotificationChannel: { upsert: vi.fn() },
+        account: { upsert: vi.fn() },
+      })) as never);
+    await handleAuthContact(ctx as never);
+    return { user, reply: ctx.reply };
+  }
+
+  it("номер вписан в чужой кабинет без проверки → отдельный аккаунт, а не вход в чужой", async () => {
+    const { user, reply } = await signIn([null, null, { id: "stranger" }]);
+
+    expect(user.create.mock.calls[0][0].data).toMatchObject({
+      telegramId: "12345",
+      phone: null, // phone уникален: повторная запись роняла вход целиком
+      phoneNormalized: "+79001234567",
+    });
+    expect(user.update).not.toHaveBeenCalled();
+    expect(mockAutoMerge).not.toHaveBeenCalled();
+    expect(reply).toHaveBeenCalledWith(expect.stringContaining("Вход подтверждён"), expect.any(Object));
+  });
+
+  it("свободный номер по-прежнему пишется в оба поля", async () => {
+    const { user } = await signIn([null, null, null]);
+    expect(user.create.mock.calls[0][0].data).toMatchObject({
+      phone: "+79001234567",
+      phoneNormalized: "+79001234567",
+    });
+  });
+
+  it("номер другого аккаунта не дописывается до слияния", async () => {
+    const other = { id: "phone-bound", role: "USER", name: null };
+    const { user } = await signIn([{ id: "tg-bound", role: "USER", name: null }, other, other]);
+
+    const { data } = user.update.mock.calls[0][0];
+    expect(data).not.toHaveProperty("phone");
+    expect(data).not.toHaveProperty("phoneNormalized");
+    expect(mockAutoMerge).toHaveBeenCalled();
+  });
+});

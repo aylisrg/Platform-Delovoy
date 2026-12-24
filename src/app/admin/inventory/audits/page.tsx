@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
+import { buildAuditCounts } from "@/components/admin/inventory/audit-counts";
 import { formatDate as formatDateUnified } from "@/lib/format";
 
 const NAV_TABS = [
@@ -31,7 +32,7 @@ const AUDIT_STATUS_VARIANTS: Record<string, string> = {
 type AuditCount = {
   skuId: string;
   actualQty: number;
-  systemQty: number;
+  expectedQty: number;
   sku: { id: string; name: string; unit: string };
 };
 
@@ -39,7 +40,7 @@ type AuditDetail = {
   id: string;
   status: string;
   notes: string | null;
-  createdAt: string;
+  startedAt: string;
   counts: AuditCount[];
 };
 
@@ -47,7 +48,7 @@ type AuditListItem = {
   id: string;
   status: string;
   notes: string | null;
-  createdAt: string;
+  startedAt: string;
   counts: Array<{ id: string }>;
 };
 
@@ -132,17 +133,23 @@ export default function AuditsPage() {
       .catch(() => undefined);
   }, []);
 
-  useEffect(() => {
-    fetch("/api/inventory/sku")
-      .then((r) => r.json())
-      .then((json: { success: boolean; data?: SkuOption[] }) => {
-        if (json.success && json.data) setSkus(json.data);
-      })
-      .catch(() => undefined);
+  const loadSkus = useCallback(async (): Promise<SkuOption[] | null> => {
+    try {
+      const res = await fetch("/api/inventory/sku?isActive=true");
+      const json = (await res.json()) as { success: boolean; data?: SkuOption[] };
+      if (!json.success || !json.data) return null;
+      setSkus(json.data);
+      return json.data;
+    } catch {
+      return null;
+    }
+  }, []);
 
+  useEffect(() => {
+    loadSkus();
     loadAudits();
     loadActiveAudit();
-  }, [loadAudits, loadActiveAudit]);
+  }, [loadSkus, loadAudits, loadActiveAudit]);
 
   async function handleStartAudit() {
     setBanner(null);
@@ -169,30 +176,34 @@ export default function AuditsPage() {
     }
   }
 
+  /** Сохраняет изменённые подсчёты. Возвращает текст ошибки или null. */
+  async function saveCounts(audit: AuditDetail): Promise<string | null> {
+    const fresh = await loadSkus();
+    if (!fresh) return "Не удалось получить текущие остатки";
+    const { counts: changed, invalid } = buildAuditCounts(fresh, counts, audit.counts);
+    if (invalid.length > 0) return `Укажите целое количество: ${invalid.join(", ")}`;
+    if (changed.length === 0) return null;
+
+    const res = await fetch(`/api/inventory/audits/${audit.id}/counts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ counts: changed }),
+    });
+    const json = await res.json() as { success: boolean; error?: { message?: string } };
+    return json.success ? null : json.error?.message ?? "Ошибка";
+  }
+
   async function handleSaveCounts() {
     if (!activeAudit) return;
     setBanner(null);
     setSavingCounts(true);
-
-    const countsList = skus
-      .filter((s) => s.stockQuantity > 0 || counts[s.id] !== undefined)
-      .map((s) => ({
-        skuId: s.id,
-        actualQty: parseFloat(counts[s.id] ?? String(s.stockQuantity)) || 0,
-      }));
-
     try {
-      const res = await fetch(`/api/inventory/audits/${activeAudit.id}/counts`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ counts: countsList }),
-      });
-      const json = await res.json() as { success: boolean; error?: { message?: string } };
-      if (json.success) {
+      const error = await saveCounts(activeAudit);
+      if (error) {
+        setBanner({ type: "error", text: error });
+      } else {
         setBanner({ type: "success", text: "Данные сохранены" });
         loadActiveAudit();
-      } else {
-        setBanner({ type: "error", text: json.error?.message ?? "Ошибка" });
       }
     } catch {
       setBanner({ type: "error", text: "Ошибка сети" });
@@ -208,6 +219,13 @@ export default function AuditsPage() {
     setSubmitLoading(true);
 
     try {
+      // Завершение применяет только сохранённое: введённое, но не сохранённое, пропало бы молча.
+      const saveError = await saveCounts(activeAudit);
+      if (saveError) {
+        setBanner({ type: "error", text: saveError });
+        return;
+      }
+
       const res = await fetch(`/api/inventory/audits/${activeAudit.id}/submit`, {
         method: "POST",
       });
@@ -217,6 +235,7 @@ export default function AuditsPage() {
         setActiveAudit(null);
         setCounts({});
         loadAudits();
+        loadSkus();
         router.refresh();
       } else {
         setBanner({ type: "error", text: json.error?.message ?? "Ошибка" });
@@ -229,7 +248,8 @@ export default function AuditsPage() {
   }
 
   const hasActiveAudit = activeAudit !== null;
-  const activeSkus = skus.filter((s) => s.stockQuantity > 0);
+  const savedCounts = new Map(activeAudit?.counts.map((c) => [c.skuId, c]) ?? []);
+  const activeSkus = skus.filter((s) => s.stockQuantity > 0 || savedCounts.has(s.id));
 
   return (
     <div className="min-h-screen bg-zinc-50">
@@ -293,7 +313,7 @@ export default function AuditsPage() {
                   Инвентаризация в процессе
                 </h2>
                 <p className="text-xs text-zinc-500 mt-0.5">
-                  Начата {formatDate(activeAudit!.createdAt)}
+                  Начата {formatDate(activeAudit!.startedAt)}
                   {activeAudit!.notes ? ` · ${activeAudit!.notes}` : ""}
                 </p>
               </div>
@@ -335,13 +355,16 @@ export default function AuditsPage() {
                 <tbody className="divide-y divide-zinc-100">
                   {activeSkus.map((sku) => {
                     const actualStr = counts[sku.id] ?? String(sku.stockQuantity);
-                    const actual = parseFloat(actualStr) || 0;
+                    const actual = actualStr.trim() === "" ? null : Number(actualStr);
+                    // У сохранённой строки сравниваем с остатком на момент подсчёта.
+                    const saved = savedCounts.get(sku.id);
+                    const system = saved && saved.actualQty === actual ? saved.expectedQty : sku.stockQuantity;
                     return (
                       <tr key={sku.id} className="hover:bg-zinc-50">
                         <td className="px-4 py-3 font-medium text-zinc-900">{sku.name}</td>
                         <td className="px-4 py-3 text-zinc-500">{sku.unit}</td>
                         <td className="px-4 py-3 text-right tabular-nums text-zinc-700">
-                          {sku.stockQuantity}
+                          {system}
                         </td>
                         <td className="px-4 py-3 text-right">
                           <input
@@ -351,12 +374,12 @@ export default function AuditsPage() {
                               setCounts((prev) => ({ ...prev, [sku.id]: e.target.value }))
                             }
                             min={0}
-                            step="any"
+                            step={1}
                             className="w-24 rounded border border-zinc-300 px-2 py-1 text-sm text-right outline-none focus:ring-1 focus:ring-blue-500 tabular-nums"
                           />
                         </td>
                         <td className="px-4 py-3 text-right">
-                          <DeltaCell system={sku.stockQuantity} actual={actual} />
+                          {actual === null ? "—" : <DeltaCell system={system} actual={actual} />}
                         </td>
                       </tr>
                     );
@@ -405,7 +428,7 @@ export default function AuditsPage() {
                   {audits.map((a) => (
                     <tr key={a.id} className="hover:bg-zinc-50">
                       <td className="px-4 py-3 text-zinc-700 whitespace-nowrap">
-                        {formatDate(a.createdAt)}
+                        {formatDate(a.startedAt)}
                       </td>
                       <td className="px-4 py-3 text-center">
                         <span

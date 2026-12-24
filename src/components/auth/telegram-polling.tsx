@@ -20,6 +20,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { signIn } from "next-auth/react";
+import { signInOutcome } from "@/lib/sign-in-result";
 
 const POLL_INTERVAL_MS = 2000;
 const MAX_POLL_DURATION_MS = 5 * 60 * 1000;
@@ -136,7 +137,7 @@ export function useTelegramAuth({ callbackUrl, onDone }: UseTelegramAuthOptions 
             redirect: false,
             callbackUrl,
           });
-          if (result?.ok) {
+          if (signInOutcome(result) === "ok") {
             setState("done");
             if (onDone) onDone();
             else if (typeof window !== "undefined") {

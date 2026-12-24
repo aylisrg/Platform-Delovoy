@@ -54,6 +54,8 @@ describe("findAutoNoShowCandidates", () => {
         where: expect.objectContaining({
           moduleSlug: "ps-park",
           status: "CONFIRMED",
+          // Удалённая бронь не должна получить неявку и увести гостю уведомление.
+          deletedAt: null,
         }),
         select: { id: true },
       })

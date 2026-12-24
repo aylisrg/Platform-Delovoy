@@ -31,19 +31,20 @@ function formatDate(iso: string) {
 }
 
 function expiryColor(days: number): string {
-  if (days <= 0) return "text-red-700 font-semibold";
+  if (days < 0) return "text-red-700 font-semibold";
   if (days <= 3) return "text-amber-700 font-semibold";
   return "text-yellow-700";
 }
 
 function expiryBadgeCls(days: number): string {
-  if (days <= 0) return "bg-red-100 text-red-800";
+  if (days < 0) return "bg-red-100 text-red-800";
   if (days <= 3) return "bg-amber-100 text-amber-800";
   return "bg-yellow-100 text-yellow-800";
 }
 
 function daysLabel(days: number): string {
-  if (days <= 0) return "Истёк";
+  if (days < 0) return "Истёк";
+  if (days === 0) return "Последний день";
   if (days === 1) return "1 день";
   if (days < 5) return `${days} дня`;
   return `${days} дней`;
@@ -115,8 +116,8 @@ export default function ExpiringPage() {
     }
   }
 
-  const expired = batches.filter((b) => b.daysUntilExpiry <= 0);
-  const urgentSoon = batches.filter((b) => b.daysUntilExpiry > 0 && b.daysUntilExpiry <= 3);
+  const expired = batches.filter((b) => b.daysUntilExpiry < 0);
+  const urgentSoon = batches.filter((b) => b.daysUntilExpiry >= 0 && b.daysUntilExpiry <= 3);
 
   return (
     <div className="min-h-screen bg-zinc-50">
@@ -237,7 +238,7 @@ export default function ExpiringPage() {
                     <tr
                       key={b.batchId}
                       className={`hover:bg-zinc-50 ${
-                        b.daysUntilExpiry <= 0 ? "bg-red-50/40" : ""
+                        b.daysUntilExpiry < 0 ? "bg-red-50/40" : ""
                       }`}
                     >
                       <td className="px-4 py-3 font-medium text-zinc-900">{b.skuName}</td>

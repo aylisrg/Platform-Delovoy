@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import type { BookingStatus } from "@prisma/client";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
@@ -58,6 +58,10 @@ export function PSParkBookingHistoryTable() {
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  // Обновить таблицу вправе только последний запрос: при наборе в поиске ответы
+  // приходят не по порядку, и старый оставлял чужие строки под новым фильтром.
+  const requestSeq = useRef(0);
   const [statusFilter, setStatusFilter] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
@@ -80,7 +84,9 @@ export function PSParkBookingHistoryTable() {
   }, [page, statusFilter, dateFrom, dateTo, debouncedSearch]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function loadBookings() {
+    const seq = ++requestSeq.current;
     setLoading(true);
+    setLoadError(false);
     try {
       const params = new URLSearchParams({ page: String(page), perPage: String(perPage) });
       if (statusFilter) params.set("status", statusFilter);
@@ -90,7 +96,10 @@ export function PSParkBookingHistoryTable() {
 
       const res = await fetch(`/api/ps-park/bookings?${params}`);
       const json = await res.json();
-      if (json.success) {
+      if (seq !== requestSeq.current) return;
+      if (!json.success) {
+        setLoadError(true);
+      } else {
         setBookings(json.data.map((b: Record<string, unknown>) => ({
           id: b.id,
           date: b.date,
@@ -108,9 +117,9 @@ export function PSParkBookingHistoryTable() {
         setTotal(json.meta?.total ?? 0);
       }
     } catch {
-      // keep old data
+      if (seq === requestSeq.current) setLoadError(true);
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) setLoading(false);
     }
   }
 
@@ -169,6 +178,11 @@ export function PSParkBookingHistoryTable() {
 
       {loading ? (
         <div className="py-8 text-center text-sm text-zinc-400 animate-pulse">Загрузка...</div>
+      ) : loadError ? (
+        <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+          <p>Не удалось загрузить брони.</p>
+          <button type="button" onClick={() => loadBookings()} className="mt-2 underline">Повторить загрузку</button>
+        </div>
       ) : bookings.length === 0 ? (
         <div className="py-8 text-center text-sm text-zinc-400">Нет бронирований</div>
       ) : (

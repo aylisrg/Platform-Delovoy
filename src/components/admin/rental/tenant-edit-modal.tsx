@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import type { RentalApiBase } from "@/modules/rental/parks";
 
 type Tenant = {
   id: string;
@@ -18,10 +19,12 @@ type Tenant = {
 
 export function TenantEditModal({
   tenant,
+  apiBase,
   open,
   onClose,
 }: {
   tenant: Tenant;
+  apiBase: RentalApiBase;
   open: boolean;
   onClose: () => void;
 }) {
@@ -42,15 +45,16 @@ export function TenantEditModal({
     setError(null);
 
     const body: Record<string, unknown> = {};
+    // Пустое поле — null («очистить»): undefined выпадал бы из JSON.
     if (form.companyName !== tenant.companyName) body.companyName = form.companyName;
     if (form.tenantType !== tenant.tenantType) body.tenantType = form.tenantType;
-    if (form.contactName !== tenant.contactName) body.contactName = form.contactName || undefined;
-    if (form.phone !== tenant.phone) body.phone = form.phone || undefined;
-    if (form.email !== tenant.email) body.email = form.email || undefined;
-    if (form.inn !== tenant.inn) body.inn = form.inn || undefined;
-    if (form.legalAddress !== tenant.legalAddress) body.legalAddress = form.legalAddress || undefined;
+    if (form.contactName !== tenant.contactName) body.contactName = form.contactName || null;
+    if (form.phone !== tenant.phone) body.phone = form.phone || null;
+    if (form.email !== tenant.email) body.email = form.email || null;
+    if (form.inn !== tenant.inn) body.inn = form.inn || null;
+    if (form.legalAddress !== tenant.legalAddress) body.legalAddress = form.legalAddress || null;
     if (form.needsLegalAddress !== tenant.needsLegalAddress) body.needsLegalAddress = form.needsLegalAddress;
-    if (form.notes !== tenant.notes) body.notes = form.notes || undefined;
+    if (form.notes !== tenant.notes) body.notes = form.notes || null;
 
     if (Object.keys(body).length === 0) {
       onClose();
@@ -58,7 +62,7 @@ export function TenantEditModal({
     }
 
     try {
-      const res = await fetch(`/api/rental/tenants/${tenant.id}`, {
+      const res = await fetch(`${apiBase}/tenants/${tenant.id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),

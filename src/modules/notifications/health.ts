@@ -1,6 +1,8 @@
 import { prisma } from "@/lib/db";
+import { heartbeatId } from "@/lib/logger";
 import { redis, redisAvailable } from "@/lib/redis";
 import { telegramApi, type TelegramApiResult } from "@/lib/telegram/client";
+import type { DeliveryFailureCode } from "./dispatch/types";
 
 /**
  * Гистерезис транспортных флапов Telegram-проб (issue #708, 37 циклов
@@ -38,6 +40,13 @@ const TELEGRAM_PROBE_RETRY_TIMEOUT_MS = 6000;
  * cron, ни на очередь: 19 сообщений висели, а health падал только из-за Telegram.
  */
 export const OUTGOING_CRON_STALE_MINUTES = 10;
+
+/**
+ * Отказы на стороне адресата: человек заблокировал бота или не запускал его.
+ * Пайплайн при этом исправен — один такой сотрудник не должен час держать
+ * health в 503 и будить watchdog.
+ */
+const RECIPIENT_SIDE_FAILURES: DeliveryFailureCode[] = ["BOT_BLOCKED", "BOT_NOT_STARTED", "USER_DEACTIVATED"];
 
 export type NotificationsHealthCheck = {
   ok: boolean;
@@ -185,6 +194,8 @@ export async function notificationsHealth(): Promise<NotificationsHealthCheck> {
         where: {
           status: "FAILED",
           updatedAt: { gte: oneHourAgo },
+          // `notIn` в SQL отбрасывает NULL, а сбой без кода — всё ещё сбой.
+          OR: [{ failureCode: null }, { failureCode: { notIn: RECIPIENT_SIDE_FAILURES } }],
         },
       }),
       prisma.outgoingNotification.count({
@@ -202,10 +213,12 @@ export async function notificationsHealth(): Promise<NotificationsHealthCheck> {
     staleMin: 9999,
   };
   try {
-    const last = await prisma.systemEvent.findFirst({
-      where: { source: "cron.processOutgoing" },
-      orderBy: { createdAt: "desc" },
-    });
+    const source = "cron.processOutgoing";
+    // Обычно хватает одной строки heartbeat; поиск по истории нужен только до
+    // первого прогона крона после выкладки.
+    const last =
+      (await prisma.systemEvent.findFirst({ where: { id: heartbeatId(source), source } })) ??
+      (await prisma.systemEvent.findFirst({ where: { source }, orderBy: { createdAt: "desc" } }));
     if (last) {
       const staleMin = Math.floor(
         (Date.now() - last.createdAt.getTime()) / 60_000

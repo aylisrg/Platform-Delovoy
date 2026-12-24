@@ -19,8 +19,8 @@ export type GoalConversion = {
   goalType: string;
   /** Достижения цели за период со ВСЕХ источников (как в кабинете Метрики). */
   reaches: number;
-  /** Достижения той же цели только от трафика из Яндекс.Директа. */
-  reachesFromAds: number;
+  /** Достижения той же цели только от трафика из Яндекс.Директа. NULL — нет данных. */
+  reachesFromAds: number | null;
   /** Конверсия (%) от визитов всех источников. */
   conversionRate: number;
   /** Доля цели в общем количестве достижений (всех целей). */
@@ -74,19 +74,21 @@ export type AccountBalance = {
 export type OverviewData = {
   period: DateRange;
   traffic: TrafficSummary;
-  /** Визиты только из Яндекс.Директа (для сверки клики ↔ визиты). */
-  adSourceVisits: number;
+  /** Визиты только из Яндекс.Директа (для сверки клики ↔ визиты). NULL — нет данных. */
+  adSourceVisits: number | null;
   trafficSources: TrafficSource[];
-  advertising: AdvertisingSummary;
+  /** NULL — Директ не ответил: это «нет данных», а не нулевой расход. */
+  advertising: AdvertisingSummary | null;
   balance: AccountBalance;
   conversions: GoalConversion[];
   campaigns: CampaignStats[];
   summary: {
     /** Сумма достижений всех целей со всех источников (Метрика-вид). */
     totalConversions: number;
-    /** Достижения целей только из трафика Директа (Direct-вид). */
-    adSourceConversions: number;
-    totalCost: number;
+    /** Достижения целей только из трафика Директа (Direct-вид). NULL — нет данных. */
+    adSourceConversions: number | null;
+    /** NULL — нет данных из Директа. */
+    totalCost: number | null;
     /**
      * Стоимость одной рекламной конверсии: cost / adSourceConversions.
      * NULL если рекламных конверсий нет.
@@ -142,15 +144,16 @@ export type FunnelStatsData = {
 export type ConversionsData = {
   period: DateRange;
   goals: GoalConversion[];
+  /** NULL в рекламных полях — источник не ответил. */
   funnel: {
     /** Клики из Директа (= showings * CTR). */
-    adClicks: number;
+    adClicks: number | null;
     /** Визиты на сайт из Директа (часть кликов, что доехала). */
-    adVisits: number;
+    adVisits: number | null;
     /** Достижения целей из Директа. */
-    adConversions: number;
+    adConversions: number | null;
     /** Сквозная конверсия = adConversions / adVisits * 100 (%). */
-    adConversionRate: number;
+    adConversionRate: number | null;
     /** Все визиты (для контекста — обычно > adVisits). */
     totalVisits: number;
     /** Все достижения целей (для контекста — обычно > adConversions). */

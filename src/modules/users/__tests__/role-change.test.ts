@@ -14,6 +14,7 @@ const { tx, mockPrisma, mockBump, mockPublish, mockEnsure } = vi.hoisted(() => {
     moduleNotificationRecipient: { findMany: vi.fn(), deleteMany: vi.fn() },
     notificationEventPreference: { findMany: vi.fn(), deleteMany: vi.fn() },
     notificationPreference: { updateMany: vi.fn() },
+    chatParticipant: { updateMany: vi.fn() },
   };
   const mockPrisma = {
     $transaction: vi.fn(),

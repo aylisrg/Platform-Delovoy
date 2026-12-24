@@ -57,6 +57,7 @@ function outgoing(overrides: Record<string, unknown> = {}) {
     attempts: 0,
     maxAttempts: 3,
     scheduledFor: new Date(Date.now() - 1000),
+    createdAt: new Date(Date.now() - 1000),
     dedupKey: "dk",
     triedChannelIds: [],
     fallbackOfId: null,

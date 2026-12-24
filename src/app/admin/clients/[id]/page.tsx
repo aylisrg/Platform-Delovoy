@@ -2,6 +2,7 @@ import { redirect, notFound } from "next/navigation";
 import { AdminHeader } from "@/components/admin/header";
 import { ClientProfile } from "@/components/admin/clients/client-profile";
 import { auth } from "@/lib/auth";
+import { getUserAdminSections } from "@/lib/permissions";
 import { canViewClient } from "@/modules/clients/service";
 
 export const dynamic = "force-dynamic";
@@ -24,11 +25,16 @@ export default async function ClientDetailPage({
   const allowed = await canViewClient(session.user.id, id);
   if (!allowed) notFound();
 
+  const sections: string[] = await getUserAdminSections(session.user.id);
+  const canManageAll = sections.includes("clients");
+  const ownModule = ["ps-park", "gazebos"].find((slug) => sections.includes(slug));
+  const backHref = canManageAll || !ownModule ? "/admin/clients" : `/admin/${ownModule}/clients`;
+
   return (
     <>
       <AdminHeader title="Профиль клиента" />
       <div className="p-8">
-        <ClientProfile clientId={id} />
+        <ClientProfile clientId={id} backHref={backHref} canMerge={canManageAll} />
       </div>
     </>
   );

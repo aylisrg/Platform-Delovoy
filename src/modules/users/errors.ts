@@ -43,6 +43,9 @@ export const USER_ERROR_MESSAGES = {
   USER_MERGED: "Этот аккаунт объединён с другим",
   ROLE_CHANGED_CONCURRENTLY: "Роль пользователя только что изменилась. Обновите страницу и повторите",
   SECTION_UNKNOWN: "Неизвестный раздел",
+  PHONE_IN_USE: "Этот телефон уже указан у другого аккаунта или в карточке клиента. Найдите её по номеру и объедините",
+  TELEGRAM_IN_USE: "Этот Telegram уже привязан к другому аккаунту",
+  CONTACT_IN_USE: "Телефон, email или Telegram уже указан у другого аккаунта",
 } as const;
 
 export const userNotFound = () =>

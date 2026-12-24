@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 export function GazeboPublicBookingToggle() {
   const [enabled, setEnabled] = useState(true);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -20,11 +21,10 @@ export function GazeboPublicBookingToggle() {
       try {
         const res = await fetch("/api/gazebos/settings");
         const json = await res.json();
-        if (json.success) {
-          setEnabled(json.data?.publicBookingEnabled !== false);
-        }
+        if (!json.success) throw new Error("Settings unavailable");
+        setEnabled(json.data?.publicBookingEnabled !== false);
       } catch {
-        setError("Не удалось загрузить настройки");
+        setLoadFailed(true);
       } finally {
         setLoading(false);
       }
@@ -63,6 +63,16 @@ export function GazeboPublicBookingToggle() {
   if (loading) {
     return (
       <div className="py-6 text-sm text-zinc-400 animate-pulse">Загрузка…</div>
+    );
+  }
+
+  // Без ответа сервера «включена» было бы догадкой — а по ней решают, закрыта
+  // ли бронь для гостей.
+  if (loadFailed) {
+    return (
+      <p role="alert" className="text-sm text-red-600">
+        Не удалось узнать, открыта ли бронь с сайта. Обновите страницу.
+      </p>
     );
   }
 

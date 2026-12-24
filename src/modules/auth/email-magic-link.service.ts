@@ -4,8 +4,13 @@ import { prisma } from "@/lib/db";
 import { redis, redisAvailable } from "@/lib/redis";
 import { sendTransactionalEmail } from "@/modules/notifications/channels/email";
 import { magicLinkHtml, magicLinkText } from "@/modules/notifications/email-templates";
+import {
+  MAGIC_LINK_TTL_SECONDS,
+  bindPasswordHash,
+  readBoundPasswordHash,
+} from "./magic-link-browser";
 
-const TOKEN_TTL_SECONDS = 15 * 60; // 15 minutes
+const TOKEN_TTL_SECONDS = MAGIC_LINK_TTL_SECONDS;
 const COOLDOWN_TTL_SECONDS = 60; // 1 minute between sends
 const SIGNIN_NONCE_TTL_SECONDS = 5 * 60; // 5 minutes between verify-email and signIn
 
@@ -52,13 +57,16 @@ export async function canSendMagicLink(email: string): Promise<boolean> {
 /**
  * Generate a magic link token, store it in VerificationToken, and optionally
  * store the password hash in Redis for post-verification account creation.
+ * The password is kept only together with `browserNonce` — see
+ * `readBoundPasswordHash`.
  *
  * Returns the raw token string.
  */
 export async function generateAndStoreMagicLink(
   email: string,
   password?: string,
-  callbackUrl?: string | null
+  callbackUrl?: string | null,
+  browserNonce?: string
 ): Promise<string> {
   const normalized = normalizeEmail(email);
   const token = generateToken();
@@ -79,11 +87,11 @@ export async function generateAndStoreMagicLink(
   });
 
   // If a password was provided, hash and store in Redis for account creation
-  if (password && redisAvailable) {
-    const hash = await bcrypt.hash(password, 10);
+  if (password && browserNonce && redisAvailable) {
+    const passwordHash = await bcrypt.hash(password, 10);
     await redis.set(
       MAGIC_LINK_PW_PREFIX + token,
-      hash,
+      bindPasswordHash(passwordHash, browserNonce),
       "EX",
       TOKEN_TTL_SECONDS
     );
@@ -161,6 +169,7 @@ export type VerifyResult = {
 
 /**
  * Validate a magic link token and sign in / create the user.
+ * `browserNonce` — cookie of the browser that opened the link, if any.
  *
  * Throws:
  *   - Error("TOKEN_INVALID") if token not found
@@ -169,7 +178,8 @@ export type VerifyResult = {
  */
 export async function verifyMagicLink(
   token: string,
-  email: string
+  email: string,
+  browserNonce?: string | null
 ): Promise<VerifyResult> {
   const normalized = normalizeEmail(email);
 
@@ -197,7 +207,10 @@ export async function verifyMagicLink(
   // Look up optional password hash from Redis
   let passwordHash: string | null = null;
   if (redisAvailable) {
-    passwordHash = await redis.get(MAGIC_LINK_PW_PREFIX + token);
+    passwordHash = readBoundPasswordHash(
+      await redis.get(MAGIC_LINK_PW_PREFIX + token),
+      browserNonce
+    );
     await redis.del(MAGIC_LINK_PW_PREFIX + token);
   }
 

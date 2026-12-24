@@ -7,8 +7,8 @@ import {
   requireAdminSection,
 } from "@/lib/api-response";
 import { auth } from "@/lib/auth";
-import { prisma } from "@/lib/db";
 import { logAudit } from "@/lib/logger";
+import { updateRentalPayment } from "@/modules/rental/payments";
 import { updatePaymentSchema } from "@/modules/rental/validation";
 
 export async function PATCH(
@@ -25,37 +25,24 @@ export async function PATCH(
     const parsed = updatePaymentSchema.safeParse(body);
     if (!parsed.success) return apiValidationError(parsed.error.issues[0].message);
 
-    const existing = await prisma.rentalPayment.findUnique({ where: { id } });
-    if (!existing) return apiNotFound("Платёж не найден");
-
     const userId = session!.user.id;
-    const updated = await prisma.rentalPayment.update({
-      where: { id },
-      data: {
-        ...(parsed.data.paidAt !== undefined && {
-          paidAt: parsed.data.paidAt ? new Date(parsed.data.paidAt) : null,
-          markedPaidById: parsed.data.paidAt ? userId : null,
-        }),
-        ...(parsed.data.amount !== undefined && { amount: parsed.data.amount }),
-        ...(parsed.data.amountAdjustmentReason !== undefined && {
-          amountAdjustmentReason: parsed.data.amountAdjustmentReason,
-        }),
-      },
-    });
+    const result = await updateRentalPayment(id, parsed.data, userId, "delovoy");
+    if (!result) return apiNotFound("Платёж не найден");
+    const { before, after } = result;
 
-    await logAudit(userId, "rental_payment.updated", "RentalPayment", updated.id, {
+    await logAudit(userId, "rental_payment.updated", "RentalPayment", after.id, {
       before: {
-        paidAt: existing.paidAt,
-        amount: existing.amount.toString(),
+        paidAt: before.paidAt,
+        amount: before.amount.toString(),
       },
       after: {
-        paidAt: updated.paidAt,
-        amount: updated.amount.toString(),
+        paidAt: after.paidAt,
+        amount: after.amount.toString(),
       },
       reason: parsed.data.amountAdjustmentReason,
     });
 
-    return apiResponse(updated);
+    return apiResponse(after);
   } catch {
     return apiServerError();
   }

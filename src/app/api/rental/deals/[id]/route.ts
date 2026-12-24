@@ -1,8 +1,9 @@
 import { NextRequest } from "next/server";
-import { apiResponse, apiError, apiValidationError, apiServerError, requireAdminSection } from "@/lib/api-response";
+import { apiResponse, apiValidationError, apiServerError, requireAdminSection } from "@/lib/api-response";
 import { auth } from "@/lib/auth";
 import { logAudit } from "@/lib/logger";
 import { getDeal, updateDeal, deleteDeal, RentalError } from "@/modules/rental/service";
+import { rentalErrorResponse } from "@/modules/rental/http";
 import { updateDealSchema } from "@/modules/rental/validation";
 
 export async function GET(
@@ -15,11 +16,11 @@ export async function GET(
     if (denied) return denied;
 
     const { id } = await params;
-    const deal = await getDeal(id);
+    const deal = await getDeal(id, "delovoy");
     return apiResponse(deal);
   } catch (error) {
     if (error instanceof RentalError) {
-      return apiError(error.code, error.message, 404);
+      return rentalErrorResponse(error);
     }
     return apiServerError();
   }
@@ -41,13 +42,13 @@ export async function PATCH(
       return apiValidationError(parsed.error.issues[0].message);
     }
 
-    const deal = await updateDeal(id, parsed.data);
+    const deal = await updateDeal(id, parsed.data, "delovoy");
     await logAudit(session!.user!.id!, "deal.update", "RentalDeal", id, parsed.data);
 
     return apiResponse(deal);
   } catch (error) {
     if (error instanceof RentalError) {
-      return apiError(error.code, error.message, 404);
+      return rentalErrorResponse(error);
     }
     return apiServerError();
   }
@@ -63,13 +64,13 @@ export async function DELETE(
     if (denied) return denied;
 
     const { id } = await params;
-    await deleteDeal(id);
+    await deleteDeal(id, "delovoy");
     await logAudit(session!.user!.id!, "deal.delete", "RentalDeal", id);
 
     return apiResponse({ deleted: true });
   } catch (error) {
     if (error instanceof RentalError) {
-      return apiError(error.code, error.message, 404);
+      return rentalErrorResponse(error);
     }
     return apiServerError();
   }

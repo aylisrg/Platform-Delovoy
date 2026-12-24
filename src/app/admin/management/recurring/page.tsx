@@ -40,6 +40,24 @@ const FREQUENCY_LABELS: Record<string, string> = {
   YEARLY: "Ежегодно",
 };
 
+/** Предел страницы на сервере (recurringFilterSchema). */
+const PAGE_LIMIT = 50;
+const NETWORK_ERROR = "Нет связи с сервером. Повторите попытку.";
+
+type ApiResult<T> = { data: T; meta?: { total?: number } };
+
+async function requestApi<T>(url: string, init?: RequestInit): Promise<ApiResult<T>> {
+  let payload;
+  try {
+    const res = await fetch(url, init);
+    payload = await res.json();
+  } catch {
+    throw new Error(NETWORK_ERROR);
+  }
+  if (!payload.success) throw new Error(payload.error?.message ?? "Не удалось выполнить запрос");
+  return payload;
+}
+
 function formatDate(iso: string) {
   return formatDateUnified(iso);
 }
@@ -51,6 +69,7 @@ function formatMoney(amount: string | number) {
 export default function RecurringPage() {
   const [items, setItems] = useState<RecurringExpense[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
 
@@ -64,15 +83,24 @@ export default function RecurringPage() {
   const [formDescription, setFormDescription] = useState("");
   const [formServiceUrl, setFormServiceUrl] = useState("");
   const [formSaving, setFormSaving] = useState(false);
+  const [formError, setFormError] = useState("");
 
   const fetchItems = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch("/api/management/recurring");
-      const data = await res.json();
-      if (data.success) setItems(data.data);
-    } catch {
-      // Silently fail
+      // Итоги считаются по всем подпискам, поэтому читаем список целиком.
+      const all: RecurringExpense[] = [];
+      for (let page = 1; ; page++) {
+        const { data, meta } = await requestApi<RecurringExpense[]>(
+          `/api/management/recurring?page=${page}&limit=${PAGE_LIMIT}`
+        );
+        all.push(...data);
+        if (data.length === 0 || all.length >= (meta?.total ?? 0)) break;
+      }
+      setItems(all);
+      setError("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : NETWORK_ERROR);
     } finally {
       setLoading(false);
     }
@@ -92,10 +120,12 @@ export default function RecurringPage() {
     setFormDescription("");
     setFormServiceUrl("");
     setEditingId(null);
+    setFormError("");
   }
 
   function openEdit(item: RecurringExpense) {
     setEditingId(item.id);
+    setFormError("");
     setFormName(item.name);
     setFormCategory(item.category);
     setFormFrequency(item.frequency);
@@ -110,7 +140,11 @@ export default function RecurringPage() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setFormSaving(true);
+    setFormError("");
     try {
+      // Очищенное поле при правке — это null: undefined сервер прочтёт как
+      // «не менять». Создание null не принимает.
+      const empty = editingId ? null : undefined;
       const body = {
         name: formName,
         category: formCategory,
@@ -118,45 +152,50 @@ export default function RecurringPage() {
         amount: Number(formAmount),
         startDate: formStartDate,
         nextBillingDate: formNextBilling || formStartDate,
-        description: formDescription || undefined,
-        serviceUrl: formServiceUrl || undefined,
+        description: formDescription || empty,
+        serviceUrl: formServiceUrl || empty,
       };
 
-      if (editingId) {
-        await fetch(`/api/management/recurring/${editingId}`, {
-          method: "PATCH",
+      await requestApi(
+        editingId ? `/api/management/recurring/${editingId}` : "/api/management/recurring",
+        {
+          method: editingId ? "PATCH" : "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
-        });
-      } else {
-        await fetch("/api/management/recurring", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-      }
+        }
+      );
 
       setShowForm(false);
       resetForm();
       fetchItems();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : NETWORK_ERROR);
     } finally {
       setFormSaving(false);
     }
   }
 
+  async function changeItem(id: string, init: RequestInit) {
+    try {
+      await requestApi(`/api/management/recurring/${id}`, init);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : NETWORK_ERROR);
+      return;
+    }
+    fetchItems();
+  }
+
   async function handleToggleActive(item: RecurringExpense) {
-    await fetch(`/api/management/recurring/${item.id}`, {
+    await changeItem(item.id, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ isActive: !item.isActive }),
     });
-    fetchItems();
   }
 
   async function handleDelete(id: string) {
     if (!confirm("Удалить подписку? Исторические записи расходов сохранятся.")) return;
-    await fetch(`/api/management/recurring/${id}`, { method: "DELETE" });
-    fetchItems();
+    await changeItem(id, { method: "DELETE" });
   }
 
   const totalMonthly = items
@@ -186,6 +225,11 @@ export default function RecurringPage() {
       />
 
       <div className="p-4 lg:p-8 space-y-6">
+        {error && (
+          <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+            {error}
+          </p>
+        )}
         {/* Summary */}
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="rounded-xl border border-zinc-200 bg-white p-5">
@@ -393,6 +437,7 @@ export default function RecurringPage() {
                   placeholder="https://timeweb.cloud"
                 />
               </div>
+              {formError && <p role="alert" className="text-sm text-red-600">{formError}</p>}
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"

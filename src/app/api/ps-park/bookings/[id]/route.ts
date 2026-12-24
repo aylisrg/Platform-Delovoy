@@ -12,6 +12,7 @@ import { auth } from "@/lib/auth";
 import { logAudit } from "@/lib/logger";
 import { authorizeSuperadminDeletion, logDeletion } from "@/lib/deletion";
 import { getBooking, updateBookingStatus, cancelBooking, PSBookingError, softDeleteBooking, hardDeleteBooking } from "@/modules/ps-park/service";
+import { BOOKING_CHANGED } from "@/modules/booking/write-guard";
 import { hasRole } from "@/lib/permissions";
 import { checkoutDiscountSchema, updateBookingStatusSchema } from "@/modules/booking/validation";
 import type { CheckoutDiscountInput } from "@/modules/booking/validation";
@@ -163,6 +164,8 @@ export async function PATCH(
         "INVALID_STATUS_TRANSITION",
         "ALREADY_COMPLETED",
         "ALREADY_CANCELLED",
+        "BOOKING_CONFLICT",
+        BOOKING_CHANGED,
       ]);
       const unprocessableCodes = new Set([
         "DISCOUNT_EXCEEDS_LIMIT",
@@ -250,7 +253,7 @@ export async function DELETE(
     return apiResponse({ id, deletedAt: new Date().toISOString() });
   } catch (error) {
     if (error instanceof PSBookingError) {
-      return apiError(error.code, error.message, 400);
+      return apiError(error.code, error.message, error.code === BOOKING_CHANGED ? 409 : 400);
     }
     return apiServerError();
   }

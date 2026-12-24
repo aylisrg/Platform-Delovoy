@@ -2,10 +2,11 @@
 
 import { signIn } from "next-auth/react";
 import Link from "next/link";
-import { useState, useEffect, useCallback, Suspense } from "react";
+import { useState, useEffect, useCallback, useRef, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { TelegramSignInBlock } from "@/components/auth/telegram-polling";
 import { safeCallbackUrl } from "@/lib/safe-callback-url";
+import { SIGN_IN_RATE_LIMITED_TEXT, signInOutcome } from "@/lib/sign-in-result";
 
 type AuthView = "main" | "email";
 type EmailMode = "password" | "magic-link";
@@ -86,16 +87,20 @@ function SignInInner() {
   // (Previously this carried userId — that was the security hole. Now
   // it carries a Redis-backed nonce that the magic-link Credentials
   // provider consumes atomically.)
+  const startedMagicNonce = useRef<string | null>(null);
   useEffect(() => {
     const magicNonce = searchParams.get("magic");
-    if (!magicNonce) return;
+    // Nonce одноразовый: повторный запуск эффекта получил бы отказ и показал
+    // «ссылка недействительна» поверх уже состоявшегося входа.
+    if (!magicNonce || startedMagicNonce.current === magicNonce) return;
+    startedMagicNonce.current = magicNonce;
 
     setView("email");
     setEmailSubView("auto-signing-in");
 
     signIn("magic-link", { nonce: magicNonce, redirect: false }).then(
       async (result) => {
-        if (result?.ok) {
+        if (signInOutcome(result) === "ok") {
           await redirectAfterLogin();
         } else {
           setEmailSubView("form");
@@ -135,12 +140,13 @@ function SignInInner() {
       redirect: false,
     });
 
-    if (result?.ok) {
+    const outcome = signInOutcome(result);
+    if (outcome === "ok") {
       await redirectAfterLogin();
       return;
     }
 
-    setError("Неверный email или пароль");
+    setError(outcome === "rate-limited" ? SIGN_IN_RATE_LIMITED_TEXT : "Неверный email или пароль");
     setLoading(false);
   }, [email, password, redirectAfterLogin]);
 
@@ -379,6 +385,7 @@ function SignInInner() {
                     </p>
                     <p className="mt-1 text-xs text-zinc-500">
                       Перейдите по ссылке в письме — ссылка действительна 15 минут
+                      {password && ". Откройте её в этом же браузере, иначе пароль не сохранится"}
                     </p>
                   </div>
                   <button

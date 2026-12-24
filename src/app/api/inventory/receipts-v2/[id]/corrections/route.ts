@@ -5,9 +5,9 @@ import {
   apiForbidden,
   apiServerError,
   apiNotFound,
+  requireAdminSection,
 } from "@/lib/api-response";
 import { auth } from "@/lib/auth";
-import { canConfirmReceipt } from "@/lib/permissions";
 import { getReceipt, getReceiptCorrections, InventoryError } from "@/modules/inventory/service-v2";
 
 export async function GET(
@@ -17,9 +17,9 @@ export async function GET(
   try {
     const session = await auth();
     if (!session?.user?.id) return apiUnauthorized();
-
     const { role } = session.user;
-    if (role !== "SUPERADMIN" && role !== "ADMIN" && role !== "MANAGER") return apiForbidden();
+    const denied = await requireAdminSection(session, "inventory");
+    if (denied) return denied;
 
     const { id } = await params;
 
@@ -30,12 +30,6 @@ export async function GET(
     if (role === "MANAGER" && receipt.performedById !== session.user.id) {
       return apiForbidden();
     }
-
-    const allowed = await canConfirmReceipt(
-      { id: session.user.id, role },
-      receipt.moduleSlug ?? "cafe"
-    );
-    if (!allowed) return apiForbidden();
 
     const corrections = await getReceiptCorrections(id);
     return apiResponse(corrections);

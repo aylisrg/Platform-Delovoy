@@ -556,7 +556,9 @@ tx.auditLog.create({ userId: actor, action: "user.team.exclude", entity: "User",
   metadata: { previousRole, via, removed: before, seededSuperadmin, confirmedSeeded } })   // без email/телефона
 commit → publishAuthState(target)
 ```
-Не трогаются (AC-A1.4): `UserNotificationChannel` (включая Telegram и Push), `NotificationPreference.enable*`, брони, заказы, абонементы, задачи, чаты, журнал, `TaskSubscription`.
+Не трогаются (AC-A1.4): `UserNotificationChannel` (включая Telegram и Push), `NotificationPreference.enable*`, брони, заказы, абонементы, задачи, личные чаты и собственные обращения, журнал, `TaskSubscription`.
+
+> **Изменено 2026-12-24.** Из групп и служебных чатов, где человек был сотрудником, он при исключении выходит (`ChatParticipant.leftAt`): раньше бывший сотрудник продолжал читать внутреннюю переписку. Вернуть в группу можно вручную.
 
 `changeUserRole`: `newRole = USER` и старая роль ∈ команде → `excludeFromTeam(via: "role_change")`; понижение (ранг SUPERADMIN 3 > ADMIN 2 > MANAGER 1) → в транзакции update роли + `bumpSessionVersion` + аудит `user.role.change { oldRole, newRole, demotion: true }`, гарды: себя (`CANNOT_DEMOTE_SELF`), последний SUPERADMIN (если понижается SUPERADMIN), сидированный SUPERADMIN → требует `confirmSeeded`; повышение — как сейчас (MANAGER: `dashboard`; MANAGER/SUPERADMIN из не-сотрудника: `ensureManagerNotifyDefaults`), аудит. `updateUser` делегирует смену роли сюда.
 

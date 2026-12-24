@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { reachGoal } from "@/lib/metrika";
 import { sendFunnelBeacon } from "@/lib/funnel-beacon";
-import { receiptEmailSchema } from "@/modules/cafe/validation";
+import { ORDER_LIMITS, receiptEmailSchema } from "@/modules/cafe/validation";
 import type { CafeMenuItem } from "@/modules/cafe/types";
 
 type CartItem = {
@@ -137,7 +137,7 @@ export function MenuList({
       for (const s of stored) {
         const menuItem = byId.get(s.menuItemId);
         if (menuItem)
-          restored.push({ menuItem, quantity: Math.min(s.quantity, 99) });
+          restored.push({ menuItem, quantity: Math.min(s.quantity, ORDER_LIMITS.quantity) });
       }
       if (restored.length > 0) setCart(restored);
     }
@@ -219,7 +219,7 @@ export function MenuList({
       if (existing) {
         return prev.map((c) =>
           c.menuItem.id === item.id
-            ? { ...c, quantity: Math.min(99, c.quantity + 1) }
+            ? { ...c, quantity: Math.min(ORDER_LIMITS.quantity, c.quantity + 1) }
             : c,
         );
       }
@@ -431,7 +431,8 @@ export function MenuList({
                       fill
                       sizes="(max-width: 640px) 100vw, 33vw"
                       className="object-cover"
-                      unoptimized
+                      // Чужие адреса оптимизатор не пропустит (remotePatterns).
+                      unoptimized={!item.imageUrl.startsWith("/")}
                     />
                   </div>
                 )}
@@ -475,7 +476,7 @@ export function MenuList({
                           aria-label={`Увеличить количество: ${item.name}`}
                           disabled={
                             cart.find((entry) => entry.menuItem.id === item.id)
-                              ?.quantity === 99
+                              ?.quantity === ORDER_LIMITS.quantity
                           }
                           onClick={() => addToCart(item)}
                           className="h-11 w-11 rounded-lg bg-zinc-100 disabled:opacity-40"
@@ -547,7 +548,7 @@ export function MenuList({
                           </span>
                           <button
                             aria-label={`Увеличить количество: ${c.menuItem.name}`}
-                            disabled={c.quantity >= 99}
+                            disabled={c.quantity >= ORDER_LIMITS.quantity}
                             onClick={() => addToCart(c.menuItem)}
                             className="w-11 h-11 rounded bg-zinc-100 text-zinc-600 hover:bg-zinc-200 text-sm flex items-center justify-center"
                           >
@@ -644,7 +645,7 @@ export function MenuList({
                           id="cafe-office"
                           type="text"
                           autoComplete="off"
-                          maxLength={200}
+                          maxLength={ORDER_LIMITS.deliveryTo}
                           placeholder="Например, корпус 2, офис 201"
                           value={deliveryTo}
                           aria-invalid={Boolean(deliveryError)}
@@ -670,7 +671,7 @@ export function MenuList({
                       Комментарий (необязательно)
                       <textarea
                         rows={2}
-                        maxLength={1000}
+                        maxLength={ORDER_LIMITS.comment}
                         value={comment}
                         onChange={(e) => setComment(e.target.value)}
                         className="w-full rounded-lg border border-zinc-300 p-3 text-base"

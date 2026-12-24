@@ -85,7 +85,12 @@ export async function PATCH(
     return apiResponse({ id });
   } catch (error) {
     if (error instanceof ClientError) {
-      const status = error.code === "CLIENT_NOT_FOUND" ? 404 : 400;
+      const status =
+        error.code === "CLIENT_NOT_FOUND"
+          ? 404
+          : error.code === "CLIENT_EMAIL_DUPLICATE"
+            ? 409
+            : 400;
       return apiError(error.code, error.message, status, error.metadata);
     }
     return apiServerError();

@@ -104,7 +104,7 @@ jobs:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
-          source: "infra/nginx/delovoy-park.conf,infra/nginx/delovoy-upstream.conf,infra/nginx/delovoy-nginx-perf.logrotate,infra/nginx/edge/delovoy-edge.conf,scripts/apply-nginx-vhost.sh,docker-compose.prod.yml"
+          source: "infra/nginx/delovoy-park.conf,infra/nginx/delovoy-upstream.conf,infra/nginx/delovoy-nginx-perf.logrotate,infra/nginx/edge/delovoy-edge.conf,scripts/apply-nginx-vhost.sh,scripts/mask-logs.sh,docker-compose.prod.yml"
           target: "/opt/delovoy-park/"
           overwrite: true
 
@@ -168,7 +168,9 @@ jobs:
             fi
 
             echo "host-nginx на loopback :8443 — поднимаю edge на публичный :443"
-            if ! docker compose up -d --no-deps edge; then
+            # --force-recreate: conf примонтирован файлом, а scp подменяет сам файл
+            # (новый inode). Без пересоздания edge остаётся на прежней версии.
+            if ! docker compose up -d --no-deps --force-recreate edge; then
               echo "::error::edge не поднялся — откатываю host-nginx"
               rollback_host_nginx
               exit 1
@@ -177,7 +179,7 @@ jobs:
             sleep 5
             if ! docker compose ps edge --format '{{.State}}' | grep -q running; then
               echo "::error::edge поднялся, но не running — логи и откат host-nginx"
-              docker compose logs --tail 50 edge || true
+              docker compose logs --tail 50 edge 2>&1 | sh scripts/mask-logs.sh || true
               docker compose stop edge || true
               rollback_host_nginx
               exit 1

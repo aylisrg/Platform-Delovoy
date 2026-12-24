@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { toISODate } from "@/lib/format";
 import { FUNNEL_KEYS, FUNNELS, STEP_KEYS } from "./funnels";
 
 const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
@@ -26,7 +27,7 @@ export const analyticsQuerySchema = z
   )
   .refine(
     (data) => {
-      const today = new Date().toISOString().slice(0, 10);
+      const today = toISODate(new Date());
       if (data.dateTo && data.dateTo > today) return false;
       if (data.dateFrom && data.dateFrom > today) return false;
       return true;
@@ -76,7 +77,7 @@ export const funnelStatsQuerySchema = z
   })
   .refine(
     (data) => {
-      const today = new Date().toISOString().slice(0, 10);
+      const today = toISODate(new Date());
       return data.dateTo <= today;
     },
     { message: "dateTo не может быть в будущем" }

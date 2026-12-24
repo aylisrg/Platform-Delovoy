@@ -10,7 +10,7 @@ import {
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { hasAdminSectionAccess, hasModuleAccess } from "@/lib/permissions";
-import { refreshItemSnapshot, type AvitoStatsPeriod } from "@/lib/avito";
+import { AvitoApiError, refreshItemSnapshot, type AvitoStatsPeriod } from "@/lib/avito";
 import { redis, redisAvailable } from "@/lib/redis";
 import { itemToDto } from "../../_dto";
 
@@ -79,6 +79,9 @@ export async function POST(
     if (!fresh) return apiNotFound("Объявление не найдено");
     return apiResponse({ item: itemToDto(fresh, "7d") });
   } catch (err) {
+    if (err instanceof AvitoApiError) {
+      return apiError("AVITO_UNAVAILABLE", "Авито не ответил. Показаны прежние данные, попробуйте позже", 502);
+    }
     console.error("[POST /api/avito/items/:id/refresh] error", err);
     return apiServerError();
   }

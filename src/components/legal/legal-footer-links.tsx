@@ -18,11 +18,11 @@ export function LegalFooterLinks({ variant = "light" }: { variant?: "light" | "d
 
   return (
     <p className={`text-xs font-[family-name:var(--font-inter)] leading-relaxed ${text}`}>
-      <Link href="/oferta" className={link}>
+      <Link href="/oferta" prefetch={false} className={link}>
         Публичная оферта
       </Link>
       <span className="mx-2">·</span>
-      <Link href="/privacy" className={link}>
+      <Link href="/privacy" prefetch={false} className={link}>
         Политика обработки персональных данных
       </Link>
       <span className="mx-2">·</span>

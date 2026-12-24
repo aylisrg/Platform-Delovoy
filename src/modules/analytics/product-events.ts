@@ -7,6 +7,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { prisma } from "@/lib/db";
+import { moscowDayRange } from "@/lib/moscow-day-range";
 import { redis, redisAvailable } from "@/lib/redis";
 import { log } from "@/lib/logger";
 import { EVENT_SOURCES } from "@/lib/event-sources";
@@ -233,20 +234,19 @@ export async function getFunnelStats(params: {
   dateFrom: string;
   dateTo: string;
 }): Promise<FunnelStatsData> {
-  const from = new Date(`${params.dateFrom}T00:00:00.000Z`);
-  const to = new Date(`${params.dateTo}T23:59:59.999Z`);
+  const { gte: from, lt: to } = moscowDayRange(params.dateFrom, params.dateTo);
 
   const rows = params.funnel
     ? await prisma.$queryRaw<StatsRow[]>`
         SELECT funnel, step, COUNT(*)::int AS events, COUNT(DISTINCT "sessionKey")::int AS sessions
         FROM "ProductEvent"
-        WHERE "createdAt" >= ${from} AND "createdAt" <= ${to} AND funnel = ${params.funnel}
+        WHERE "createdAt" >= ${from} AND "createdAt" < ${to} AND funnel = ${params.funnel}
         GROUP BY funnel, step
       `
     : await prisma.$queryRaw<StatsRow[]>`
         SELECT funnel, step, COUNT(*)::int AS events, COUNT(DISTINCT "sessionKey")::int AS sessions
         FROM "ProductEvent"
-        WHERE "createdAt" >= ${from} AND "createdAt" <= ${to}
+        WHERE "createdAt" >= ${from} AND "createdAt" < ${to}
         GROUP BY funnel, step
       `;
 

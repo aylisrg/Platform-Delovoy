@@ -29,12 +29,13 @@ export async function GET() {
       },
     });
   } catch (error) {
+    // Проба публичная: текст ошибки называет адрес базы, поэтому он только в журнале.
+    console.error("[cafe/health]", error);
     return NextResponse.json(
       {
         module: "cafe",
         status: "unhealthy",
         timestamp: new Date().toISOString(),
-        error: error instanceof Error ? error.message : "Unknown error",
       },
       { status: 503 }
     );

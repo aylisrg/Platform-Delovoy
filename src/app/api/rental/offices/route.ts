@@ -1,5 +1,13 @@
 import { NextRequest } from "next/server";
-import { apiResponse, apiError, apiUnauthorized, apiForbidden, apiValidationError, apiServerError } from "@/lib/api-response";
+import {
+  apiResponse,
+  apiError,
+  apiUnauthorized,
+  apiForbidden,
+  apiValidationError,
+  apiServerError,
+  requireAdminSection,
+} from "@/lib/api-response";
 import { auth } from "@/lib/auth";
 import { logAudit } from "@/lib/logger";
 import { listOffices, createOffice, RentalError } from "@/modules/rental/service";
@@ -11,8 +19,8 @@ import { createOfficeSchema, officeFilterSchema } from "@/modules/rental/validat
 export async function GET(request: NextRequest) {
   try {
     const session = await auth();
-    if (!session?.user?.id) return apiUnauthorized();
-    if (!["MANAGER", "SUPERADMIN"].includes(session.user.role ?? "")) return apiForbidden();
+    const denied = await requireAdminSection(session, "rental");
+    if (denied) return denied;
 
     const params = Object.fromEntries(request.nextUrl.searchParams.entries());
     const parsed = officeFilterSchema.safeParse(params);

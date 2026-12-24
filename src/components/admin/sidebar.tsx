@@ -21,6 +21,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { useAdminLive } from "./live-provider";
 import {
   ALL_NAVIGATION,
   DELOVOY_SECTIONS,
@@ -32,7 +33,6 @@ import {
 
 import { defaultLayout, subscribeLayout, getLayoutSnapshot, getLayoutServerSnapshot, persistLayout, useNavigationLayout, toggleFavorite, type NavGroup, type SidebarLayout } from "./navigation-layout";
 const PARK_STORAGE_KEY = "admin-park-context";
-const BADGE_POLL_INTERVAL = 30_000;
 // Within НеДеловой context the "nedelovoy" module is labelled "Аренда"
 function resolveLabel(item: NavItem, park: ParkContext): NavItem {
   if (item.section === "nedelovoy" && park === "nedelovoy") {
@@ -260,8 +260,7 @@ function SortableGroup({
 
 export function Sidebar() {
   const pathname = usePathname();
-  const [allowedSections, setAllowedSections] = useState<string[] | null>(null);
-  const [badgeCounts, setBadgeCounts] = useState<Record<string, number>>({});
+  const { sections: allowedSections, badgeCounts } = useAdminLive();
   const [park, setPark] = useState<ParkContext>("delovoy");
   const layout = useSyncExternalStore(subscribeLayout, getLayoutSnapshot, getLayoutServerSnapshot);
   const setLayout = useCallback(
@@ -293,29 +292,6 @@ export function Sidebar() {
   const switchPark = useCallback((next: ParkContext) => {
     setPark(next);
     try { localStorage.setItem(PARK_STORAGE_KEY, next); } catch {}
-  }, []);
-
-  useEffect(() => {
-    fetch("/api/admin/permissions/me")
-      .then((res) => res.json())
-      .then((data) => {
-        if (data.success) setAllowedSections(data.data.sections);
-        else setAllowedSections([]);
-      })
-      .catch(() => setAllowedSections([]));
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    function poll() {
-      fetch("/api/admin/badge-counts")
-        .then((res) => res.json())
-        .then((data) => { if (data.success && active) setBadgeCounts(data.data); })
-        .catch(() => {});
-    }
-    poll();
-    const interval = setInterval(poll, BADGE_POLL_INTERVAL);
-    return () => { active = false; clearInterval(interval); };
   }, []);
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
@@ -365,6 +341,9 @@ export function Sidebar() {
       if (isSection && overGroup) {
         setLayout((prev) => {
           const sourceGroup = prev.groups.find((g) => g.itemIds.includes(activeIdStr));
+          // Над своей же группой строка оказывается при малейшем сдвиге:
+          // переносить некуда, а удаление «из прежней» выкинуло бы раздел из меню.
+          if (sourceGroup?.id === overGroup.id) return prev;
           const newGroups = prev.groups.map((g) => {
             if (g.id === sourceGroup?.id) return { ...g, itemIds: g.itemIds.filter((id) => id !== activeIdStr) };
             if (g.id === overGroup.id && !g.itemIds.includes(activeIdStr)) return { ...g, itemIds: [...g.itemIds, activeIdStr] };
@@ -433,7 +412,7 @@ export function Sidebar() {
     setLayout((prev) => {
       const group = prev.groups.find((g) => g.id === groupId);
       const freedItems = group?.itemIds ?? [];
-      return { order: [...prev.order.filter((id) => id !== groupId), ...freedItems], groups: prev.groups.filter((g) => g.id !== groupId) };
+      return { ...prev, order: [...prev.order.filter((id) => id !== groupId), ...freedItems], groups: prev.groups.filter((g) => g.id !== groupId) };
     });
   }, [setLayout]);
 
@@ -445,7 +424,7 @@ export function Sidebar() {
         if (g.id === groupId && !g.itemIds.includes(section)) return { ...g, itemIds: [...g.itemIds, section] };
         return g;
       });
-      return { order: newOrder, groups: newGroups };
+      return { ...prev, order: newOrder, groups: newGroups };
     });
   }, [setLayout]);
 
@@ -453,7 +432,7 @@ export function Sidebar() {
     setLayout((prev) => {
       const newGroups = prev.groups.map((g) => ({ ...g, itemIds: g.itemIds.filter((id) => id !== section) }));
       if (prev.order.includes(section)) return { ...prev, groups: newGroups };
-      return { order: [...prev.order, section], groups: newGroups };
+      return { ...prev, order: [...prev.order, section], groups: newGroups };
     });
   }, [setLayout]);
 

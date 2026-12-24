@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ClientForm } from "./client-form";
@@ -28,6 +28,8 @@ type Props = {
   // The "+ Add guest" inline form is hidden — guests are created from the
   // global /admin/clients (or auto-upserted via createAdminBooking).
   moduleSlug?: string;
+  /** Порядок первой страницы с сервера; листание и поиск идут в нём же. */
+  sortBy?: "lastActivity" | "createdAt";
 };
 
 const PAGE_SIZE = 50;
@@ -37,6 +39,7 @@ export function ClientsList({
   initialTotal,
   pageSize = PAGE_SIZE,
   moduleSlug,
+  sortBy = "lastActivity",
 }: Props) {
   const router = useRouter();
   const [clients, setClients] = useState<ClientRow[]>(initialClients);
@@ -47,6 +50,8 @@ export function ClientsList({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [showForm, setShowForm] = useState(false);
+  // Первая страница уже пришла с сервера — второй раз её не запрашиваем.
+  const loadedQuery = useRef("|1");
 
   // Debounce search input
   useEffect(() => {
@@ -56,6 +61,8 @@ export function ClientsList({
 
   // Refetch on search/page change
   useEffect(() => {
+    const query = `${debounced}|${page}`;
+    if (loadedQuery.current === query) return;
     let cancelled = false;
     async function load() {
       setLoading(true);
@@ -63,6 +70,8 @@ export function ClientsList({
       const params = new URLSearchParams();
       if (debounced) params.set("search", debounced);
       if (moduleSlug) params.set("moduleSlug", moduleSlug);
+      params.set("sortBy", sortBy);
+      params.set("sortOrder", "desc");
       params.set("limit", String(pageSize));
       params.set("offset", String((page - 1) * pageSize));
       try {
@@ -72,6 +81,7 @@ export function ClientsList({
         if (!cancelled) {
           setClients(json.data.clients);
           setTotal(json.data.total);
+          loadedQuery.current = query;
         }
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : "Не удалось загрузить гостей");
@@ -82,8 +92,9 @@ export function ClientsList({
     void load();
     return () => {
       cancelled = true;
+      setLoading(false);
     };
-  }, [debounced, page, pageSize, moduleSlug]);
+  }, [debounced, page, pageSize, moduleSlug, sortBy]);
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 

@@ -1,4 +1,4 @@
-import { NextRequest } from "next/server";
+import { after, NextRequest } from "next/server";
 import {
   apiResponse,
   apiError,
@@ -8,7 +8,7 @@ import {
 } from "@/lib/api-response";
 import { auth } from "@/lib/auth";
 import { rateLimit } from "@/lib/rate-limit";
-import { broadcastToSegment, getCampaigns } from "@/modules/notifications/cohorts/broadcast";
+import { createBroadcast, DuplicateBroadcastError, getCampaigns } from "@/modules/notifications/cohorts/broadcast";
 import { broadcastSchema } from "@/modules/notifications/cohorts/validation";
 
 export async function POST(request: NextRequest) {
@@ -22,7 +22,8 @@ export async function POST(request: NextRequest) {
       return apiError("FORBIDDEN", "Только суперадмин может отправлять рассылки", 403);
     }
 
-    // Per-user rate limit: max 5 broadcasts/min to prevent accidental double-send
+    // Общий лимит на пользователя; от случайного повтора той же рассылки
+    // защищает сама кампания (DuplicateBroadcastError).
     const limited = await rateLimit(request, "authenticated", session!.user.id);
     if (limited) return limited;
 
@@ -30,9 +31,11 @@ export async function POST(request: NextRequest) {
     const parsed = broadcastSchema.safeParse(body);
     if (!parsed.success) return apiValidationError(parsed.error.issues[0].message);
 
-    const result = await broadcastToSegment(parsed.data, session!.user.id);
-    return apiResponse(result);
+    const { campaign, run } = await createBroadcast(parsed.data, session!.user.id);
+    after(run);
+    return apiResponse(campaign);
   } catch (err) {
+    if (err instanceof DuplicateBroadcastError) return apiError("BROADCAST_DUPLICATE", err.message, 409);
     return apiServerError(err instanceof Error ? err.message : undefined);
   }
 }

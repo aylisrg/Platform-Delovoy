@@ -69,9 +69,8 @@ export default async function BackupsAdminPage({
             в Timeweb S3. Политика: 7 daily + 4 weekly + 12 monthly.
           </p>
           <p className="text-xs text-zinc-500">
-            Restore полной БД — только через CLI (см.{" "}
-            <code>docs/runbooks/restore-backup.md</code>). Здесь доступны{" "}
-            <em>record</em> и <em>table</em> scope с обязательным dry-run.
+            Восстановление — только вручную на сервере, см.{" "}
+            <code>docs/runbooks/restore-backup.md</code>.
           </p>
         </div>
 

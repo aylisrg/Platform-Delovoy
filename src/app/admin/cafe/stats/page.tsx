@@ -6,7 +6,7 @@ import { StatusWidget } from "@/components/admin/status-widget";
 import { auth } from "@/lib/auth";
 import { hasAdminSectionAccess } from "@/lib/permissions";
 import { getCafeStats } from "@/modules/cafe/service";
-import { formatDate } from "@/lib/format";
+import { formatDate, toISODate } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
@@ -25,10 +25,6 @@ const METHOD_LABELS: Record<string, string> = {
   unknown: "Не определён",
 };
 
-function isoDate(d: Date): string {
-  return d.toISOString().split("T")[0];
-}
-
 function resolveRange(period: string, dateFrom?: string, dateTo?: string) {
   const dateRe = /^\d{4}-\d{2}-\d{2}$/;
   if (period === "custom" && dateFrom && dateTo && dateRe.test(dateFrom) && dateRe.test(dateTo) && dateFrom <= dateTo) {
@@ -36,15 +32,15 @@ function resolveRange(period: string, dateFrom?: string, dateTo?: string) {
   }
   const today = new Date();
   if (period === "today") {
-    const d = isoDate(today);
+    const d = toISODate(today);
     return { period: "today", dateFrom: d, dateTo: d };
   }
   if (period === "30d") {
     const from = new Date(today.getTime() - 29 * 86_400_000);
-    return { period: "30d", dateFrom: isoDate(from), dateTo: isoDate(today) };
+    return { period: "30d", dateFrom: toISODate(from), dateTo: toISODate(today) };
   }
   const from = new Date(today.getTime() - 6 * 86_400_000);
-  return { period: "7d", dateFrom: isoDate(from), dateTo: isoDate(today) };
+  return { period: "7d", dateFrom: toISODate(from), dateTo: toISODate(today) };
 }
 
 /** Горизонтальный бар: ширина от максимума в наборе (паттерн admin/analytics). */

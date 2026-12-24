@@ -25,6 +25,8 @@ declare module "@auth/core/jwt" {
     adminSections: string[];
     /** User.sessionVersion at issue time (ADR 2026-10-25 §Q1); absent on old tokens = 0. */
     sv?: number;
+    /** Отпечаток пароля (`passwordTag`) — сессии закрываются при его сбросе. */
+    pwd?: string;
   }
 }
 
@@ -41,18 +43,21 @@ function getAdminSection(pathname: string): string | null {
 // /api/ps-park/<x> — нужны, чтобы отличить настоящий resource id (публичный
 // GET /api/gazebos/[id]) от литерального имени соседнего route.ts файла
 // (bookings, timeline и т.п. — админские, с PII, публичными быть не должны).
-const GAZEBOS_RESERVED_SEGMENTS = new Set([
+export const GAZEBOS_RESERVED_SEGMENTS: ReadonlySet<string> = new Set([
   "book",
   "admin-book",
   "bookings",
   "analytics",
   "availability",
+  "guests",
   "health",
   "marketing",
+  "print-schedule",
   "settings",
   "timeline",
+  "week-timeline",
 ]);
-const PS_PARK_RESERVED_SEGMENTS = new Set([
+export const PS_PARK_RESERVED_SEGMENTS: ReadonlySet<string> = new Set([
   "book",
   "bookings",
   "admin-book",
@@ -60,12 +65,15 @@ const PS_PARK_RESERVED_SEGMENTS = new Set([
   "analytics",
   "auto-complete",
   "availability",
+  "guests",
   "health",
+  "print-schedule",
   "session-ending-alert",
   "sessions",
   "settings",
   "shift",
   "timeline",
+  "week-timeline",
 ]);
 
 /** GET /api/gazebos/<id> — публичная карточка ресурса (не литеральный route). */
@@ -79,6 +87,9 @@ function isPsParkResourceRoute(pathname: string): boolean {
   const match = pathname.match(/^\/api\/ps-park\/([^/]+)$/);
   return !!match && !PS_PARK_RESERVED_SEGMENTS.has(match[1]);
 }
+
+/** Разделы, из которых сотрудник открывает карточку гостя `/admin/clients/<id>`. */
+const GUEST_CARD_SECTIONS = ["ps-park", "gazebos"];
 
 // Edge-compatible auth config — no DB/Prisma imports.
 // Used by middleware only. Full config (with PrismaAdapter) is in auth.ts.
@@ -167,6 +178,10 @@ export const authConfig: NextAuthConfig = {
         // Оба роута fail-secure: 503 без CRON_SECRET, 401 при неверном токене.
         pathname === "/api/cron/process-outgoing" ||
         pathname === "/api/cron/notifications" ||
+        // «Мои брони» в боте: сервер бота ходит без сессии, роут сам сверяет
+        // x-bot-token. Точный путь, а не префикс /api/bot/: остальные роуты
+        // бота — POST и перечислены ниже.
+        pathname === "/api/bot/my-bookings" ||
         // Действующая редакция оферты — метаданные (номер, slug, дата) для
         // формы бронирования. Публично по определению: сам текст лежит на
         // /oferta и открыт всем.
@@ -192,6 +207,16 @@ export const authConfig: NextAuthConfig = {
         // Вебхук Novofon: шлётся серверами Novofon без сессии; роут fail-secure —
         // сверяет ?token= / X-Webhook-Token или HMAC, 503 без env-секрета.
         pathname === "/api/telephony/webhook" ||
+        // Вебхуки Avito (ADR 2026-04-28 §2.6-2.7): шлются серверами Avito без
+        // сессии; оба роута сверяют ?token= с AvitoIntegration.webhookSecret.
+        pathname === "/api/avito/webhook/messenger" ||
+        pathname === "/api/avito/webhook/calls" ||
+        // Автовход бот → сайт: сервер бота без сессии; роут fail-secure —
+        // Bearer BOT_INTERNAL_SECRET (timingSafeEqual), 503 без секрета.
+        pathname === "/api/internal/auth/bot-login-token" ||
+        // Маяк клиентских ошибок: ошибки случаются и у анонимов, это
+        // единственный замер из мобильных сетей РФ. IP rate-limit и Zod — в роуте.
+        pathname === "/api/monitoring/client-error" ||
         // Public report form (Phase 5.4) — anonymous submission, IP rate-limited
         // (5/hour per IP) inside the route handler.
         pathname === "/api/tasks/report" ||
@@ -244,7 +269,12 @@ export const authConfig: NextAuthConfig = {
           if (!section) return true; // /admin root — redirect will handle
 
           const adminSections: string[] = auth.user.adminSections ?? [];
-          if (!adminSections.includes(section)) {
+          // Карточка гостя (не список) открывается и из раздела модуля. Чей это
+          // гость, здесь не узнать — без БД; решает canViewClient на странице и в API.
+          const opensGuestCard =
+            /^\/admin\/clients\/[^/]+$/.test(pathname) &&
+            GUEST_CARD_SECTIONS.some((slug) => adminSections.includes(slug));
+          if (!adminSections.includes(section) && !opensGuestCard) {
             return Response.redirect(
               new URL("/admin/forbidden", request.nextUrl.origin)
             );

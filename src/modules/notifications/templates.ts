@@ -4,6 +4,7 @@ import {
   adminBookingLink,
   formatClient,
   formatEventDate,
+  formatOldSlot,
   formatRub,
   formatSlot,
   humanizeDates,
@@ -65,8 +66,8 @@ const clientBookingCancelled: TemplateFn = (d) =>
     : `Бронь отменена\n\n${slotLines(d)}\n\nЕсли вы её не отменяли или есть вопросы, позвоните: ${getPublicContact(String(d.moduleSlug ?? "")).displayPhone}.`;
 
 const clientBookingRescheduled: TemplateFn = (d) => {
-  const was = formatSlot({ date: d.oldDate, startTime: d.oldStartTime, endTime: d.oldEndTime });
-  return `Бронь перенесена\n\n${e(d.resourceName)}\nБыло: ${e(was)}\nСтало: ${e(formatSlot(d))}\n\nЕсли время не подходит, позвоните: ${getPublicContact(String(d.moduleSlug ?? "")).displayPhone}.`;
+  const was = formatOldSlot(d);
+  return `Бронь перенесена\n\n${e(d.resourceName)}\n${was ? `Было: ${e(was)}\nСтало` : "Новое время"}: ${e(formatSlot(d))}\n\nЕсли время не подходит, позвоните: ${getPublicContact(String(d.moduleSlug ?? "")).displayPhone}.`;
 };
 
 const clientBookingReminder: TemplateFn = (d) =>
@@ -91,8 +92,19 @@ function paymentClientTemplates(moduleSlug: string): Record<string, TemplateFn> 
     return `Чтобы попробовать снова, оформите ${what}заново. Вопросы: ${getPublicContact(moduleSlug).displayPhone}.`;
   };
   return {
-    "payment.succeeded": (d) =>
-      `Оплата прошла: ${e(d.amount)} ₽\n\n${e(humanizeDates(d.description))}\n\nЧек придёт на почту или телефон, указанные при оплате.`,
+    "payment.succeeded": (d) => {
+      // Деньги пришли после отмены: «Оплата прошла» клиент прочёл бы как «бронь
+      // за мной». Слова — те же, что на странице оплаты /payments/[id].
+      if (d.bookingStatus === "CANCELLED") {
+        const phone = getPublicContact(moduleSlug).displayPhone;
+        const next =
+          d.paymentPurpose === "reservation"
+            ? `Позвоните администратору — он сверит оплату и поможет с переносом: ${phone}.`
+            : `Деньги вернёт администратор: ${phone}.`;
+        return `Оплата получена, но бронь отменена\n\n${e(humanizeDates(d.description))}\nОплачено: ${e(d.amount)} ₽\n\nВремя за вами не закреплено. ${next}`;
+      }
+      return `Оплата прошла: ${e(d.amount)} ₽\n\n${e(humanizeDates(d.description))}\n\nЧек придёт на почту или телефон, указанные при оплате.`;
+    },
     "payment.canceled": (d) =>
       `Оплата не прошла: ${e(d.amount)} ₽\n\n${e(humanizeDates(d.description))}\n\nДеньги не списаны. ${afterCancel(d)}`,
     "payment.refund.succeeded": (d) =>
@@ -193,12 +205,18 @@ function adminBookingAdminCreated(moduleSlug: "gazebos" | "ps-park"): TemplateFn
 
 const adminBookingRescheduled: TemplateFn = (d) => {
   const lines = [e(d.resourceName)];
-  if (d.oldDate || d.oldStartTime) {
-    lines.push(`Было: ${e(formatSlot({ date: d.oldDate, startTime: d.oldStartTime, endTime: d.oldEndTime }))}`);
+  const was = formatOldSlot(d);
+  if (was) {
+    lines.push(`Было: ${e(was)}`);
     lines.push(`Стало: ${e(formatSlot(d))}`);
   } else {
     lines.push(`Новое время: ${e(formatSlot(d))}`);
   }
+  // Цена нового времени могла измениться: доплату берут на месте, а переплату
+  // нужно вернуть — без этой строки администратор о ней не узнает.
+  const delta = Number(d.priceDelta ?? 0);
+  if (delta > 0) lines.push(`💳 Стало дороже на ${e(formatRub(delta))} ₽`);
+  if (delta < 0) lines.push(`💳 Стало дешевле на ${e(formatRub(-delta))} ₽ — если бронь оплачена, верните разницу`);
   const client = formatClient(d);
   if (client) lines.push(`👤 ${e(client)}`);
   const who = d.movedBy === "client" ? "Перенёс клиент." : "Перенос в панели.";
@@ -254,6 +272,14 @@ const rentalInquiry: TemplateFn = (d) => {
   return `🏢 <b>Новая заявка на аренду офиса</b>\n\n${lines.join("\n")}${message}\n\nПерезвоните клиенту.`;
 };
 
+const rentalAdminTemplates: Record<string, TemplateFn> = {
+  "contract.created": (d) =>
+    `📄 <b>Новый договор аренды</b>\n\nАрендатор: ${e(d.tenantName)}\nОфис: ${e(d.officeNumber)}\nСтавка: ${e(formatRub(d.monthlyRate))} ₽/мес.\nСрок: ${e(formatEventDate(d.startDate, { withYear: true }))} — ${e(formatEventDate(d.endDate, { withYear: true }))}`,
+  "contract.expiring": (d) =>
+    `⏰ <b>Договор аренды заканчивается${Number.isFinite(Number(d.daysLeft)) ? ` через ${e(pluralDays(Number(d.daysLeft)))}` : ""}</b>\n\nАрендатор: ${e(d.tenantName)}\nОфис: ${e(d.officeNumber)}\nДата окончания: ${e(formatEventDate(d.endDate, { withYear: true }))}\n\nСвяжитесь с арендатором: продлеваем договор или готовим офис к новому.`,
+  "inquiry.created": rentalInquiry,
+};
+
 /**
  * Admin notification templates — sent to module admin group.
  * These use HTML formatting for Telegram.
@@ -287,13 +313,15 @@ export const adminTemplates: Record<string, Record<string, TemplateFn>> = {
     },
     ...paymentAdminTemplates("cafe"),
   },
-  rental: {
-    "contract.created": (d) =>
-      `📄 <b>Новый договор аренды</b>\n\nАрендатор: ${e(d.tenantName)}\nОфис: ${e(d.officeNumber)}\nСтавка: ${e(formatRub(d.monthlyRate))} ₽/мес.\nСрок: ${e(formatEventDate(d.startDate, { withYear: true }))} — ${e(formatEventDate(d.endDate, { withYear: true }))}`,
-    "contract.expiring": (d) =>
-      `⏰ <b>Договор аренды заканчивается${Number.isFinite(Number(d.daysLeft)) ? ` через ${e(pluralDays(Number(d.daysLeft)))}` : ""}</b>\n\nАрендатор: ${e(d.tenantName)}\nОфис: ${e(d.officeNumber)}\nДата окончания: ${e(formatEventDate(d.endDate, { withYear: true }))}\n\nСвяжитесь с арендатором: продлеваем договор или готовим офис к новому.`,
-    "inquiry.created": rentalInquiry,
-  },
+  rental: rentalAdminTemplates,
+  // Те же события второго парка: адресаты свои (строгий доступ), поэтому и
+  // moduleSlug отдельный. Парк подписан — разделы могут быть у одного человека.
+  nedelovoy: Object.fromEntries(
+    Object.entries(rentalAdminTemplates).map(([type, render]): [string, TemplateFn] => [
+      type,
+      (d) => `${render(d)}\n\nПарк: «НеДеловой»`,
+    ])
+  ),
   "rental-inquiry": {
     "inquiry.created": rentalInquiry,
   },

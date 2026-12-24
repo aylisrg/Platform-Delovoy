@@ -120,3 +120,27 @@ export function isSlotFree(
     (b) => parseHHMM(b.startHHMM) < slotEnd && parseHHMM(b.endHHMM) > slotStart,
   );
 }
+
+/**
+ * Раскладка блоков дня по получасовым слотам мобильной ленты: ключ — слот,
+ * который задевает хотя бы один блок, значение — блоки, которые на нём рисуются.
+ *
+ * Блок попадает на первый задетый им слот, а не на слот с точно таким же
+ * началом: брони в 12:15 (перенос, продление) или начатой до открытия такого
+ * слота нет, и она пропадала из ленты, оставляя «занятую» дыру.
+ */
+export function layoutBlocks<T extends { startHHMM: string; endHHMM: string }>(
+  slots: string[],
+  blocks: T[],
+): Map<string, T[]> {
+  const layout = new Map<string, T[]>();
+  const placed = new Set<T>();
+  for (const slot of slots) {
+    const touching = blocks.filter((b) => !isSlotFree(slot, [b]));
+    if (touching.length === 0) continue;
+    const starting = touching.filter((b) => !placed.has(b));
+    starting.forEach((b) => placed.add(b));
+    layout.set(slot, starting);
+  }
+  return layout;
+}

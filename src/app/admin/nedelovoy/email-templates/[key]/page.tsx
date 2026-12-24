@@ -39,6 +39,7 @@ export default async function NedelovoyEmailTemplatePage({
           </CardHeader>
           <CardContent>
             <EmailTemplateEditor
+              apiBase="/api/nedelovoy"
               initial={{
                 key: tpl.key,
                 name: tpl.name,

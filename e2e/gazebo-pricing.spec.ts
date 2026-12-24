@@ -15,7 +15,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
     await expect(pricing.getByRole("heading", { level: 3 })).toHaveText(["Дополнительные услуги"]);
     await expect(page.getByText(/пицц|в подарок|аренда от [46] часов/i)).toHaveCount(0);
 
-    await page.getByTestId("booking-cta-hero").click();
+    await page.getByTestId("booking-cta-hero").filter({ visible: true }).click();
     await expect(page).toHaveURL(/#booking$/);
     await expect(page.getByTestId("booking-flow")).toBeInViewport();
     await expect(page.getByRole("button", { name: "Показать доступность", exact: true })).toBeVisible();

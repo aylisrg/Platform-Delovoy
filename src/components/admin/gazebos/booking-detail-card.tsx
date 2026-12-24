@@ -493,6 +493,8 @@ export function GazeboBookingDetailCard({
             startTime: formatTime(start),
             endTime: formatTime(end),
             totalBill: totalFromMeta,
+            onlinePaidAmount: payment.online,
+            prepaidAmount: payment.prepaid,
           }}
           isOpen={billOpen}
           onClose={() => { setBillOpen(false); setApiError(null); }}
@@ -533,6 +535,12 @@ export function GazeboBookingDetailCard({
                 value: `${payment.online.toLocaleString("ru-RU")} ₽ (уже учтено)`,
               }]
             : []),
+          ...(payment.prepaid > 0
+            ? [{
+                label: "Предоплата на месте",
+                value: `${payment.prepaid.toLocaleString("ru-RU")} ₽ (уже учтено)`,
+              }]
+            : []),
         ]}
         warning="Переоткрыть бронь сможет только суперадмин и только в течение 24 часов — через «Историю брони»."
         confirmLabel="Да, завершить"
@@ -541,13 +549,17 @@ export function GazeboBookingDetailCard({
         onConfirm={handleConfirmComplete}
       />
 
-      <BookingPaymentModal
-        open={payOpen}
-        outstanding={payment.outstanding > 0 ? payment.outstanding : totalFromMeta}
-        bookingLabel={`${resourceName} · ${booking.clientName ?? "без имени"}`}
-        onCancel={() => setPayOpen(false)}
-        onConfirm={handleRecordPayment}
-      />
+      {/* Монтируем только на время показа: поле суммы заполняется остатком при
+          открытии, а не тем, что был при первом рендере карточки. */}
+      {payOpen && (
+        <BookingPaymentModal
+          open
+          outstanding={payment.outstanding > 0 ? payment.outstanding : totalFromMeta}
+          bookingLabel={`${resourceName} · ${booking.clientName ?? "без имени"}`}
+          onCancel={() => setPayOpen(false)}
+          onConfirm={handleRecordPayment}
+        />
+      )}
     </div>
   );
 }

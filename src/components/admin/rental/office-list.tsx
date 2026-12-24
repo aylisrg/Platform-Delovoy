@@ -5,6 +5,7 @@ import { useState, useMemo } from "react";
 import { Badge } from "@/components/ui/badge";
 import { OfficeEditModal } from "./office-edit-modal";
 import type { OfficeStatus, OfficeType } from "@prisma/client";
+import type { RentalApiBase } from "@/modules/rental/parks";
 
 type Office = {
   id: string;
@@ -44,7 +45,13 @@ const typeLabel: Record<OfficeType, string> = {
   MEETING_ROOM: "Переговорная",
 };
 
-export function OfficeList({ offices }: { offices: Office[] }) {
+export function OfficeList({
+  offices,
+  apiBase,
+}: {
+  offices: Office[];
+  apiBase: RentalApiBase;
+}) {
   const query = useUrlState();
   const buildingFilter = Number(query.get("officeBuilding")) || 0;
   const statusFilter = query.get("officeStatus") ?? "";
@@ -202,6 +209,7 @@ export function OfficeList({ offices }: { offices: Office[] }) {
       {editing && (
         <OfficeEditModal
           office={editing}
+          apiBase={apiBase}
           open={true}
           onClose={() => setEditing(null)}
         />

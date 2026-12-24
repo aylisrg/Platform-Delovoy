@@ -88,7 +88,7 @@ export default function ReceiptsPage() {
   const perPage = 20;
 
   useEffect(() => {
-    fetch("/api/inventory/sku")
+    fetch("/api/inventory/sku?isActive=true")
       .then((r) => r.json())
       .then((json: { success: boolean; data?: SkuOption[] }) => {
         if (json.success && json.data) setSkus(json.data);

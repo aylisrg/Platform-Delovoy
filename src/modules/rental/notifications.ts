@@ -12,6 +12,8 @@ import type {
 import { sendTransactionalEmail } from "@/modules/notifications/channels/email";
 import { buildVariables, renderWithMissing } from "./template-engine";
 import { sanitizeEmailHtml } from "./sanitize";
+import { PARK_ADDRESS, toParkSlug, type ParkSlug } from "./parks";
+import { tenantScopeWhere } from "./service";
 
 export class RentalEmailError extends Error {
   code: string;
@@ -22,7 +24,7 @@ export class RentalEmailError extends Error {
   }
 }
 
-export async function getOrCreateSettings(parkSlug = "delovoy"): Promise<RentalNotificationSettings> {
+export async function getOrCreateSettings(parkSlug: ParkSlug): Promise<RentalNotificationSettings> {
   const existing = await prisma.rentalNotificationSettings.findUnique({
     where: { parkSlug },
   });
@@ -48,6 +50,7 @@ export function resolveRecipients(tenant: Tenant): string[] {
 }
 
 export async function logEmail(params: {
+  parkSlug: ParkSlug;
   type: EmailLogType;
   templateKey?: string | null;
   to: string[];
@@ -64,6 +67,7 @@ export async function logEmail(params: {
 }) {
   return prisma.emailLog.create({
     data: {
+      parkSlug: params.parkSlug,
       type: params.type,
       templateKey: params.templateKey ?? null,
       to: params.to,
@@ -90,7 +94,7 @@ export type ManualSendInput = {
   customBodyHtml?: string;
   variables?: Record<string, string>;
   sentById: string;
-  parkSlug?: string;
+  parkSlug: ParkSlug;
 };
 
 export type ManualSendResult = {
@@ -114,22 +118,26 @@ export async function sendManualEmail(input: ManualSendInput): Promise<ManualSen
 
   const contract = input.contractId
     ? await prisma.rentalContract.findUnique({
-        where: { id: input.contractId },
+        where: { id: input.contractId, parkSlug: input.parkSlug },
         include: { tenant: true, office: true },
       })
     : null;
+  if (input.contractId && !contract) {
+    throw new RentalEmailError("CONTRACT_NOT_FOUND", "Договор не найден");
+  }
   const tenant = contract
     ? contract.tenant
     : input.tenantId
       ? await prisma.tenant.findUnique({
-          where: { id: input.tenantId, isDeleted: false },
+          where: {
+            id: input.tenantId,
+            isDeleted: false,
+            ...(await tenantScopeWhere(input.parkSlug)),
+          },
         })
       : null;
   if (!tenant) {
     throw new RentalEmailError("TENANT_NOT_FOUND", "Арендатор не найден");
-  }
-  if (input.contractId && !contract) {
-    throw new RentalEmailError("CONTRACT_NOT_FOUND", "Договор не найден");
   }
 
   const allowed = resolveRecipients(tenant);
@@ -151,11 +159,11 @@ export async function sendManualEmail(input: ManualSendInput): Promise<ManualSen
     );
   }
 
-  const settings = await getOrCreateSettings(input.parkSlug ?? "delovoy");
+  const { parkSlug } = input;
+  const settings = await getOrCreateSettings(parkSlug);
 
   let template: EmailTemplate | null = null;
   if (input.templateKey) {
-    const parkSlug = input.parkSlug ?? "delovoy";
     template = await prisma.emailTemplate.findUnique({
       where: { parkSlug_key: { parkSlug, key: input.templateKey } },
     });
@@ -175,7 +183,7 @@ export async function sendManualEmail(input: ManualSendInput): Promise<ManualSen
 
   const autoVars = contract
     ? buildVariables({ contract, payment: null, settings })
-    : baseVariablesForTenant(tenant, settings);
+    : baseVariablesForTenant(tenant, settings, parkSlug);
   const vars = { ...autoVars, ...(input.variables ?? {}) };
 
   const rendered = template
@@ -201,6 +209,7 @@ export async function sendManualEmail(input: ManualSendInput): Promise<ManualSen
       text: rendered.text ?? undefined,
     });
     const log = await logEmail({
+      parkSlug,
       type: "MANUAL",
       templateKey: template?.key,
       to: [addr],
@@ -224,7 +233,8 @@ export async function sendManualEmail(input: ManualSendInput): Promise<ManualSen
 
 function baseVariablesForTenant(
   tenant: Tenant,
-  settings: RentalNotificationSettings
+  settings: RentalNotificationSettings,
+  parkSlug: ParkSlug
 ): Record<string, string> {
   return {
     tenantName: tenant.companyName,
@@ -242,7 +252,7 @@ function baseVariablesForTenant(
     bankDetails: settings.bankDetails ?? "",
     managerName: settings.managerName ?? "",
     managerPhone: settings.managerPhone ?? "",
-    parkAddress: "Селятино, Московская область, Бизнес-парк «Деловой»",
+    parkAddress: PARK_ADDRESS[parkSlug],
   };
 }
 
@@ -270,7 +280,7 @@ export async function sendAutoReminder(params: {
   const recipients = resolveRecipients(payment.contract.tenant);
   if (recipients.length === 0) return { outcome: "NO_RECIPIENT" };
 
-  const parkSlug = payment.contract.parkSlug ?? "delovoy";
+  const parkSlug = toParkSlug(payment.contract.parkSlug);
   const template = await prisma.emailTemplate.findUnique({ where: { parkSlug_key: { parkSlug, key: templateKey } } });
   if (!template || !template.isActive) return { outcome: "TEMPLATE_INACTIVE" };
 
@@ -289,6 +299,7 @@ export async function sendAutoReminder(params: {
       text: rendered.text ?? undefined,
     });
     await logEmail({
+      parkSlug,
       type,
       templateKey: template.key,
       to: [addr],

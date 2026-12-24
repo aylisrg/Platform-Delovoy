@@ -16,89 +16,71 @@ import { CallWidget } from "@/components/public/call-widget";
 import { Navbar } from "@landing/components/navbar";
 import { Footer } from "@landing/components/footer";
 import { deriveSessionKeyFromHeaders, isPrefetchOrBot, recordFunnelStep } from "@/modules/analytics/product-events";
-import { PARK_LOCATION } from "@/lib/park-location";
 import { PUBLIC_CONTACTS } from "@/lib/public-contacts";
+import { buildPublicPriceRows } from "@/modules/gazebos/pricing";
+import type { GazeboResource } from "@/modules/gazebos/types";
+import { buildCancellationSummary } from "@/modules/booking/cancellation-summary";
+import { Faq } from "@/components/seo/faq";
+import { JsonLd } from "@/components/seo/json-ld";
+import {
+  breadcrumbJsonLd,
+  faqJsonLd,
+  formatRub,
+  minPrice,
+  openingHoursJsonLd,
+  pageMetadata,
+  placeJsonLd,
+  priceFromJsonLd,
+  type FaqItem,
+} from "@/lib/seo/site";
 
 export const dynamic = "force-dynamic";
 
-const APP_URL = "https://delovoy-park.ru";
-
-const jsonLd = {
-  "@context": "https://schema.org",
-  "@graph": [
-    {
-      "@type": "BreadcrumbList",
-      itemListElement: [
-        { "@type": "ListItem", position: 1, name: "Главная", item: APP_URL },
-        { "@type": "ListItem", position: 2, name: "Барбекю Парк", item: `${APP_URL}/gazebos` },
-      ],
-    },
-    {
-      "@type": "LocalBusiness",
-      "@id": `${APP_URL}/gazebos`,
-      name: "Барбекю Парк — Деловой Парк",
-      description: "Пять отапливаемых беседок с мангалом, от 12 до 30 человек. Онлайн-бронирование. Мангал, шампуры и уголь входят в аренду.",
-      url: `${APP_URL}/gazebos`,
-      telephone: PUBLIC_CONTACTS.gazebos.phone,
-      address: {
-        "@type": "PostalAddress",
-        addressLocality: "Селятино",
-        addressRegion: "Московская область",
-        addressCountry: "RU",
-      },
-      geo: {
-        "@type": "GeoCoordinates",
-        latitude: PARK_LOCATION.lat,
-        longitude: PARK_LOCATION.lon,
-      },
-      openingHoursSpecification: [
-        {
-          "@type": "OpeningHoursSpecification",
-          dayOfWeek: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
-          // Режим работы по п. 3.4 оферты и Приложению № 1.
-          opens: "11:00",
-          closes: "22:30",
-        },
-      ],
-      hasOfferCatalog: {
-        "@type": "OfferCatalog",
-        name: "Беседки с мангалом",
-        itemListElement: [
-          {
-            "@type": "Offer",
-            name: "Аренда беседки",
-            description: "Беседка с мангалом, от 12 до 30 человек. Мангал, решётка, шампуры и уголь входят в аренду.",
-            priceCurrency: "RUB",
-            priceSpecification: {
-              "@type": "UnitPriceSpecification",
-              unitText: "час",
-            },
-          },
-        ],
-      },
-      potentialAction: {
-        "@type": "ReserveAction",
-        target: `${APP_URL}/gazebos`,
-        result: { "@type": "Reservation", name: "Бронирование беседки" },
-      },
-    },
-  ],
-};
-
-export const metadata: Metadata = {
-  title: "Барбекю Парк",
+export const metadata: Metadata = pageMetadata({
+  title: "Аренда беседок с мангалом в Подмосковье — Барбекю Парк, Селятино",
   description:
-    "Барбекю Парк в бизнес-парке Деловой, Селятино. Пять отапливаемых беседок с мангалом, от 12 до 30 человек. Фото каждой беседки и онлайн-бронирование.",
-  alternates: {
-    canonical: "/gazebos",
-  },
-  openGraph: {
-    title: "Барбекю Парк — Деловой Парк",
-    description: "Барбекю Парк — беседки с мангалом от 12 до 30 человек. Селятино, Московская область. Онлайн-бронирование.",
-    url: "/gazebos",
-    images: [{ url: "/og-image.png", width: 1200, height: 630 }],
-  },
-};
+    "Снять беседку для шашлыка в Селятино, 30 км от Москвы по Киевскому шоссе. Пять закрытых беседок с отоплением на 12–30 человек, мангал, уголь и шампуры включены. Фото, цены, бронь онлайн.",
+  path: "/gazebos",
+});
+
+function buildFaq(resources: GazeboResource[], minBookingHours: number): FaqItem[] {
+  const prices = buildPublicPriceRows(resources);
+  const weekday = minPrice(prices.map((row) => row.weekdayHour));
+  const weekend = minPrice(prices.map((row) => row.weekendHour));
+  const capacities = resources.map((resource) => resource.capacity ?? 0).filter((value) => value > 0);
+  const cancellation = buildCancellationSummary();
+
+  return [
+    ...(weekday !== null && weekend !== null
+      ? [{
+          question: "Сколько стоит снять беседку с мангалом?",
+          answer: `С понедельника по четверг — от ${formatRub(weekday)} в час, с пятницы по воскресенье — от ${formatRub(weekend)} в час. Минимальное время — ${minBookingHours} ч. Вы платите по часам, но не больше цены за день.`,
+        }]
+      : []),
+    {
+      question: "Что входит в аренду беседки?",
+      answer: `${GAZEBO_INCLUDED.join("; ")}.`,
+    },
+    {
+      question: "Можно ли снять беседку зимой?",
+      answer: "Да. Беседки закрытые и с отоплением, поэтому компания сидит в тепле. Мангал стоит на улице у беседки, под навесом.",
+    },
+    ...(capacities.length > 0
+      ? [{
+          question: "На сколько человек рассчитаны беседки?",
+          answer: `Самая маленькая — до ${Math.min(...capacities)} человек, самая большая — до ${Math.max(...capacities)}. Подойдут и для дня рождения, и для корпоратива.`,
+        }]
+      : []),
+    {
+      question: "Можно ли отменить или перенести бронь?",
+      answer: cancellation.lines.slice(0, 2).join(" "),
+    },
+    {
+      question: "Можно ли приехать с собакой?",
+      answer: "Да, на поводке, а мелкие породы — в переноске.",
+    },
+  ];
+}
 
 export default async function GazebosPage() {
   const headersList = await headers();
@@ -117,12 +99,26 @@ export default async function GazebosPage() {
   ]);
 
   const workingHours = getGazeboWorkingHours(resources);
+  const [opens, closes] = workingHours?.split("–") ?? [];
+  const faq = buildFaq(resources, minBookingHours);
 
   return (
     <>
-      <script
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+      <JsonLd
+        graph={[
+          breadcrumbJsonLd("Аренда беседок", "/gazebos"),
+          placeJsonLd({
+            type: "LocalBusiness",
+            path: "/gazebos",
+            name: "Барбекю Парк",
+            description: "Аренда закрытых беседок с мангалом и отоплением на 12–30 человек в Селятино.",
+            image: "/media/IMG_3724_Custom.JPG.webp",
+            telephone: PUBLIC_CONTACTS.gazebos.phone,
+            ...(opens && closes && { openingHoursSpecification: openingHoursJsonLd(opens, closes) }),
+            ...priceFromJsonLd("Аренда беседки с мангалом", minPrice(resources.map((item) => item.pricePerHour)), "час"),
+          }),
+          faqJsonLd(faq),
+        ]}
       />
       <div className={styles.page}>
         <Navbar collapseAt="xl" action={bookingEnabled
@@ -134,11 +130,11 @@ export default async function GazebosPage() {
           <section className={`${styles.container} ${styles.intro}`} aria-labelledby="gazebos-heading">
             <nav className={styles.breadcrumbs} aria-label="Хлебные крошки">
               <Link href="/">Главная</Link><span aria-hidden="true">/</span>
-              <span aria-current="page">Барбекю Парк</span>
+              <span aria-current="page">Аренда беседок</span>
             </nav>
-            <h1 id="gazebos-heading" className={styles.title}>Барбекю Парк</h1>
-            <p className={styles.tagline}>Своя беседка. Своя компания.</p>
-            <p className={styles.introText}>Выберите номер, посмотрите фотографии и забронируйте время.</p>
+            <h1 id="gazebos-heading" className={styles.title}>Аренда беседок с&nbsp;мангалом</h1>
+            <p className={styles.tagline}>Барбекю Парк в Селятино</p>
+            <p className={styles.introText}>Пять закрытых беседок с отоплением для шашлыков, дня рождения или корпоратива. Выберите беседку по фото и забронируйте время.</p>
             <div className={styles.introActions}>
               {bookingEnabled && <BookOnlineButton source="hero" className={styles.textLink}>Забронировать онлайн →</BookOnlineButton>}
               {phoneInfo && <a href={`tel:${phoneInfo.phone}`} data-testid="hero-phone" className={styles.textLink}>{phoneInfo.displayPhone}</a>}
@@ -220,6 +216,8 @@ export default async function GazebosPage() {
 
         {/* Автостоянка */}
         <ParkingSection />
+
+        <Faq items={faq} />
         </main>
 
         {/* Sticky CTA на мобиле (~70px) не должен перекрывать низ футера (#1085). */}

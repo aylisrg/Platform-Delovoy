@@ -23,7 +23,7 @@ export async function GET(request: NextRequest) {
       return apiValidationError(parsed.error.issues[0].message);
     }
 
-    const result = await listTenants(parsed.data);
+    const result = await listTenants({ ...parsed.data, parkSlug: "nedelovoy" });
     return apiResponse(result.tenants, {
       page: result.page,
       perPage: result.limit,

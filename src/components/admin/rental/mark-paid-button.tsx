@@ -3,8 +3,15 @@
 import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import { useRouter } from "next/navigation";
+import type { RentalApiBase } from "@/modules/rental/parks";
 
-export function MarkPaidButton({ paymentId }: { paymentId: string }) {
+export function MarkPaidButton({
+  paymentId,
+  apiBase,
+}: {
+  paymentId: string;
+  apiBase: RentalApiBase;
+}) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
@@ -12,7 +19,7 @@ export function MarkPaidButton({ paymentId }: { paymentId: string }) {
   async function handleMark() {
     setError(null);
     try {
-      const res = await fetch(`/api/rental/payments/${paymentId}`, {
+      const res = await fetch(`${apiBase}/payments/${paymentId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ paidAt: new Date().toISOString() }),

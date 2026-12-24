@@ -17,6 +17,8 @@ export type SseHandle = {
   sendEvent: (event: unknown) => void;
   /** Зарегистрировать освобождение ресурса; выполнится ровно один раз. */
   addCleanup: (fn: () => void) => void;
+  /** Закрыть соединение со стороны сервера (например, доступ отозван). */
+  close: () => void;
 };
 
 export const SSE_MAX_CONNECTIONS_PER_KEY = 8;
@@ -40,7 +42,7 @@ export function createSseResponse(options: {
   /** Выполняется ровно один раз при завершении соединения. */
   onClose?: () => void | Promise<void>;
   /** Вызывается после каждого keepalive-тика, пока соединение живо. */
-  onKeepalive?: () => void | Promise<void>;
+  onKeepalive?: (sse: SseHandle) => void | Promise<void>;
   keepaliveMs?: number;
 }): Response {
   const { signal, connectionKey, onStart, onClose, onKeepalive } = options;
@@ -103,19 +105,32 @@ export function createSseResponse(options: {
       signal.addEventListener("abort", runClose, { once: true });
       cleanups.push(() => signal.removeEventListener("abort", runClose));
 
+      const sse: SseHandle = {
+        sendEvent: (event) => enqueueRaw(`data: ${JSON.stringify(event)}\n\n`),
+        // Клиент мог уйти, пока onStart ждал БД: список cleanups уже пройден,
+        // и подписка, оформленная после этого, осталась бы навсегда.
+        addCleanup: (fn) => {
+          if (closed) fn();
+          else cleanups.push(fn);
+        },
+        close: () => runClose(),
+      };
+
       const keepalive = setInterval(() => {
         enqueueRaw(": keepalive\n\n");
-        if (!closed && onKeepalive) Promise.resolve(onKeepalive()).catch(() => {});
+        if (!closed && onKeepalive) Promise.resolve(onKeepalive(sse)).catch(() => {});
       }, keepaliveMs);
       cleanups.push(() => clearInterval(keepalive));
 
       enqueueRaw(": connected\n\n");
       enqueueRaw("retry: 5000\n\n");
 
-      await onStart({
-        sendEvent: (event) => enqueueRaw(`data: ${JSON.stringify(event)}\n\n`),
-        addCleanup: (fn) => cleanups.push(fn),
-      });
+      try {
+        await onStart(sse);
+      } catch (err) {
+        console.error("[sse] onStart failed:", err);
+        runClose();
+      }
 
       // Клиент мог оборваться, пока onStart делал async-работу.
       if (signal.aborted) runClose();

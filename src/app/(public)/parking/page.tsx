@@ -5,87 +5,48 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Navbar } from "@landing/components/navbar";
 import { Footer } from "@landing/components/footer";
-import { PARK_LOCATION } from "@/lib/park-location";
+import { JsonLd } from "@/components/seo/json-ld";
+import { breadcrumbJsonLd, formatRub, openingHoursJsonLd, pageMetadata, placeJsonLd } from "@/lib/seo/site";
 
 // Static parking info — cache the page (ISR) and revalidate periodically so
 // edits propagate without rebuilding, while still serving from cache.
 export const revalidate = 600;
 
-const APP_URL = "https://delovoy-park.ru";
+const info = getParkingInfo();
 
-const jsonLd = {
-  "@context": "https://schema.org",
-  "@graph": [
-    {
-      "@type": "BreadcrumbList",
-      itemListElement: [
-        { "@type": "ListItem", position: 1, name: "Главная", item: APP_URL },
-        { "@type": "ListItem", position: 2, name: "Парковка", item: `${APP_URL}/parking` },
-      ],
-    },
-    {
-      "@type": "ParkingFacility",
-      "@id": `${APP_URL}/parking`,
-      name: "Парковка Деловой Парк",
-      description: "Бесплатная охраняемая парковка для арендаторов и гостей бизнес-парка Деловой, Селятино. 200+ машиномест.",
-      url: `${APP_URL}/parking`,
-      isAccessibleForFree: true,
-      address: {
-        "@type": "PostalAddress",
-        addressLocality: "Селятино",
-        addressRegion: "Московская область",
-        addressCountry: "RU",
-      },
-      geo: {
-        "@type": "GeoCoordinates",
-        latitude: PARK_LOCATION.lat,
-        longitude: PARK_LOCATION.lon,
-      },
-      openingHoursSpecification: {
-        "@type": "OpeningHoursSpecification",
-        dayOfWeek: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
-        opens: "00:00",
-        closes: "23:59",
-      },
-    },
-  ],
-};
-
-export const metadata: Metadata = {
-  title: "Парковка",
-  description:
-    "Бесплатная парковка для арендаторов и гостей бизнес-парка Деловой, Селятино. 200+ машиномест. Видеонаблюдение, охрана.",
-  alternates: {
-    canonical: "/parking",
-  },
-  openGraph: {
-    title: "Парковка — Деловой Парк",
-    description: "200+ машиномест, бесплатно для арендаторов и гостей. Бизнес-парк Деловой, Селятино.",
-    url: "/parking",
-    images: [{ url: "/og-image.png", width: 1200, height: 630 }],
-  },
-};
-
-const fmtRub = (n: number) => n.toLocaleString("ru-RU") + " ₽";
+export const metadata: Metadata = pageMetadata({
+  title: `Парковка бизнес-парка «Деловой», Селятино — ${info.totalSpots} мест`,
+  description: `Парковка бизнес-парка в Селятино: ${info.tenantSpots} мест для арендаторов бесплатно и ${info.guestSpots} гостевых, первые 2 часа бесплатно. Круглосуточно. Отдельно — платная охраняемая стоянка.`,
+  path: "/parking",
+});
 
 export default function ParkingPage() {
-  const info = getParkingInfo();
   const pricing = getParkingPricing();
 
   return (
     <>
-      <script
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+      <JsonLd
+        graph={[
+          breadcrumbJsonLd("Парковка", "/parking"),
+          placeJsonLd({
+            type: "ParkingFacility",
+            path: "/parking",
+            name: "Парковка бизнес-парка «Деловой»",
+            description: `Парковка на ${info.totalSpots} мест: ${info.tenantSpots} для арендаторов и ${info.guestSpots} гостевых.`,
+            openingHoursSpecification: openingHoursJsonLd("00:00", "23:59"),
+          }),
+        ]}
       />
       <div className="min-h-screen bg-zinc-50">
         <Navbar />
         <div className="pt-14">
           <header className="bg-white border-b border-zinc-200">
             <div className="max-w-4xl mx-auto px-4 py-8">
-              <h1 className="text-3xl font-bold text-zinc-900">Парковка</h1>
+              <h1 className="text-3xl font-bold text-zinc-900">Парковка бизнес-парка «Деловой»</h1>
               <p className="mt-2 text-zinc-600">
-                Информация о парковке бизнес-парка Деловой
+                {info.totalSpots} мест на территории в Селятино, круглосуточно.
+                Нужно оставить машину надолго — есть{" "}
+                <Link href="/avtostoyanka" className="text-blue-600 hover:underline">охраняемая стоянка</Link>.
               </p>
             </div>
           </header>
@@ -167,8 +128,8 @@ export default function ParkingPage() {
                       {pricing.tariffs.map((t) => (
                         <tr key={t.vehicle} className="border-b border-zinc-50">
                           <td className="py-2.5 text-zinc-900">{t.vehicle}</td>
-                          <td className="py-2.5 text-zinc-600 text-right tabular-nums">{fmtRub(t.nightPrice)}</td>
-                          <td className="py-2.5 text-zinc-600 text-right tabular-nums">{fmtRub(t.dayPrice)}</td>
+                          <td className="py-2.5 text-zinc-600 text-right tabular-nums">{formatRub(t.nightPrice)}</td>
+                          <td className="py-2.5 text-zinc-600 text-right tabular-nums">{formatRub(t.dayPrice)}</td>
                         </tr>
                       ))}
                     </tbody>

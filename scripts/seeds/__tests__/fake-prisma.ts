@@ -93,7 +93,7 @@ interface ModelDelegate {
     where: WhereCondition;
     data: Record<string, unknown>;
   }) => Promise<{ count: number }>;
-  count: () => Promise<number>;
+  count: (args?: { where?: WhereCondition }) => Promise<number>;
   __store: ModelStore;
 }
 
@@ -185,8 +185,9 @@ function makeDelegate(uniqueKeys: string[][]): ModelDelegate {
       });
       return { count };
     },
-    async count() {
-      return store.rows.length;
+    async count(args) {
+      const where = args?.where;
+      return where ? store.rows.filter((r) => matches(r, where)).length : store.rows.length;
     },
   };
 }
@@ -204,10 +205,11 @@ export interface FakePrisma {
   moduleAssignment: ModelDelegate;
   adminPermission: ModelDelegate;
   offerVersion: ModelDelegate;
+  $transaction: <T>(fn: (tx: PrismaClient) => Promise<T>) => Promise<T>;
 }
 
 export function createFakePrisma(): FakePrisma {
-  return {
+  const fake: FakePrisma = {
     user: makeDelegate([["telegramId"], ["email"]]),
     module: makeDelegate([["slug"]]),
     resource: makeDelegate([]), // no DB-level unique
@@ -223,7 +225,10 @@ export function createFakePrisma(): FakePrisma {
       ["documentKey", "number"],
       ["documentKey", "slug"],
     ]),
+    // Откат не эмулируется — проверяется на настоящей БД.
+    $transaction: (fn) => fn(asPrisma(fake)),
   };
+  return fake;
 }
 
 /** Cast helper — fake-prisma exposes only the subset used by seeders. */

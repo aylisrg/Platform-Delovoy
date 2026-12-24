@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState, useRef } from "react";
 import { useSession, signOut } from "next-auth/react";
 import { useNavigationLayout, navigationGroups, toggleFavorite } from "./navigation-layout";
+import { useAdminLive } from "./live-provider";
 import {
   ALL_NAVIGATION,
   DELOVOY_SECTIONS,
@@ -14,7 +15,6 @@ import {
 } from "./navigation";
 
 const PARK_STORAGE_KEY = "admin-park-context";
-const BADGE_POLL_INTERVAL = 30_000;
 
 type MobileNavProps = {
   open: boolean;
@@ -28,8 +28,7 @@ export function MobileNav({ open, onClose }: MobileNavProps) {
   const pathname = usePathname();
   const { data: session } = useSession();
   const layout = useNavigationLayout();
-  const [allowedSections, setAllowedSections] = useState<string[] | null>(null);
-  const [badgeCounts, setBadgeCounts] = useState<Record<string, number>>({});
+  const { sections: allowedSections, badgeCounts } = useAdminLive();
   const [park, setPark] = useState<ParkContext>("delovoy");
 
   useEffect(() => {
@@ -44,29 +43,6 @@ export function MobileNav({ open, onClose }: MobileNavProps) {
       if (stored === "delovoy" || stored === "nedelovoy") setPark(stored);
     } catch {}
   }, [pathname]);
-
-  useEffect(() => {
-    fetch("/api/admin/permissions/me")
-      .then((res) => res.json())
-      .then((data) => {
-        if (data.success) setAllowedSections(data.data.sections);
-        else setAllowedSections([]);
-      })
-      .catch(() => setAllowedSections([]));
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    function poll() {
-      fetch("/api/admin/badge-counts")
-        .then((res) => res.json())
-        .then((data) => { if (data.success && active) setBadgeCounts(data.data); })
-        .catch(() => {});
-    }
-    poll();
-    const interval = setInterval(poll, BADGE_POLL_INTERVAL);
-    return () => { active = false; clearInterval(interval); };
-  }, []);
 
   useEffect(() => {
     if (!open) return;

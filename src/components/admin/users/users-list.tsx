@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { Badge } from "@/components/ui/badge";
@@ -83,7 +83,9 @@ function AuthProviderBadges({ providers }: { providers?: string[] }) {
 export function UsersList({ filterRole }: { filterRole?: "team" | undefined }) {
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
+  const [appliedSearch, setAppliedSearch] = useState("");
   const [deleting, setDeleting] = useState<string | null>(null);
   const [editingRole, setEditingRole] = useState<string | null>(null);
   const [savingRole, setSavingRole] = useState<string | null>(null);
@@ -113,39 +115,48 @@ export function UsersList({ filterRole }: { filterRole?: "team" | undefined }) {
   const [total, setTotal] = useState(0);
   const PAGE_SIZE = 50;
 
-  const fetchUsers = useCallback(async (searchQuery?: string, pageNum = 0) => {
+  // Only the latest request may update the list — typing and paging race.
+  const requestSeq = useRef(0);
+
+  const reload = useCallback(async () => {
+    const seq = ++requestSeq.current;
     try {
       const params = new URLSearchParams();
-      if (searchQuery) params.set("search", searchQuery);
+      if (appliedSearch) params.set("search", appliedSearch);
       if (filterRole === "team") params.set("role", "team");
       params.set("limit", String(PAGE_SIZE));
-      params.set("offset", String(pageNum * PAGE_SIZE));
+      params.set("offset", String(page * PAGE_SIZE));
       const qs = params.toString();
       const res = await fetch(`/api/users${qs ? `?${qs}` : ""}`);
       const data = await res.json();
+      if (seq !== requestSeq.current) return;
       if (data.success) {
         setUsers(data.data);
         if (data.meta?.total !== undefined) setTotal(data.meta.total);
+        setLoadError(null);
+      } else {
+        setLoadError(data.error?.message ?? "Не удалось загрузить список");
       }
     } catch {
-      // silently fail
+      if (seq === requestSeq.current) setLoadError("Не удалось загрузить список: нет связи с сервером");
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) setLoading(false);
     }
-  }, [filterRole]);
+  }, [filterRole, appliedSearch, page]);
 
   useEffect(() => {
-    fetchUsers(undefined, 0);
-  }, [fetchUsers]);
+    void reload();
+  }, [reload]);
 
   // Debounced search
   useEffect(() => {
+    if (search === appliedSearch) return;
     const timer = setTimeout(() => {
       setPage(0);
-      fetchUsers(search || undefined, 0);
+      setAppliedSearch(search);
     }, 300);
     return () => clearTimeout(timer);
-  }, [search, fetchUsers]);
+  }, [search, appliedSearch]);
 
   async function patchRole(user: User, newRole: Role, confirmSeeded = false) {
     const res = await fetch(`/api/users/${user.id}`, {
@@ -264,6 +275,7 @@ export function UsersList({ filterRole }: { filterRole?: "team" | undefined }) {
       const data = (await res.json()) as { success: boolean; error?: ApiErrorBody };
       if (data.success) {
         setUsers((prev) => prev.filter((u) => u.id !== user.id));
+        setTotal((t) => Math.max(0, t - 1));
         setDeleteConfirmUser(null);
       } else if (data.error?.code === "USER_HAS_HISTORY") {
         // AC-A3.1: explain what blocks the delete instead of an error.
@@ -287,11 +299,10 @@ export function UsersList({ filterRole }: { filterRole?: "team" | undefined }) {
     const name = excludeTarget?.user.name || "Пользователь";
     setExcludeTarget(null);
     setBanner(`${name}: исключён из команды. Доступ закрыт, сессии завершены.`);
-    fetchUsers(search || undefined, page);
+    void reload();
   }
 
   const stats = {
-    total: users.length,
     superadmins: users.filter((u) => u.role === "SUPERADMIN").length,
     admins: users.filter((u) => u.role === "ADMIN").length,
     managers: users.filter((u) => u.role === "MANAGER").length,
@@ -302,12 +313,17 @@ export function UsersList({ filterRole }: { filterRole?: "team" | undefined }) {
     <div className="space-y-6">
       {/* Stats */}
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-5">
-        <StatCard label="Всего" value={stats.total} />
+        <StatCard label="Всего" value={total} />
         <StatCard label="Суперадмины" value={stats.superadmins} color="text-red-600" />
         <StatCard label="Администраторы" value={stats.admins} color="text-rose-600" />
         <StatCard label="Менеджеры" value={stats.managers} color="text-amber-600" />
         <StatCard label="Пользователи" value={stats.regular} color="text-zinc-600" />
       </div>
+      {total > PAGE_SIZE && (
+        <p className="-mt-3 text-xs text-zinc-400">
+          Роли посчитаны по открытой странице списка, «Всего» — по всему списку.
+        </p>
+      )}
 
       {/* Actions bar */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -333,7 +349,11 @@ export function UsersList({ filterRole }: { filterRole?: "team" | undefined }) {
             />
           </svg>
         </div>
-        <CreateUserForm onUserCreated={() => fetchUsers(search || undefined)} />
+        <CreateUserForm
+          // Новые — вверху списка: уводим на первую страницу, а не показываем
+          // её строки под номером текущей.
+          onUserCreated={() => (page === 0 ? void reload() : setPage(0))}
+        />
       </div>
 
       {banner && (
@@ -353,6 +373,13 @@ export function UsersList({ filterRole }: { filterRole?: "team" | undefined }) {
         </div>
       )}
 
+      {loadError && (
+        <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          <span>{loadError}</span>{" "}
+          <button type="button" onClick={() => void reload()} className="underline">Повторить</button>
+        </div>
+      )}
+
       {/* Users table */}
       <div className="rounded-xl border border-zinc-200 bg-white shadow-sm overflow-hidden">
         <div className="px-6 py-4 border-b border-zinc-100">
@@ -360,7 +387,7 @@ export function UsersList({ filterRole }: { filterRole?: "team" | undefined }) {
             Список пользователей
             {search && (
               <span className="ml-2 text-sm font-normal text-zinc-400">
-                найдено: {users.length}
+                найдено: {total}
               </span>
             )}
           </h2>
@@ -547,14 +574,14 @@ export function UsersList({ filterRole }: { filterRole?: "team" | undefined }) {
           </p>
           <div className="flex gap-2">
             <button
-              onClick={() => { const p = page - 1; setPage(p); fetchUsers(search || undefined, p); }}
+              onClick={() => setPage(page - 1)}
               disabled={page === 0}
               className="rounded-lg border border-zinc-300 px-3 py-1.5 text-sm text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 transition-colors"
             >
               Назад
             </button>
             <button
-              onClick={() => { const p = page + 1; setPage(p); fetchUsers(search || undefined, p); }}
+              onClick={() => setPage(page + 1)}
               disabled={(page + 1) * PAGE_SIZE >= total}
               className="rounded-lg border border-zinc-300 px-3 py-1.5 text-sm text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 transition-colors"
             >
@@ -571,7 +598,7 @@ export function UsersList({ filterRole }: { filterRole?: "team" | undefined }) {
           userName={permissionsUser.name}
           userRole={permissionsUser.role}
           onClose={() => setPermissionsUser(null)}
-          onSaved={() => fetchUsers(search || undefined)}
+          onSaved={() => void reload()}
         />
       )}
 

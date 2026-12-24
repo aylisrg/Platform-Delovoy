@@ -14,6 +14,10 @@ export type GazeboBill = {
   startTime: string;   // HH:MM
   endTime: string;     // HH:MM
   totalBill: number;
+  /** Онлайн-предоплата (ЮKassa) — уже проведена в леджер, вычитается из кассы. */
+  onlinePaidAmount?: number;
+  /** Принято менеджером на месте до завершения — своя строка в леджере уже есть. */
+  prepaidAmount?: number;
 };
 
 export type PaymentSplit = {
@@ -58,21 +62,28 @@ export function GazeboBillModal({
     discountPercent > 0 ? Math.round(originalTotal * discountPercent / 100) : 0;
   const effectiveTotal = originalTotal - discountAmount;
 
-  const [cashRaw, setCashRaw] = useState(String(effectiveTotal));
+  // Уже принятые деньги вычитаются так же, как в серверном гейте завершения:
+  // иначе менеджер берёт с гостя полную сумму второй раз, а леджер её дублирует.
+  const onlinePaid = bill.onlinePaidAmount ?? 0;
+  const prepaid = bill.prepaidAmount ?? 0;
+  const alreadyPaid = onlinePaid + prepaid;
+  const toCollect = Math.max(0, Math.round((effectiveTotal - alreadyPaid) * 100) / 100);
+
+  const [cashRaw, setCashRaw] = useState(String(toCollect));
   const [cardRaw, setCardRaw] = useState("0");
 
   const cash = parseFloat(cashRaw) || 0;
   const card = parseFloat(cardRaw) || 0;
-  const remainder = Math.round((effectiveTotal - cash - card) * 100) / 100;
+  const remainder = Math.round((toCollect - cash - card) * 100) / 100;
   const isBalanced = Math.abs(remainder) < 0.01;
   // Defense in depth: server enforces PAYMENT_REQUIRED in updateBookingStatus.
-  const isUnderpaid = effectiveTotal > 0 && cash + card < effectiveTotal;
+  const isUnderpaid = toCollect > 0 && cash + card < toCollect;
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional reset on amount change
-    setCashRaw(String(effectiveTotal));
+    setCashRaw(String(toCollect));
     setCardRaw("0");
-  }, [effectiveTotal]);
+  }, [toCollect]);
 
   useEffect(() => {
     if (isOpen) {
@@ -87,14 +98,14 @@ export function GazeboBillModal({
   function handleCashChange(val: string) {
     setCashRaw(val);
     const parsed = parseFloat(val) || 0;
-    const auto = Math.max(0, Math.round((effectiveTotal - parsed) * 100) / 100);
+    const auto = Math.max(0, Math.round((toCollect - parsed) * 100) / 100);
     setCardRaw(String(auto));
   }
 
   function handleCardChange(val: string) {
     setCardRaw(val);
     const parsed = parseFloat(val) || 0;
-    const auto = Math.max(0, Math.round((effectiveTotal - parsed) * 100) / 100);
+    const auto = Math.max(0, Math.round((toCollect - parsed) * 100) / 100);
     setCashRaw(String(auto));
   }
 
@@ -151,17 +162,35 @@ export function GazeboBillModal({
                 </div>
               </div>
             )}
+            {onlinePaid > 0 && (
+              <div className="border-b border-emerald-200 px-4 py-2.5 bg-emerald-50/50">
+                <div className="flex justify-between text-sm text-emerald-800">
+                  <span>Оплачено онлайн</span>
+                  <span className="tabular-nums font-medium">−{formatMoney(onlinePaid)}</span>
+                </div>
+              </div>
+            )}
+            {prepaid > 0 && (
+              <div className="border-b border-emerald-200 px-4 py-2.5 bg-emerald-50/50">
+                <div className="flex justify-between text-sm text-emerald-800">
+                  <span>Предоплата на месте</span>
+                  <span className="tabular-nums font-medium">−{formatMoney(prepaid)}</span>
+                </div>
+              </div>
+            )}
             <div className="px-4 py-3 bg-white">
               <div className="flex justify-between items-center">
-                <span className="text-base font-bold text-zinc-900">ИТОГО</span>
+                <span className="text-base font-bold text-zinc-900">
+                  {alreadyPaid > 0 ? "К ОПЛАТЕ" : "ИТОГО"}
+                </span>
                 <div className="text-right">
-                  {showDiscount && discountPercent > 0 && (
+                  {((showDiscount && discountPercent > 0) || alreadyPaid > 0) && (
                     <span className="text-sm text-zinc-400 line-through mr-2 tabular-nums">
                       {formatMoney(originalTotal)}
                     </span>
                   )}
                   <span className="text-xl font-bold text-zinc-900 tabular-nums">
-                    {formatMoney(effectiveTotal)}
+                    {formatMoney(toCollect)}
                   </span>
                 </div>
               </div>
@@ -313,7 +342,7 @@ export function GazeboBillModal({
           <button
             type="button"
             onClick={handleConfirm}
-            disabled={confirming || !discountValid || isUnderpaid}
+            disabled={confirming || !isBalanced || !discountValid || isUnderpaid}
             className="flex-1 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 transition-colors disabled:opacity-50"
           >
             {confirming ? "Завершение..." : "Завершить бронь"}

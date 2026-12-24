@@ -31,6 +31,8 @@ export type AvitoMarketingStats = AvitoItemStatsResult & {
   dateFrom: string;
   dateTo: string;
   configured: boolean;
+  /** Авито не ответил: нули — это «нет данных». */
+  failed?: boolean;
 };
 
 /** Item record as exposed by /api/avito/items. */

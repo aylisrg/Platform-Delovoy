@@ -77,6 +77,7 @@ export function ContactsSection() {
             lon={PARK_LON}
             zoom={17}
             title="Бизнес-парк «Деловой» — Селятино, Промышленная ул., 1"
+            address="Селятино, Промышленная ул., 1 — бизнес-парк «Деловой»"
             theme="light"
             className="aspect-[4/3] min-h-[460px]"
           />

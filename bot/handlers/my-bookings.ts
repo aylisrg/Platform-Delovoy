@@ -1,7 +1,7 @@
 import { Bot, InlineKeyboard } from "grammy";
 import type { Context } from "grammy";
 
-import { botFetch, API_URL } from "../lib/api";
+import { botFetch } from "../lib/api";
 import { escapeHtml } from "@/lib/telegram/escape";
 
 type BotContext = Context;
@@ -147,8 +147,10 @@ export async function showBookings(ctx: BotContext, edit = false) {
       `/api/bot/my-bookings?telegramId=${telegramId}`
     );
     const data = await res.json();
+    // Отказ API — не «броней нет»: иначе гость решит, что его бронь пропала.
+    if (!data.success) throw new Error(data.error?.code ?? "MY_BOOKINGS_FAILED");
 
-    if (!data.success || data.data.length === 0) {
+    if (data.data.length === 0) {
       const text = "📋 У вас пока нет бронирований.\n\nЗабронируйте беседку или стол в Плей Парке!";
       const keyboard = new InlineKeyboard()
         .text("🏕 Барбекю Парк", "gazebos:list")
@@ -198,9 +200,17 @@ export async function showBookings(ctx: BotContext, edit = false) {
 
     if (edit) await ctx.editMessageText(text, { parse_mode: "HTML", reply_markup: keyboard });
     else await ctx.reply(text, { parse_mode: "HTML", reply_markup: keyboard });
-  } catch {
+  } catch (err) {
+    // «Обновить» без изменений: Telegram отвечает 400, список уже верный.
+    if (err instanceof Error && err.message.includes("message is not modified")) return;
+
     const text = "Ошибка загрузки бронирований. Попробуйте позже.";
-    if (edit) await ctx.editMessageText(text);
-    else await ctx.reply(text);
+    const opts = {
+      reply_markup: new InlineKeyboard()
+        .text("🔄 Повторить", "mybookings:list")
+        .text("← Меню", "menu:main"),
+    };
+    if (edit) await ctx.editMessageText(text, opts);
+    else await ctx.reply(text, opts);
   }
 }

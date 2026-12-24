@@ -9,7 +9,7 @@ vi.mock("@/modules/notifications/queue", () => ({ enqueueNotification: vi.fn() }
 vi.mock("@/modules/notifications/channels/email", () => ({ sendTransactionalEmail: vi.fn().mockResolvedValue({ success: true }) }));
 vi.mock("@/modules/clients/service", () => ({ upsertClientByPhone: vi.fn() }));
 vi.mock("@/modules/inventory/service", () => ({
-  validateAndSnapshotItems: vi.fn(), saleBookingItems: vi.fn(), returnBookingItems: vi.fn(),
+  validateAndSnapshotItems: vi.fn(), sellAvailableBookingItems: vi.fn().mockResolvedValue([]), returnBookingItems: vi.fn(),
   InventoryError: class InventoryError extends Error {},
 }));
 vi.mock("@/lib/metrika-server", () => ({ trackServerGoal: vi.fn() }));
@@ -23,7 +23,7 @@ vi.mock("@/lib/yookassa/client", async (original) => ({
 }));
 vi.mock("@/lib/db", () => ({ prisma: {
   booking: { findFirst: vi.fn(), findUnique: vi.fn(), findUniqueOrThrow: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
-  payment: { findUnique: vi.fn(), findUniqueOrThrow: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
+  payment: { findFirst: vi.fn(), findUnique: vi.fn(), findUniqueOrThrow: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
   user: { findUnique: vi.fn() }, resource: { findFirst: vi.fn(), findUnique: vi.fn() }, module: { findUnique: vi.fn() },
   offerVersion: { findFirst: vi.fn() }, financialTransaction: { create: vi.fn() }, auditLog: { create: vi.fn() },
   systemEvent: { create: vi.fn() }, $executeRaw: vi.fn(), $transaction: vi.fn(),
@@ -32,7 +32,7 @@ vi.mock("@/lib/db", () => ({ prisma: {
 import { prisma } from "@/lib/db";
 import { createPayment, getPayment, isYooKassaConfigured, YooKassaError } from "@/lib/yookassa/client";
 import { enqueueNotification } from "@/modules/notifications/queue";
-import { saleBookingItems, returnBookingItems, validateAndSnapshotItems } from "@/modules/inventory/service";
+import { sellAvailableBookingItems, returnBookingItems, validateAndSnapshotItems } from "@/modules/inventory/service";
 import { log } from "@/lib/logger";
 import { addItemsToBooking, cancelBooking, getBookingBill, updateBookingStatus } from "../service";
 import { POST as checkout } from "@/app/api/ps-park/book/route";
@@ -46,6 +46,14 @@ const input = {
 };
 let bookings: Map<string, Booking>;
 let payments: Map<string, Payment>;
+let version = 0;
+/** `@updatedAt`: каждая запись меняет версию строки, на неё опирается условное обновление. */
+const touched = () => ({ updatedAt: new Date(++version) });
+const isStale = (row: Booking, where: { status?: string | { in: string[] }; updatedAt?: Date }) => {
+  const statuses = typeof where.status === "string" ? [where.status] : where.status?.in;
+  return (statuses && !statuses.includes(row.status)) ||
+    (where.updatedAt !== undefined && where.updatedAt.getTime() !== row.updatedAt.getTime());
+};
 const booking = () => [...bookings.values()][0];
 const payment = () => [...payments.values()][0];
 const paidEvent = { type: "notification", event: "payment.succeeded", object: { id: "provider-1", amount: { value: "1.00" }, metadata: undefined as { paymentId: string } | undefined } };
@@ -94,17 +102,18 @@ beforeEach(() => {
   vi.mocked(prisma.booking.findUnique).mockImplementation((async ({ where }: { where: { id: string } }) => bookings.get(where.id) ?? null) as never);
   vi.mocked(prisma.booking.create).mockImplementation((async ({ data }: { data: Booking }) => {
     if (bookings.has(data.id)) throw Object.assign(new Error("unique"), { code: "P2002" });
-    const row = { ...data, deletedAt: null, createdAt: new Date() };
+    const row = { ...data, deletedAt: null, createdAt: new Date(), ...touched() };
     bookings.set(row.id, row); return row;
   }) as never);
-  vi.mocked(prisma.booking.update).mockImplementation((async ({ where, data }: { where: { id: string }; data: Partial<Booking> }) => {
-    const row = { ...bookings.get(where.id)!, ...data }; bookings.set(row.id, row); return row;
+  vi.mocked(prisma.booking.update).mockImplementation((async ({ where, data }: { where: { id: string; status?: string; updatedAt?: Date }; data: Partial<Booking> }) => {
+    const current = bookings.get(where.id);
+    if (!current || isStale(current, where)) throw Object.assign(new Error("not found"), { code: "P2025" });
+    const row = { ...current, ...data, ...touched() }; bookings.set(row.id, row); return row;
   }) as never);
-  vi.mocked(prisma.booking.updateMany).mockImplementation((async ({ where, data }: { where: { id: string; status: string | { in: string[] } }; data: Partial<Booking> }) => {
+  vi.mocked(prisma.booking.updateMany).mockImplementation((async ({ where, data }: { where: { id: string; status: string | { in: string[] }; updatedAt?: Date }; data: Partial<Booking> }) => {
     const row = bookings.get(where.id);
-    const statuses = typeof where.status === "string" ? [where.status] : where.status.in;
-    if (!row || !statuses.includes(row.status)) return { count: 0 };
-    bookings.set(row.id, { ...row, ...data }); return { count: 1 };
+    if (!row || isStale(row, where)) return { count: 0 };
+    bookings.set(row.id, { ...row, ...data, ...touched() }); return { count: 1 };
   }) as never);
   const findPayment = ({ where }: { where: { id?: string; idempotenceKey?: string; providerPaymentId?: string } }) =>
     [...payments.values()].find((p) => Object.entries(where).every(([key, value]) => p[key as keyof Payment] === value)) ?? null;
@@ -348,7 +357,7 @@ describe("Play Park: HTTP checkout → общий payments → webhook (БД и 
     expect(booking().status).toBe("CANCELLED");
     expect(booking().metadata).toMatchObject({ onlinePaidAmount: "1000.00", managerNote: "перенести" });
     expect(prisma.financialTransaction.create).toHaveBeenCalledTimes(1);
-    expect(saleBookingItems).not.toHaveBeenCalled();
+    expect(sellAvailableBookingItems).not.toHaveBeenCalled();
   });
 
   it.each(["amount", "currency", "subject", "paid"])("re-fetch с несовпадением %s не подтверждает бронь", async (kind) => {
@@ -429,6 +438,6 @@ describe("Play Park: HTTP checkout → общий payments → webhook (БД и 
     const b = booking();
     bookings.set(b.id, { ...b, metadata: { ...(b.metadata as object), items: [{ skuId: "sku-1", quantity: 1 }] } });
     await notify(); await notify();
-    expect(saleBookingItems).toHaveBeenCalledTimes(1);
+    expect(sellAvailableBookingItems).toHaveBeenCalledTimes(1);
   });
 });

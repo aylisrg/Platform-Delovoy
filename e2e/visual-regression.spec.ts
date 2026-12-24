@@ -1,5 +1,14 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import { loginAs } from "./helpers/auth";
+
+/** Картинки ниже первого экрана грузятся при прокрутке, а fullPage не прокручивает. */
+async function loadLazyImages(page: Page): Promise<void> {
+  for (const image of await page.locator('img[loading="lazy"]').all()) {
+    await image.scrollIntoViewIfNeeded();
+    await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
+  }
+  await page.evaluate(() => window.scrollTo(0, 0));
+}
 
 /**
  * Скриншот-регрессии ключевых страниц (issue #579). CSS/layout-поломки
@@ -15,24 +24,12 @@ import { loginAs } from "./helpers/auth";
  */
 test.describe("Скриншот-регрессии ключевых страниц", () => {
   test("главная — desktop", async ({ page }) => {
+    // Фоновое видео появляется после загрузки, и его кадр недетерминирован.
+    // Mask не подходит: видео занимает всю секцию, маска скрыла бы заголовок и
+    // кнопки. С reduced-motion видео не монтируется, фон — неподвижный постер.
+    await page.emulateMedia({ reducedMotion: "reduce" });
     await page.goto("/");
-    // Десктопный hero — автоплей-видео (`hero-section-with-video.tsx`),
-    // конкретный кадр в момент снимка недетерминирован между прогонами.
-    // `mask` тут не подходит: у видео-слоя `absolute inset-0` на всю
-    // секцию, а заголовок/CTA/статистика лежат поверх него в том же
-    // прямоугольнике (просто выше по z-index) — маска по bounding box
-    // скрыла бы вместе с видео и весь текстовый контент, который как раз
-    // и должен остаться проверяемым (см. AC1: намеренная поломка цвета
-    // кнопки обязана валить тест). Вместо маски — детерминированно
-    // останавливаем и скрываем сам <video> перед снимком: фон остаётся
-    // сплошным (`bg-[#f5f5f7]`), контент поверх — как есть.
-    await page.evaluate(() => {
-      const video = document.querySelector<HTMLVideoElement>('[data-testid="hero-video"] video');
-      if (video) {
-        video.pause();
-        video.style.display = "none";
-      }
-    });
+    await loadLazyImages(page);
     await expect(page).toHaveScreenshot("home-desktop.png", {
       fullPage: true,
       animations: "disabled",

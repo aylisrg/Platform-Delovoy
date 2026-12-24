@@ -58,6 +58,11 @@ export function formatSlot(d: Record<string, unknown>): string {
   return [date, time].filter(Boolean).join(" · ");
 }
 
+/** Прежний слот перенесённой брони; пусто, если событие его не передало. */
+export function formatOldSlot(d: Record<string, unknown>): string {
+  return formatSlot({ date: d.oldDate, startTime: d.oldStartTime, endTime: d.oldEndTime });
+}
+
 /**
  * Клиент одной строкой: «Иван Петров · +7 999 123-45-67». Пустая строка, если
  * ни имени, ни телефона нет — шаблон тогда опускает строку целиком, а не

@@ -79,6 +79,7 @@ describe("GET /api/health", () => {
 
     expect(res.status).toBe(503);
     expect(body.status).toBe("unhealthy");
+    expect(JSON.stringify(body)).not.toContain("db down");
     // DB unreachable → no CRITICAL log attempt (SystemEvent write would fail).
     expect(log.critical).not.toHaveBeenCalled();
   });
@@ -141,5 +142,21 @@ describe("GET /api/health", () => {
 
     expect(log.critical).toHaveBeenCalledTimes(1);
     expect(redis.get).not.toHaveBeenCalled();
+  });
+});
+
+describe("GET /api/health — публичный ответ", () => {
+  it("текст ошибки базы и Redis наружу не уходит", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(prisma.$queryRaw).mockRejectedValue(
+      new Error("Can't reach database server at `db-internal:5432`"),
+    );
+    vi.mocked(redis.ping).mockRejectedValue(new Error("connect ECONNREFUSED 10.0.0.7:6379"));
+
+    const body = JSON.stringify(await (await GET()).json());
+
+    expect(body).not.toContain("db-internal");
+    expect(body).not.toContain("10.0.0.7");
+    expect(body).toContain("Database not available");
   });
 });

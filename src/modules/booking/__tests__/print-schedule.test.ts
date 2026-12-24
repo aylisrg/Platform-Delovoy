@@ -130,4 +130,19 @@ describe("getPrintableDaySchedule (issue #668)", () => {
       expect.objectContaining({ where: expect.objectContaining({ moduleSlug: "ps-park" }) })
     );
   });
+
+  it("имя и телефон гостя берёт из учётной записи, если в брони их нет", async () => {
+    mockBookingFindMany.mockResolvedValue([
+      mockBooking({
+        clientName: null,
+        clientPhone: null,
+        user: { name: "Мария", phone: "+79991112233" },
+      }),
+    ]);
+
+    const [row] = await getPrintableDaySchedule("gazebos", "2030-06-15", false);
+
+    expect(row.clientName).toBe("Мария");
+    expect(row.clientPhone).toBe("+79991112233");
+  });
 });

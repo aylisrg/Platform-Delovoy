@@ -132,6 +132,34 @@ describe("seedCore", () => {
     expect(cappuccino[0].price).toBe(9999);
   });
 
+  it("повторный запуск не возвращает то, что переименовали, выключили или удалили в админке", async () => {
+    await seedCore(asPrisma(fake));
+    const edit = (rows: Record<string, unknown>[], name: string, data: object, key = "name") =>
+      Object.assign(rows.find((r) => r[key] === name)!, data);
+    edit(fake.resource.__store.rows, "Беседка №1", { name: "Беседка у пруда" });
+    edit(fake.resource.__store.rows, "Стол PlayStation 1", { name: "VIP-стол", isActive: false });
+    edit(fake.menuItem.__store.rows, "Капучино", { name: "Капучино 0,3" });
+    edit(fake.office.__store.rows, "101", { number: "101А" }, "number");
+    edit(fake.recurringExpense.__store.rows, "GitHub", { deletedAt: new Date() });
+    const snapshot = () =>
+      structuredClone([fake.resource, fake.menuItem, fake.office, fake.recurringExpense].map((m) => m.__store.rows));
+    const before = snapshot();
+
+    await seedCore(asPrisma(fake));
+
+    expect(snapshot()).toEqual(before);
+  });
+
+  it("пустая таблица одного модуля заполняется, даже если другие модули уже настроены", async () => {
+    await fake.resource.create({ data: { moduleSlug: "gazebos", name: "Своя беседка", isActive: false } });
+    await seedCore(asPrisma(fake));
+
+    const names = (slug: string) =>
+      fake.resource.__store.rows.filter((r) => r.moduleSlug === slug).map((r) => r.name);
+    expect(names("gazebos")).toEqual(["Своя беседка"]);
+    expect(names("ps-park")).toHaveLength(4);
+  });
+
   it("legacy admin migration: converts email-admin to telegram-admin", async () => {
     // Legacy: pre-existing admin with email and no telegramId
     await fake.user.create({

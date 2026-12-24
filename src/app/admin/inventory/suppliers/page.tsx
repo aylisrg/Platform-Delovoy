@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { prisma } from "@/lib/db";
+import { requireAdminSectionPage } from "@/lib/require-admin-section-page";
 import { AdminHeader } from "@/components/admin/header";
 import { SuppliersList } from "@/components/admin/inventory/suppliers-list";
 import type { SupplierSummary } from "@/modules/inventory/types";
@@ -18,6 +19,8 @@ const NAV_TABS = [
 ];
 
 export default async function SuppliersPage() {
+  await requireAdminSectionPage("inventory");
+
   const raw = await prisma.supplier.findMany({
     orderBy: [{ isActive: "desc" }, { name: "asc" }],
   });

@@ -1,37 +1,30 @@
-"use client";
+import Image from "next/image";
+import Link from "next/link";
 
 const services = [
   {
     id: "gazebos",
     title: "Барбекю Парк",
     description:
-      "Уютные беседки с мангалом и террасой на природе. Идеально для командного обеда, встречи с партнёрами или просто отдыха на свежем воздухе.",
+      "Аренда закрытых беседок с мангалом на 12–30 человек. Отапливаются, поэтому подходят и для зимы. Уголь, решётка и шампуры входят в стоимость.",
     cta: "Забронировать",
     href: "/gazebos",
     accent: "#16A34A",
-    photos: [
-      "/media/IMG_3724_Custom.JPG.webp",
-      "/media/IMG_3874-HDR_Custom.JPG.webp",
-      "/media/IMG_3891-HDR_Custom.JPG.webp",
-    ],
     coverPhoto: "/media/IMG_3724_Custom.JPG.webp",
-    tag: "Беседки · Мангал · Природа",
+    photoAlt: "Беседка с мангалом в Барбекю Парке, Селятино",
+    tag: "Беседки · Мангал · Круглый год",
   },
   {
     id: "ps-park",
     title: "Плей Парк",
     description:
-      "PlayStation 5 и PS4, комфортные кресла, большие экраны. Корпоративные турниры, командный отдых, геймерские вечера.",
+      "PlayStation 5 по часам: большие экраны, удобные кресла, игра вдвоём и компанией. Выберите стол и время заранее.",
     cta: "Забронировать",
     href: "/ps-park",
     accent: "#7C3AED",
-    photos: [
-      "/media/ps-park/IMG_4358.jpeg",
-      "/media/ps-park/IMG_4362.jpeg",
-      "/media/ps-park/IMG_4364.jpeg",
-    ],
     coverPhoto: "/media/ps-park/IMG_4358.jpeg",
-    tag: "PS5 · PS4 · Турниры",
+    photoAlt: "Игровое место с PlayStation 5 в Плей Парке, Селятино",
+    tag: "PS5 · От 1 часа",
   },
 ];
 
@@ -53,7 +46,9 @@ export function ServicesSection() {
             и отдыха.
           </h2>
           <p className="text-[#86868b] font-[family-name:var(--font-inter)] text-[15px] mt-4 max-w-md leading-relaxed">
-            Два сервиса на территории парка — бронируйте онлайн в любое время.
+            Беседки и PlayStation — онлайн в любое время. Ещё на территории есть{" "}
+            <Link href="/cafe" prefetch={false} className="text-[#0071e3] hover:underline">кафе с доставкой в офис</Link> и{" "}
+            <Link href="/avtostoyanka" prefetch={false} className="text-[#0071e3] hover:underline">охраняемая стоянка</Link>.
           </p>
         </div>
 
@@ -65,14 +60,12 @@ export function ServicesSection() {
             >
               {/* Photo */}
               <div className="relative w-full h-52 overflow-hidden bg-[#f5f5f7]">
-                <img
+                <Image
                   src={s.coverPhoto}
-                  alt={s.title}
-                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                  onError={(e) => {
-                    e.currentTarget.parentElement!.style.background = `${s.accent}15`;
-                    e.currentTarget.style.display = "none";
-                  }}
+                  alt={s.photoAlt}
+                  fill
+                  sizes="(min-width: 768px) 590px, 100vw"
+                  className="object-cover group-hover:scale-105 transition-transform duration-500"
                 />
                 {/* Tag overlay */}
                 <div className="absolute bottom-3 left-3">

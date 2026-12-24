@@ -4,6 +4,7 @@ vi.mock("@/lib/db", () => ({
   prisma: {
     rentalContract: { findUnique: vi.fn() },
     tenant: { findUnique: vi.fn() },
+    rentalDeal: { findMany: vi.fn() },
     emailTemplate: { findUnique: vi.fn() },
     emailLog: { create: vi.fn() },
     rentalNotificationSettings: {
@@ -28,6 +29,7 @@ import {
 const mockedPrisma = prisma as unknown as {
   rentalContract: { findUnique: ReturnType<typeof vi.fn> };
   tenant: { findUnique: ReturnType<typeof vi.fn> };
+  rentalDeal: { findMany: ReturnType<typeof vi.fn> };
   emailTemplate: { findUnique: ReturnType<typeof vi.fn> };
   emailLog: { create: ReturnType<typeof vi.fn> };
   rentalNotificationSettings: {
@@ -58,6 +60,7 @@ beforeEach(() => {
   mockedPrisma.rentalNotificationSettings.findUnique.mockResolvedValue(SETTINGS);
   mockedPrisma.rentalNotificationSettings.upsert.mockResolvedValue(SETTINGS);
   mockedPrisma.emailLog.create.mockResolvedValue({ id: "log1" });
+  mockedPrisma.rentalDeal.findMany.mockResolvedValue([]);
   mockedSend.mockResolvedValue({ success: true });
 });
 
@@ -92,6 +95,7 @@ describe("sendManualEmail", () => {
         customSubject: "hi",
         customBodyHtml: "<p>hi</p>",
         sentById: "u1",
+        parkSlug: "delovoy",
       })
     ).rejects.toThrow(RentalEmailError);
   });
@@ -112,6 +116,7 @@ describe("sendManualEmail", () => {
         customSubject: "hi",
         customBodyHtml: "<p>hi</p>",
         sentById: "u1",
+        parkSlug: "delovoy",
       })
     ).rejects.toMatchObject({ code: "NO_VALID_RECIPIENT" });
   });
@@ -130,6 +135,7 @@ describe("sendManualEmail", () => {
         tenantId: "t1",
         to: ["a@x.ru"],
         sentById: "u1",
+        parkSlug: "delovoy",
       })
     ).rejects.toMatchObject({ code: "CONTENT_REQUIRED" });
   });
@@ -156,6 +162,7 @@ describe("sendManualEmail", () => {
       to: ["a@x.ru", "b@x.ru"],
       templateKey: "rental.manual",
       sentById: "u1",
+        parkSlug: "delovoy",
     });
 
     expect(r.sent.length).toBe(2);
@@ -165,5 +172,48 @@ describe("sendManualEmail", () => {
       to: "a@x.ru",
     });
     expect(mockedPrisma.emailLog.create).toHaveBeenCalledTimes(2);
+  });
+
+  it("ищет договор и арендатора только в своём парке и пишет журнал этого парка", async () => {
+    const tenant = {
+      id: "t1",
+      companyName: "X",
+      contactName: null,
+      email: "a@x.ru",
+      emailsExtra: null,
+      isDeleted: false,
+    };
+    mockedPrisma.tenant.findUnique.mockResolvedValue(tenant);
+
+    await sendManualEmail({
+      tenantId: "t1",
+      to: ["a@x.ru"],
+      customSubject: "hi",
+      customBodyHtml: "<p>{{parkAddress}}</p>",
+      sentById: "u1",
+      parkSlug: "nedelovoy",
+    });
+
+    expect(mockedPrisma.tenant.findUnique.mock.calls[0][0].where.OR).toContainEqual({
+      contracts: { some: { parkSlug: "nedelovoy" } },
+    });
+    expect(mockedSend.mock.calls[0][0].html).toContain("«НеДеловой»");
+    expect(mockedPrisma.emailLog.create.mock.calls[0][0].data.parkSlug).toBe("nedelovoy");
+
+    mockedPrisma.rentalContract.findUnique.mockResolvedValue(null);
+    await expect(
+      sendManualEmail({
+        contractId: "чужой-договор",
+        to: ["a@x.ru"],
+        customSubject: "hi",
+        customBodyHtml: "<p>hi</p>",
+        sentById: "u1",
+        parkSlug: "nedelovoy",
+      })
+    ).rejects.toMatchObject({ code: "CONTRACT_NOT_FOUND" });
+    expect(mockedPrisma.rentalContract.findUnique.mock.calls[0][0].where).toEqual({
+      id: "чужой-договор",
+      parkSlug: "nedelovoy",
+    });
   });
 });

@@ -10,9 +10,12 @@ import {
 import { dispatchLeadNotification } from "@/lib/avito/lead-notify";
 import { Prisma } from "@prisma/client";
 import { logEvent } from "@/lib/logger";
+import { getClientIp } from "@/lib/client-ip";
 import { EVENT_SOURCES } from "@/lib/event-sources";
 
 export const dynamic = "force-dynamic";
+
+const RATE_LIMIT_MAX = 10;
 
 /**
  * POST /api/avito/webhook/messenger?token=<secret>
@@ -32,6 +35,16 @@ export const dynamic = "force-dynamic";
  */
 export async function POST(request: NextRequest) {
   const token = request.nextUrl.searchParams.get("token");
+  const ip = getClientIp(request);
+
+  // Per-IP rate limit — до проверки токена: каждый неверный токен пишет событие
+  // в базу. Exceedance is logged WARNING but still returns 200 OK.
+  const hits = await countIpHits(ip);
+  if (hits > RATE_LIMIT_MAX) {
+    // Одно событие на всплеск, а не на каждый запрос.
+    if (hits === RATE_LIMIT_MAX + 1) await logSystemEvent("WARNING", "avito.webhook.rate_limited", { ip });
+    return ok();
+  }
 
   // Token check — invalid token returns 200 OK (don't help brute-force) but
   // logs WARNING.
@@ -45,17 +58,7 @@ export async function POST(request: NextRequest) {
     return ok();
   }
   if (!valid) {
-    await logSystemEvent("WARNING", "avito.webhook.invalid_token", {
-      ip: extractIp(request),
-    });
-    return ok();
-  }
-
-  // Per-IP rate limit — exceedance is logged WARNING but still returns 200 OK.
-  const ip = extractIp(request);
-  const overLimit = await checkIpRateLimit(ip);
-  if (overLimit) {
-    await logSystemEvent("WARNING", "avito.webhook.rate_limited", { ip });
+    await logSystemEvent("WARNING", "avito.webhook.invalid_token", { ip });
     return ok();
   }
 
@@ -128,17 +131,10 @@ function ok(): NextResponse {
   return NextResponse.json({ success: true }, { status: 200 });
 }
 
-function extractIp(request: NextRequest): string {
-  const xff = request.headers.get("x-forwarded-for");
-  if (xff) return xff.split(",")[0]?.trim() ?? "unknown";
-  const realIp = request.headers.get("x-real-ip");
-  return realIp ?? "unknown";
-}
-
-async function checkIpRateLimit(ip: string): Promise<boolean> {
-  if (!redisAvailable) return false;
+/** Запросов с адреса за последнюю секунду, включая текущий; 0 — Redis недоступен. */
+async function countIpHits(ip: string): Promise<number> {
+  if (!redisAvailable) return 0;
   const key = `avito:webhook:msg:${ip}`;
-  const limit = 10;
   const windowSec = 1;
   const now = Date.now();
   const windowStart = now - windowSec * 1000;
@@ -149,10 +145,10 @@ async function checkIpRateLimit(ip: string): Promise<boolean> {
     pipeline.zcard(key);
     pipeline.expire(key, windowSec + 1);
     const results = await pipeline.exec();
-    const count = results?.[2]?.[1] as number | undefined;
-    return typeof count === "number" && count > limit;
+    const count = results?.[2]?.[1];
+    return typeof count === "number" ? count : 0;
   } catch {
-    return false;
+    return 0;
   }
 }
 

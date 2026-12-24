@@ -1,23 +1,7 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback } from "react";
-
-type AdminEvent = {
-  id: string;
-  type: string;
-  moduleSlug: string;
-  entityId: string;
-  title: string;
-  body: string;
-  timestamp: string;
-};
-
-const MODULE_LABELS: Record<string, string> = {
-  gazebos: "Барбекю Парк",
-  "ps-park": "Плей Парк",
-  cafe: "Кафе",
-  rental: "Аренда",
-};
+import { useState, useEffect, useCallback } from "react";
+import { MODULE_LABELS, useAdminLive } from "./live-provider";
 
 function timeAgo(iso: string): string {
   const diff = Date.now() - new Date(iso).getTime();
@@ -29,15 +13,12 @@ function timeAgo(iso: string): string {
   return `${Math.floor(hours / 24)} дн. назад`;
 }
 
+/** Вид колокольчика; события и поток — в AdminLiveProvider, один на админку. */
 export function NotificationBell() {
-  const [events, setEvents] = useState<AdminEvent[]>([]);
-  const [unreadCount, setUnreadCount] = useState(0);
-  const [open, setOpen] = useState(false);
+  const { events, unreadCount, bellOpen: open, setBellOpen: setOpen, markAllRead } = useAdminLive();
   const [permissionState, setPermissionState] = useState<NotificationPermission>(() =>
     typeof Notification !== "undefined" ? Notification.permission : "default"
   );
-  const dropdownRef = useRef<HTMLDivElement>(null);
-  const lastReadRef = useRef<string | null>(null);
 
   // Request browser notification permission
   const requestPermission = useCallback(async () => {
@@ -46,123 +27,28 @@ export function NotificationBell() {
     setPermissionState(result);
   }, []);
 
-  // Show browser notification
-  const showBrowserNotification = useCallback((event: AdminEvent) => {
-    if (typeof Notification === "undefined") return;
-    if (Notification.permission !== "granted") return;
-
-    const notification = new Notification(event.title, {
-      body: event.body,
-      icon: "/icon-192.png",
-      tag: event.id,
-      requireInteraction: false,
-    });
-
-    notification.onclick = () => {
-      window.focus();
-      setOpen(true);
-      notification.close();
-    };
-  }, []);
-
-  // SSE connection
-  useEffect(() => {
-    // Load last read timestamp from localStorage
-    lastReadRef.current = localStorage.getItem("admin-notif-last-read");
-
-    let eventSource: EventSource | null = null;
-    let reconnectTimeout: ReturnType<typeof setTimeout>;
-
-    function connect() {
-      eventSource = new EventSource("/api/admin/events/stream");
-
-      eventSource.onmessage = (msg) => {
-        try {
-          const event: AdminEvent = JSON.parse(msg.data);
-          setEvents((prev) => [event, ...prev].slice(0, 100));
-          setUnreadCount((prev) => prev + 1);
-          showBrowserNotification(event);
-        } catch {
-          // Ignore parse errors (keepalive, etc.)
-        }
-      };
-
-      eventSource.onerror = () => {
-        eventSource?.close();
-        // Reconnect after 5 seconds
-        reconnectTimeout = setTimeout(connect, 5_000);
-      };
-    }
-
-    connect();
-
-    return () => {
-      eventSource?.close();
-      clearTimeout(reconnectTimeout);
-    };
-  }, [showBrowserNotification]);
-
-  // Load recent notifications on mount
-  useEffect(() => {
-    fetch("/api/admin/notifications")
-      .then((r) => r.json())
-      .then((res) => {
-        if (res.success && Array.isArray(res.data)) {
-          const mapped: AdminEvent[] = res.data.map((n: {
-            id: string;
-            eventType: string;
-            moduleSlug: string;
-            entityId: string | null;
-            message: string;
-            createdAt: string;
-          }) => ({
-            id: n.id,
-            type: n.eventType,
-            moduleSlug: n.moduleSlug,
-            entityId: n.entityId || "",
-            title: formatEventTitle(n.eventType, n.moduleSlug),
-            body: n.message.replace(/<[^>]+>/g, "").substring(0, 120),
-            timestamp: n.createdAt,
-          }));
-          setEvents(mapped);
-
-          // Count unread based on localStorage timestamp
-          const lastRead = localStorage.getItem("admin-notif-last-read");
-          if (lastRead) {
-            const unread = mapped.filter(
-              (e: AdminEvent) => new Date(e.timestamp) > new Date(lastRead)
-            ).length;
-            setUnreadCount(unread);
-          } else {
-            setUnreadCount(mapped.length > 0 ? mapped.length : 0);
-          }
-        }
-      })
-      .catch(() => {});
-  }, []);
-
   // Close dropdown on outside click
   useEffect(() => {
     function handleClick(e: MouseEvent) {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+      // Колокольчиков в разметке два (ПК и телефон), открытость у них общая:
+      // клик внутри любого — не «мимо».
+      if (!(e.target instanceof Element && e.target.closest("[data-notification-bell]"))) {
         setOpen(false);
       }
     }
     document.addEventListener("mousedown", handleClick);
     return () => document.removeEventListener("mousedown", handleClick);
-  }, []);
+  }, [setOpen]);
 
   function handleBellClick() {
     if (!open) {
-      // Mark all as read
-      setUnreadCount(0);
-      localStorage.setItem("admin-notif-last-read", new Date().toISOString());
+      markAllRead();
     }
     setOpen(!open);
   }
 
   return (
-    <div className="relative" ref={dropdownRef}>
+    <div className="relative" data-notification-bell>
       {/* Bell button */}
       <button
         onClick={handleBellClick}
@@ -246,19 +132,6 @@ export function NotificationBell() {
       )}
     </div>
   );
-}
-
-function formatEventTitle(eventType: string, moduleSlug: string): string {
-  const moduleLabel = MODULE_LABELS[moduleSlug] || moduleSlug;
-  const titles: Record<string, string> = {
-    "booking.created": `Новое бронирование — ${moduleLabel}`,
-    "booking.cancelled": `Отмена брони — ${moduleLabel}`,
-    "order.placed": `Новый заказ — ${moduleLabel}`,
-    "order.cancelled": `Заказ отменён — ${moduleLabel}`,
-    "contract.expiring": "Истекает договор",
-    "inquiry.created": "Новая заявка на аренду",
-  };
-  return titles[eventType] || eventType;
 }
 
 function getEventColor(type: string): string {

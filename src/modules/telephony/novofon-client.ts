@@ -11,6 +11,9 @@ import { safeCompare } from "@/lib/cron-auth";
 const NOVOFON_CALL_API_BASE = "https://api.novofon.com/v1";
 const NOVOFON_DATA_API_BASE = "https://dataapi-jsonrpc.novofon.ru/2.0";
 
+/** Без предела зависший Novofon держал бы запрос менеджера и health-чек. */
+const NOVOFON_TIMEOUT_MS = 15_000;
+
 export interface NovofonCallRequest {
   /** SIP line ID or manager phone number (caller side) */
   from: string;
@@ -43,6 +46,7 @@ export async function novofonStartCall(
   try {
     const res = await fetch(`${NOVOFON_CALL_API_BASE}/start.employee_call`, {
       method: "POST",
+      signal: AbortSignal.timeout(NOVOFON_TIMEOUT_MS),
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${apiKey}`,
@@ -91,6 +95,7 @@ export async function novofonCheckStatus(
     // Data API: JSON-RPC 2.0, token goes in params.access_token (no Bearer)
     const res = await fetch(NOVOFON_DATA_API_BASE, {
       method: "POST",
+      signal: AbortSignal.timeout(NOVOFON_TIMEOUT_MS),
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         jsonrpc: "2.0",

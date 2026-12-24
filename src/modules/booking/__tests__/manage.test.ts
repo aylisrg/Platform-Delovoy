@@ -210,9 +210,34 @@ describe("buildBookingView", () => {
     vi.mocked(prisma.payment.findFirst).mockResolvedValue({
       confirmationUrl: "https://yookassa/pay",
       expiresAt: new Date(Date.now() + HOUR),
+      amount: 8800,
     } as never);
 
     const view = await buildBookingView(makeBooking({ status: "PENDING" }));
     expect(view.paymentUrl).toBe("https://yookassa/pay");
+  });
+
+  it("не отдаёт ссылку на прежнюю сумму после переноса", async () => {
+    vi.mocked(prisma.payment.findFirst).mockResolvedValue({
+      confirmationUrl: "https://yookassa/pay",
+      expiresAt: new Date(Date.now() + HOUR),
+      amount: 6000,
+    } as never);
+
+    const view = await buildBookingView(makeBooking({ status: "PENDING" }));
+    expect(view.paymentUrl).toBeNull();
+  });
+
+  it("показывает названия и цены заказанных товаров", async () => {
+    const view = await buildBookingView(
+      makeBooking({
+        metadata: {
+          totalPrice: "9300.00",
+          items: [{ skuId: "sku-1", skuName: "Уголь", quantity: 2, priceAtBooking: "250.00" }],
+        } as never,
+      })
+    );
+
+    expect(view.items).toEqual([{ name: "Уголь", quantity: 2, price: 250 }]);
   });
 });

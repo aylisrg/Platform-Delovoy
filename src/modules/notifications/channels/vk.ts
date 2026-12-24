@@ -1,8 +1,10 @@
 import type { ChannelAdapter, UserWithContacts } from "../types";
 
 /**
- * VK (Max) messenger channel adapter.
- * Placeholder — logs to console. Ready for VK Community Bot API integration.
+ * VK (Max) messenger channel adapter — отправка не реализована.
+ *
+ * Не зарегистрирован в `channels/index.ts`: пока канала нет, пользователь
+ * только с VK честно получает SKIPPED «нет контакта», а не «отправлено».
  *
  * When implemented, will use VK API messages.send with community token:
  * POST https://api.vk.com/method/messages.send
@@ -10,10 +12,9 @@ import type { ChannelAdapter, UserWithContacts } from "../types";
 export const vkAdapter: ChannelAdapter = {
   channel: "VK",
 
-  async send(recipient, message) {
+  async send() {
     // TODO: integrate with VK Community Bot API
-    console.log(`[VK] To: ${recipient} | ${message}`);
-    return { success: true };
+    return { success: false, error: "VK channel is not implemented", notDelivered: true };
   },
 
   resolveRecipient(user: UserWithContacts) {

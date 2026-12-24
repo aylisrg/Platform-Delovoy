@@ -129,6 +129,62 @@ describe("getBookingPaymentSummary", () => {
   });
 });
 
+describe("завершённая сессия Плей Парка считается по снимку счёта", () => {
+  it("гость ушёл раньше: счёт меньше цены брони — это не долг", () => {
+    const summary = getBookingPaymentSummary({
+      status: "COMPLETED",
+      cashAmount: 500,
+      metadata: { totalPrice: "1500", bill: { totalBill: 500 } },
+    });
+
+    expect(summary.state).toBe("PAID");
+    expect(summary.totalDue).toBe(500);
+  });
+
+  it("докупленные товары входят в сумму к оплате", () => {
+    const summary = getBookingPaymentSummary({
+      status: "COMPLETED",
+      cashAmount: 1500,
+      metadata: { totalPrice: "1500", bill: { totalBill: 1900 } },
+    });
+
+    expect(summary.state).toBe("PARTIAL");
+    expect(summary.outstanding).toBe(400);
+  });
+
+  it("счёт, закрытый часами абонемента, не выглядит неоплаченным", () => {
+    const summary = getBookingPaymentSummary({
+      status: "COMPLETED",
+      metadata: { totalPrice: "1500", bill: { totalBill: 1500, paidBySubscriptionId: "sub-1" } },
+    });
+
+    expect(summary.state).toBe("PAID");
+    expect(summary.outstanding).toBe(0);
+  });
+
+  it("у восстановленной брони прежний снимок счёта не действует", () => {
+    const summary = getBookingPaymentSummary({
+      status: "CONFIRMED",
+      metadata: { totalPrice: "1500", bill: { totalBill: 500, paidBySubscriptionId: "sub-1" } },
+    });
+
+    expect(summary.state).toBe("UNPAID");
+    expect(summary.outstanding).toBe(1500);
+  });
+});
+
+describe("переплата", () => {
+  it("видна на активной брони после переноса на более дешёвый слот", () => {
+    const summary = getBookingPaymentSummary({
+      status: "CONFIRMED",
+      metadata: { totalPrice: "6000", onlinePaidAmount: "8000" },
+    });
+
+    expect(summary.state).toBe("PAID");
+    expect(normalizeSpaces(summary.label)).toBe("ОПЛАЧЕНО · переплата 2 000 ₽");
+  });
+});
+
 // #511: предоплата, принятая менеджером на месте до завершения брони.
 describe("предоплата на месте", () => {
   it("делает бронь ОПЛАЧЕНО ещё до чекаута", () => {

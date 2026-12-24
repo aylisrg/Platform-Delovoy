@@ -412,6 +412,19 @@ describe("updateOrderStatus", () => {
     );
   });
 
+  it("заказ успели изменить параллельно — конфликт, а не запись поверх", async () => {
+    vi.mocked(prisma.order.findFirst).mockResolvedValue(mockOrder({ status: "NEW" }) as never);
+    vi.mocked(prisma.order.update).mockRejectedValue(Object.assign(new Error("no row"), { code: "P2025" }));
+
+    await expect(updateOrderStatus("order-1", "CANCELLED")).rejects.toMatchObject({ code: "ORDER_CHANGED" });
+    await expect(cancelOrder("order-1", "user-1")).rejects.toMatchObject({ code: "ORDER_CHANGED" });
+
+    for (const [args] of vi.mocked(prisma.order.update).mock.calls) {
+      expect(args.where).toEqual({ id: "order-1", status: "NEW" });
+    }
+    expect(enqueueNotification).not.toHaveBeenCalled();
+  });
+
   it("throws INVALID_STATUS_TRANSITION for READY → PREPARING", async () => {
     vi.mocked(prisma.order.findFirst).mockResolvedValue(mockOrder({ status: "READY" }) as never);
 
@@ -729,6 +742,31 @@ describe("getCafeStats", () => {
     expect(stats.topItems[0]).toMatchObject({
       name: "Смузи (архив)",
       category: "Прочее",
+    });
+  });
+
+  it("сутки считаются по Москве: ночная продажа относится к своему дню", async () => {
+    vi.mocked(prisma.order.findMany).mockResolvedValue([
+      {
+        id: "o1",
+        totalAmount: 100,
+        paidAt: new Date("2026-07-19T22:30:00.000Z"), // 01:30 20 июля по Москве
+        createdAt: new Date("2026-07-19T22:30:00.000Z"),
+        items: [],
+      },
+    ] as never);
+    vi.mocked(prisma.menuItem.findMany).mockResolvedValue([] as never);
+    vi.mocked(prisma.payment.findMany).mockResolvedValue([] as never);
+
+    const stats = await getCafeStats({ dateFrom: "2026-07-20", dateTo: "2026-07-20" });
+
+    expect(stats.byDay).toEqual([{ date: "2026-07-20", orders: 1, revenue: 100 }]);
+    const where = vi.mocked(prisma.order.findMany).mock.calls[0][0]!.where!;
+    expect(where.OR).toContainEqual({
+      paidAt: {
+        gte: new Date("2026-07-19T21:00:00.000Z"),
+        lte: new Date("2026-07-20T20:59:59.999Z"),
+      },
     });
   });
 

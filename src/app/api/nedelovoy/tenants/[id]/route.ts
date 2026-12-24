@@ -1,7 +1,6 @@
 import { NextRequest } from "next/server";
 import {
   apiResponse,
-  apiError,
   apiNotFound,
   apiValidationError,
   apiServerError,
@@ -10,6 +9,7 @@ import {
 import { auth } from "@/lib/auth";
 import { logAudit } from "@/lib/logger";
 import { getTenant, updateTenant, deleteTenant, RentalError } from "@/modules/rental/service";
+import { rentalErrorResponse } from "@/modules/rental/http";
 import { logRentalChanges } from "@/modules/rental/changelog";
 import { updateTenantSchema } from "@/modules/rental/validation";
 
@@ -20,7 +20,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     if (denied) return denied;
 
     const { id } = await params;
-    const tenant = await getTenant(id);
+    const tenant = await getTenant(id, "nedelovoy");
     if (!tenant) return apiNotFound("Арендатор не найден");
     return apiResponse(tenant);
   } catch {
@@ -41,10 +41,10 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
       return apiValidationError(parsed.error.issues[0].message);
     }
 
-    const before = await getTenant(id);
+    const before = await getTenant(id, "nedelovoy");
     if (!before) return apiNotFound("Арендатор не найден");
 
-    const tenant = await updateTenant(id, parsed.data);
+    const tenant = await updateTenant(id, parsed.data, "nedelovoy");
 
     await logRentalChanges(
       session!.user.id,
@@ -61,7 +61,7 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
     return apiResponse(tenant);
   } catch (error) {
     if (error instanceof RentalError) {
-      return apiError(error.code, error.message);
+      return rentalErrorResponse(error);
     }
     return apiServerError();
   }
@@ -74,7 +74,7 @@ export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ 
     if (denied) return denied;
 
     const { id } = await params;
-    await deleteTenant(id);
+    await deleteTenant(id, "nedelovoy");
 
     await logRentalChanges(
       session!.user.id,
@@ -90,7 +90,7 @@ export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ 
     return apiResponse({ deleted: true });
   } catch (error) {
     if (error instanceof RentalError) {
-      return apiError(error.code, error.message);
+      return rentalErrorResponse(error);
     }
     return apiServerError();
   }

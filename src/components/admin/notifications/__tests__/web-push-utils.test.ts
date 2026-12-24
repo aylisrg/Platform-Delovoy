@@ -224,8 +224,9 @@ describe("performUnsubscribe", () => {
     const reg = {
       pushManager: { getSubscription: vi.fn(async () => sub) },
     } as unknown as ServiceWorkerRegistration;
+    // Как в браузере: регистрация находится по адресу внутри её scope.
     const sw = {
-      getRegistration: vi.fn(async () => reg),
+      getRegistration: vi.fn(async (url: string) => (url.startsWith("/admin") ? reg : undefined)),
     } as unknown as ServiceWorkerContainer;
 
     const result = await performUnsubscribe({ api, serviceWorker: sw });

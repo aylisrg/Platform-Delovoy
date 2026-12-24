@@ -4,6 +4,8 @@ import { Badge } from "@/components/ui/badge";
 import { BookingActions } from "./booking-actions";
 import { BookingPaymentBadge } from "@/components/admin/payments/booking-payment-badge";
 import { PaymentBadge } from "@/components/admin/shared/payment-badge";
+import { getBookingPaymentSummary } from "@/modules/booking/payment-status";
+import { getCheckoutTotal } from "@/modules/gazebos/pricing";
 import type { BookingPaymentStatus } from "@/modules/payments/types";
 import type { BookingStatus } from "@prisma/client";
 import { formatDate as formatDateUnified, formatTime as formatTimeUnified, toISODate } from "@/lib/format";
@@ -43,6 +45,8 @@ export type GazeboMobileBookingRow = {
 type Props = {
   bookings: GazeboMobileBookingRow[];
   resourceMap: Map<string, string>;
+  /** Ставка часа по ресурсу — для старых броней без снимка цены. */
+  rateMap?: Map<string, number>;
   emphasizePending?: boolean;
 };
 
@@ -61,7 +65,7 @@ function getClient(b: GazeboMobileBookingRow): { name: string; phone: string | n
   };
 }
 
-export function GazeboBookingListMobile({ bookings, resourceMap, emphasizePending = false }: Props) {
+export function GazeboBookingListMobile({ bookings, resourceMap, rateMap, emphasizePending = false }: Props) {
   if (bookings.length === 0) return null;
 
   return (
@@ -69,6 +73,7 @@ export function GazeboBookingListMobile({ bookings, resourceMap, emphasizePendin
       {bookings.map((b) => {
         const { name, phone } = getClient(b);
         const gazeboName = resourceMap.get(b.resourceId) ?? "—";
+        const payment = getBookingPaymentSummary(b);
         const borderClass =
           emphasizePending && b.status === "PENDING"
             ? "border-amber-300 bg-amber-50/50"
@@ -115,7 +120,9 @@ export function GazeboBookingListMobile({ bookings, resourceMap, emphasizePendin
               <BookingActions
                 bookingId={b.id}
                 currentStatus={b.status}
-                totalPrice={Number((b.metadata as { totalPrice?: string | number } | undefined)?.totalPrice ?? 0)}
+                totalPrice={getCheckoutTotal(b, rateMap?.get(b.resourceId))}
+                onlinePaidAmount={payment.online}
+                prepaidAmount={payment.prepaid}
                 resourceName={gazeboName}
                 clientName={name}
                 date={toISODate(b.date)}

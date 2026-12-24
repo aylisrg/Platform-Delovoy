@@ -9,7 +9,6 @@ const { mockLog, mockSendTelegramAlert, mockRedis, redisState } = vi.hoisted(() 
   };
   const mockSendTelegramAlert = vi.fn().mockResolvedValue(true);
   const mockRedis = {
-    get: vi.fn(),
     set: vi.fn(),
   };
   const redisState = { available: true };
@@ -45,7 +44,6 @@ beforeEach(() => {
   // Clear all provider env vars to start from a known state
   for (const key of PROVIDER_ENV_KEYS) vi.stubEnv(key, "");
   // No cooldown key set by default
-  mockRedis.get.mockResolvedValue(null);
   mockRedis.set.mockResolvedValue("OK");
 });
 
@@ -108,7 +106,7 @@ describe("GET /api/auth/providers-status", () => {
   });
 
   it("debounces repeat alerts via Redis cooldown key", async () => {
-    mockRedis.get.mockResolvedValue("1");
+    mockRedis.set.mockResolvedValue(null); // NX: ключ уже стоит
     await GET();
     expect(mockLog.critical).not.toHaveBeenCalled();
     expect(mockSendTelegramAlert).not.toHaveBeenCalled();
@@ -120,7 +118,8 @@ describe("GET /api/auth/providers-status", () => {
       "auth:alert:telegram-missing",
       "1",
       "EX",
-      60 * 60
+      60 * 60,
+      "NX"
     );
   });
 
@@ -140,6 +139,15 @@ describe("GET /api/auth/providers-status", () => {
     await GET();
     expect(mockLog.critical).toHaveBeenCalled();
     expect(mockSendTelegramAlert).toHaveBeenCalled();
-    expect(mockRedis.get).not.toHaveBeenCalled();
+    expect(mockRedis.set).not.toHaveBeenCalled();
+  });
+
+  it("сбой команды Redis не роняет ответ: без него вход по email прячется", async () => {
+    vi.stubEnv("RESEND_API_KEY", "re_1");
+    vi.stubEnv("RESEND_FROM_EMAIL", "a@example.com");
+    mockRedis.set.mockRejectedValue(new Error("Stream isn't writeable"));
+    const res = await GET();
+    expect(res.status).toBe(200);
+    expect((await res.json()).data.email).toBe(true);
   });
 });

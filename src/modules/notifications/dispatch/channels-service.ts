@@ -97,10 +97,18 @@ export async function startVerification(
     },
   });
 
-  await impl.send(channel.address, {
+  const result = await impl.send(channel.address, {
     title: "Подтверждение канала",
     body: `Код подтверждения: ${code}\n\nДействует 10 минут. Если не запрашивали — проигнорируйте.`,
   });
+  if (!result.ok) {
+    throw new ChannelServiceError(
+      "SEND_FAILED",
+      channel.kind === "TELEGRAM"
+        ? "Не удалось отправить код. Откройте бота, нажмите «Запустить» и попробуйте ещё раз"
+        : "Не удалось отправить код. Проверьте адрес и попробуйте ещё раз"
+    );
+  }
 
   return {
     method: "code",

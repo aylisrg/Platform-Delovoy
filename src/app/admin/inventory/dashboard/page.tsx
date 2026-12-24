@@ -1,5 +1,8 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { AdminHeader } from "@/components/admin/header";
+import { requireAdminSectionPage } from "@/lib/require-admin-section-page";
+import { getInventoryDashboard } from "@/modules/inventory/service-v2";
 
 export const dynamic = "force-dynamic";
 
@@ -14,43 +17,16 @@ const NAV_TABS = [
   { href: "/admin/inventory/prices", label: "Цены" },
 ];
 
-type DashboardData = {
-  totalStockValueAtCost: number;
-  totalPotentialRevenue: number;
-  grossMarginPercent: number;
-  stockStatus: {
-    ok: number;
-    low: number;
-    out: number;
-  };
-  topSellers30Days: Array<{
-    skuId: string;
-    skuName: string;
-    soldQty: number;
-    revenue: number;
-  }>;
-  writeOffsQty30Days: number;
-};
-
-async function loadDashboard(): Promise<DashboardData | null> {
-  try {
-    const baseUrl = process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000";
-    const res = await fetch(`${baseUrl}/api/inventory/dashboard`, {
-      cache: "no-store",
-    });
-    const json = await res.json() as { success: boolean; data?: DashboardData };
-    return json.success && json.data ? json.data : null;
-  } catch {
-    return null;
-  }
-}
-
-function formatMoney(n: number) {
-  return n.toLocaleString("ru-RU", { maximumFractionDigits: 0 }) + " ₽";
+function formatMoney(value: string) {
+  return Number(value).toLocaleString("ru-RU", { maximumFractionDigits: 0 }) + " ₽";
 }
 
 export default async function InventoryDashboardPage() {
-  const data = await loadDashboard();
+  const session = await requireAdminSectionPage("inventory");
+  // Себестоимость и маржа — только владельцу, как в GET /api/inventory/dashboard.
+  if (session.user.role !== "SUPERADMIN") redirect("/admin/forbidden");
+
+  const data = await getInventoryDashboard();
 
   return (
     <>
@@ -75,12 +51,7 @@ export default async function InventoryDashboardPage() {
           </Link>
         </nav>
 
-        {!data ? (
-          <div className="rounded-xl border border-zinc-200 bg-white p-8 text-center shadow-sm">
-            <p className="text-sm text-zinc-500">Нет доступа или ошибка загрузки данных</p>
-          </div>
-        ) : (
-          <>
+        <>
             {/* Summary cards */}
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
               <div className="rounded-xl border border-zinc-200 bg-white p-5 shadow-sm">
@@ -109,10 +80,10 @@ export default async function InventoryDashboardPage() {
                 </p>
                 <p
                   className={`mt-1 text-2xl font-bold tabular-nums ${
-                    data.grossMarginPercent >= 0 ? "text-green-700" : "text-red-700"
+                    Number(data.grossMarginPercent) >= 0 ? "text-green-700" : "text-red-700"
                   }`}
                 >
-                  {data.grossMarginPercent.toFixed(1)}%
+                  {data.grossMarginPercent}%
                 </p>
               </div>
 
@@ -123,15 +94,15 @@ export default async function InventoryDashboardPage() {
                 <div className="mt-2 space-y-1">
                   <div className="flex items-center justify-between text-sm">
                     <span className="text-green-700">В норме</span>
-                    <span className="font-semibold tabular-nums">{data.stockStatus.ok}</span>
+                    <span className="font-semibold tabular-nums">{data.stockStatus.healthy}</span>
                   </div>
                   <div className="flex items-center justify-between text-sm">
                     <span className="text-amber-700">Мало</span>
-                    <span className="font-semibold tabular-nums">{data.stockStatus.low}</span>
+                    <span className="font-semibold tabular-nums">{data.stockStatus.belowThreshold}</span>
                   </div>
                   <div className="flex items-center justify-between text-sm">
                     <span className="text-red-700">Нет</span>
-                    <span className="font-semibold tabular-nums">{data.stockStatus.out}</span>
+                    <span className="font-semibold tabular-nums">{data.stockStatus.outOfStock}</span>
                   </div>
                 </div>
               </div>
@@ -192,12 +163,12 @@ export default async function InventoryDashboardPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-zinc-100">
-                      {data.topSellers30Days.slice(0, 10).map((item, idx) => (
-                        <tr key={item.skuId} className="hover:bg-zinc-50">
+                      {data.topSellers30Days.map((item, idx) => (
+                        <tr key={item.id} className="hover:bg-zinc-50">
                           <td className="px-4 py-3 text-zinc-400 tabular-nums">{idx + 1}</td>
-                          <td className="px-4 py-3 font-medium text-zinc-900">{item.skuName}</td>
+                          <td className="px-4 py-3 font-medium text-zinc-900">{item.name}</td>
                           <td className="px-4 py-3 text-right tabular-nums text-zinc-700">
-                            {item.soldQty}
+                            {item.qty}
                           </td>
                           <td className="px-4 py-3 text-right tabular-nums text-green-700 font-semibold">
                             {formatMoney(item.revenue)}
@@ -209,8 +180,7 @@ export default async function InventoryDashboardPage() {
                 </div>
               )}
             </div>
-          </>
-        )}
+        </>
       </div>
     </>
   );

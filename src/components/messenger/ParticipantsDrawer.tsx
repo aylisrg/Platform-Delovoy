@@ -1,6 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useModalFocus } from "@/hooks/use-modal-focus";
+import {
+  addParticipant,
+  errorText,
+  fetchParticipants,
+  removeParticipant,
+  searchUsers,
+  type ChatDto,
+  type FoundUser,
+  type ParticipantDto,
+} from "@/lib/webapp/messenger-api";
 
 type Props = {
   open: boolean;
@@ -8,32 +19,9 @@ type Props = {
   chatId: string;
   currentUserId: string;
   isAdmin: boolean;
-  chatKind: "SUPPORT" | "DIRECT" | "GROUP" | "TOPIC_BOOKINGS" | "TOPIC_CONTRACTS";
+  /** null — чат ещё не попал в загруженный список. */
+  chatKind: ChatDto["kind"] | null;
 };
-
-type Participant = {
-  userId: string;
-  name: string | null;
-  image: string | null;
-  role: "MEMBER" | "ADMIN" | "OWNER";
-  leftAt: string | null;
-};
-
-type SearchUser = {
-  id: string;
-  name: string | null;
-  email: string | null;
-  phone: string | null;
-  image: string | null;
-};
-
-type ParticipantsResponse =
-  | { success: true; data: { participants: Participant[] } }
-  | { success: false; error: { code: string; message: string } };
-
-type UserSearchResponse =
-  | { success: true; data: { users: SearchUser[] } }
-  | { success: false; error: { code: string; message: string } };
 
 const SEARCH_DEBOUNCE_MS = 300;
 const HASH_COLORS = [
@@ -83,14 +71,16 @@ function Avatar({ id, name, image }: { id: string; name: string | null; image: s
 export function ParticipantsDrawer(props: Props): ReactNode {
   const { open, onClose, chatId, currentUserId, isAdmin, chatKind } = props;
 
-  const [participants, setParticipants] = useState<Participant[]>([]);
+  const [participants, setParticipants] = useState<ParticipantDto[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [debouncedSearch, setDebouncedSearch] = useState<string>("");
-  const [searchResults, setSearchResults] = useState<SearchUser[]>([]);
-  const [adding, setAdding] = useState<boolean>(false);
+  const [searchResults, setSearchResults] = useState<FoundUser[]>([]);
+  const [busy, setBusy] = useState<boolean>(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const drawerRef = useModalFocus<HTMLElement>(open, onClose);
 
   const canManage = isAdmin && chatKind === "GROUP";
 
@@ -98,17 +88,9 @@ export function ParticipantsDrawer(props: Props): ReactNode {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/messenger/chats/${chatId}/participants`, {
-        credentials: "include",
-      });
-      const json = (await res.json()) as ParticipantsResponse;
-      if (json.success) {
-        setParticipants(json.data.participants);
-      } else {
-        setError(json.error.message);
-      }
-    } catch {
-      setError("Не удалось загрузить участников");
+      setParticipants(await fetchParticipants(chatId));
+    } catch (err) {
+      setError(errorText(err));
     } finally {
       setLoading(false);
     }
@@ -116,23 +98,12 @@ export function ParticipantsDrawer(props: Props): ReactNode {
 
   useEffect(() => {
     if (!open) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- каждое открытие загружает список заново
+    setActionError(null);
     setSearchQuery("");
     setSearchResults([]);
     void loadParticipants();
   }, [open, loadParticipants]);
-
-  // Escape key
-  useEffect(() => {
-    if (!open) return;
-    const handler = (e: KeyboardEvent): void => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    document.addEventListener("keydown", handler);
-    return () => document.removeEventListener("keydown", handler);
-  }, [open, onClose]);
 
   // Debounce search query
   useEffect(() => {
@@ -148,63 +119,32 @@ export function ParticipantsDrawer(props: Props): ReactNode {
       return;
     }
     const ctrl = new AbortController();
-    fetch(
-      `/api/messenger/users/search?q=${encodeURIComponent(debouncedSearch)}&limit=10`,
-      { credentials: "include", signal: ctrl.signal },
-    )
-      .then((r) => r.json() as Promise<UserSearchResponse>)
-      .then((json) => {
-        if (json.success) {
-          const presentIds = new Set(
-            participants.filter((p) => !p.leftAt).map((p) => p.userId),
-          );
-          setSearchResults(
-            json.data.users.filter((u) => !presentIds.has(u.id)),
-          );
-        }
+    searchUsers(debouncedSearch.trim(), ctrl.signal)
+      .then((users) => {
+        if (ctrl.signal.aborted) return;
+        const presentIds = new Set(participants.map((p) => p.userId));
+        setSearchResults(users.filter((u) => !presentIds.has(u.id)));
       })
-      .catch(() => {
-        // ignore
+      .catch((err: unknown) => {
+        if (!ctrl.signal.aborted) setActionError(errorText(err));
       });
     return () => ctrl.abort();
   }, [debouncedSearch, open, canManage, participants]);
 
-  const removeParticipant = useCallback(
-    async (userId: string): Promise<void> => {
-      try {
-        const res = await fetch(
-          `/api/messenger/chats/${chatId}/participants/${userId}`,
-          { method: "DELETE", credentials: "include" },
-        );
-        if (res.ok) await loadParticipants();
-      } catch {
-        // ignore
-      }
-    },
-    [chatId, loadParticipants],
-  );
-
-  const addParticipant = useCallback(
-    async (userId: string): Promise<void> => {
-      setAdding(true);
-      try {
-        const res = await fetch(`/api/messenger/chats/${chatId}/participants`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          credentials: "include",
-          body: JSON.stringify({ userId }),
-        });
-        if (res.ok) {
-          setSearchQuery("");
-          setSearchResults([]);
-          await loadParticipants();
-        }
-      } finally {
-        setAdding(false);
-      }
-    },
-    [chatId, loadParticipants],
-  );
+  const change = async (action: () => Promise<unknown>): Promise<void> => {
+    setBusy(true);
+    setActionError(null);
+    try {
+      await action();
+      setSearchQuery("");
+      setSearchResults([]);
+      await loadParticipants();
+    } catch (err) {
+      setActionError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <>
@@ -219,6 +159,10 @@ export function ParticipantsDrawer(props: Props): ReactNode {
         className={`fixed right-0 top-0 z-50 h-full w-80 transform border-l border-border bg-background shadow-xl transition-transform ${
           open ? "translate-x-0" : "translate-x-full"
         }`}
+        ref={drawerRef}
+        // Закрытая шторка остаётся в разметке ради анимации — убираем её из
+        // порядка Tab и от скринридера.
+        inert={!open}
         role="dialog"
         aria-modal="true"
         aria-label="Участники"
@@ -251,7 +195,7 @@ export function ParticipantsDrawer(props: Props): ReactNode {
               <ul className="flex flex-col">
                 {participants.map((p) => {
                   const canRemove =
-                    canManage && p.leftAt === null && p.userId !== currentUserId;
+                    canManage && p.userId !== currentUserId;
                   return (
                     <li
                       key={p.userId}
@@ -263,20 +207,19 @@ export function ParticipantsDrawer(props: Props): ReactNode {
                           <span className="truncate text-sm font-medium">
                             {p.name ?? "Без имени"}
                           </span>
-                          {p.role === "ADMIN" || p.role === "OWNER" ? (
+                          {p.role === "ADMIN" ? (
                             <span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary">
                               Админ
                             </span>
                           ) : null}
                         </div>
-                        {p.leftAt && (
-                          <div className="text-xs text-muted-foreground">Покинул</div>
-                        )}
                       </div>
                       {canRemove && (
                         <button
                           type="button"
-                          onClick={() => void removeParticipant(p.userId)}
+                          disabled={busy}
+                          aria-label={`Удалить ${p.name ?? "участника"}`}
+                          onClick={() => void change(() => removeParticipant(chatId, p.userId))}
                           className="rounded px-2 py-1 text-xs text-red-600 hover:bg-red-500/10"
                         >
                           Удалить
@@ -289,6 +232,12 @@ export function ParticipantsDrawer(props: Props): ReactNode {
             )}
           </div>
 
+          {actionError && (
+            <div role="alert" className="border-t border-border px-4 py-2 text-sm text-red-600">
+              {actionError}
+            </div>
+          )}
+
           {canManage && (
             <div className="border-t border-border p-3">
               <div className="mb-2 text-xs font-medium text-muted-foreground">
@@ -298,6 +247,7 @@ export function ParticipantsDrawer(props: Props): ReactNode {
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
+                aria-label="Поиск пользователей"
                 placeholder="Поиск пользователей"
                 className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-primary"
               />
@@ -307,19 +257,14 @@ export function ParticipantsDrawer(props: Props): ReactNode {
                     <li key={u.id}>
                       <button
                         type="button"
-                        disabled={adding}
-                        onClick={() => void addParticipant(u.id)}
+                        disabled={busy}
+                        onClick={() => void change(() => addParticipant(chatId, u.id))}
                         className="flex w-full items-center gap-3 px-3 py-2 text-left text-sm hover:bg-muted disabled:opacity-50"
                       >
                         <Avatar id={u.id} name={u.name} image={u.image} />
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-sm font-medium">
-                            {u.name ?? "Без имени"}
-                          </div>
-                          <div className="truncate text-xs text-muted-foreground">
-                            {u.email ?? u.phone ?? ""}
-                          </div>
-                        </div>
+                        <span className="min-w-0 flex-1 truncate font-medium">
+                          {u.name ?? "Без имени"}
+                        </span>
                       </button>
                     </li>
                   ))}

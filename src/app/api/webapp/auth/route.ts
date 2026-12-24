@@ -60,7 +60,7 @@ export async function POST(request: NextRequest) {
         },
         select: { id: true, name: true, role: true, image: true, telegramId: true, sessionVersion: true },
       });
-    } else if (user.name !== name) {
+    } else if (!user.name) {
       user = await prisma.user.update({
         where: { telegramId },
         data: { name },

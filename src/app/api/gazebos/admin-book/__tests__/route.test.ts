@@ -31,6 +31,7 @@ vi.mock("@/modules/gazebos/service", async () => {
 
 import { POST } from "../route";
 import { BookingError } from "@/modules/gazebos/service";
+import { ClientError } from "@/modules/clients/service";
 
 function makeRequest(body: unknown) {
   return new NextRequest("http://localhost/api/gazebos/admin-book", {
@@ -73,6 +74,21 @@ describe("POST /api/gazebos/admin-book", () => {
     const res = await POST(makeRequest(validBody));
 
     expect(res.status).toBe(201);
+  });
+
+  it("телефон не удалось разобрать — 422 с причиной, а не 500", async () => {
+    mockCreateAdminBooking.mockRejectedValue(
+      new ClientError("INVALID_PHONE", "Некорректный формат телефона")
+    );
+
+    const res = await POST(makeRequest(validBody));
+
+    expect(res.status).toBe(422);
+    expect((await res.json()).error).toEqual({
+      code: "INVALID_PHONE",
+      message: "Некорректный формат телефона",
+    });
+    expect(mockLogAudit).not.toHaveBeenCalled();
   });
 
   it("требует авторизацию — 401", async () => {

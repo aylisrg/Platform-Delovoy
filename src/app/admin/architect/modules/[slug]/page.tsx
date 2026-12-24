@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import { AdminHeader } from "@/components/admin/header";
 import { ModuleConfigPanel } from "@/components/admin/architect/ModuleConfigPanel";
 import { prisma } from "@/lib/db";
+import { requireAdminSectionPage } from "@/lib/require-admin-section-page";
 
 export const dynamic = "force-dynamic";
 
@@ -10,6 +11,8 @@ type Props = {
 };
 
 export default async function ModuleConfigPage({ params }: Props) {
+  await requireAdminSectionPage("architect");
+
   const { slug } = await params;
 
   let mod: Awaited<ReturnType<typeof prisma.module.findUnique>> = null;

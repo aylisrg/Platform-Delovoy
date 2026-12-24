@@ -1,7 +1,6 @@
-import { redirect, notFound } from "next/navigation";
+import { notFound } from "next/navigation";
 import Link from "next/link";
-import { auth } from "@/lib/auth";
-import { hasRole, hasAdminSectionAccess } from "@/lib/permissions";
+import { requireAdminSectionPage } from "@/lib/require-admin-section-page";
 import { getSessionDetail } from "@/modules/ps-park/service";
 import { BookingPaymentBadge } from "@/components/admin/payments/booking-payment-badge";
 import { RescheduleBookingButton } from "@/components/admin/ps-park/reschedule-booking-button";
@@ -67,23 +66,7 @@ export default async function SessionDetailPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  const session = await auth();
-  if (!session?.user?.id) redirect("/auth/signin");
-
-  // RBAC: SUPERADMIN/ADMIN автодоступ; MANAGER — только при grant.
-  if (
-    session.user.role !== "SUPERADMIN" &&
-    session.user.role !== "ADMIN" &&
-    !hasRole(session.user, "MANAGER")
-  ) {
-    notFound();
-  }
-  if (
-    session.user.role === "MANAGER" &&
-    !(await hasAdminSectionAccess(session.user.id, "ps-park"))
-  ) {
-    notFound();
-  }
+  await requireAdminSectionPage("ps-park");
 
   const { id } = await params;
   const detail = await getSessionDetail(id);

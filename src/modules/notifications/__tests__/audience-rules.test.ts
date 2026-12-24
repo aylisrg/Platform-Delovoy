@@ -37,6 +37,16 @@ describe("contextAccess (ADR 2026-10-25 §Q7) — one rule for every path", () =
     expect(contextAccess(snap({ role: "SUPERADMIN", grants: new Set(["nedelovoy"]) }), bookings, "nedelovoy").ok).toBe(true);
   });
 
+  it("договор «НеДелового»: только явный доступ к этому разделу, «Аренды» мало", () => {
+    const rental = categoryForEvent("contract.expiring")!;
+    expect(EVENT_MODULE_CONTEXTS["contract.expiring"]).toContain("nedelovoy");
+    expect(contextAccess(snap({ role: "SUPERADMIN" }), rental, "nedelovoy").ok).toBe(false);
+    expect(contextAccess(snap({ role: "SUPERADMIN", grants: new Set(["nedelovoy"]) }), rental, "nedelovoy").ok).toBe(true);
+    expect(contextAccess(snap({ role: "ADMIN", grants: new Set(["rental"]) }), rental, "nedelovoy").ok).toBe(false);
+    // И наоборот: доступ к «НеДеловому» не открывает договоры «Делового».
+    expect(contextAccess(snap({ role: "ADMIN", grants: new Set(["nedelovoy"]) }), rental, "rental").ok).toBe(false);
+  });
+
   it("system category is open to any staff (staffAlways)", () => {
     const system = categoryForEvent("system.release")!;
     expect(contextAccess(snap({ role: "MANAGER" }), system, null).ok).toBe(true);

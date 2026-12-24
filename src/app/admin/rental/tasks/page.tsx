@@ -17,7 +17,7 @@ export default async function RentalTasksPage() {
   }
 
   const tasks = await prisma.managerTask.findMany({
-    where: { moduleSlug: "rental" },
+    where: { parkSlug: "delovoy" },
     orderBy: [{ status: "asc" }, { createdAt: "desc" }],
     take: 200,
   });
@@ -98,7 +98,7 @@ export default async function RentalTasksPage() {
             </div>
           </CardHeader>
           <CardContent>
-            <ManagerTaskList tasks={enriched} />
+            <ManagerTaskList tasks={enriched} apiBase="/api/rental" />
           </CardContent>
         </Card>
       </div>

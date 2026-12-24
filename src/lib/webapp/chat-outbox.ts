@@ -1,9 +1,16 @@
-type OutboxEntry = {
+import { MessengerApiError, errorText, postMessage } from "./messenger-api";
+
+/** Сообщение, ждущее связи. id — тот же clientId, с которым его уже могли отправить. */
+export type OutboxEntry = {
   id: string;
   chatId: string;
   body: string;
+  /** Нет у записей, сделанных до того, как очередь стала помнить автора. */
+  userId?: string;
   createdAt: number;
 };
+
+export type RejectedEntry = { entry: OutboxEntry; reason: string };
 
 const DB_NAME = "chat-outbox";
 const STORE_NAME = "outbox";
@@ -27,84 +34,61 @@ function openDb(): Promise<IDBDatabase> {
   });
 }
 
-function tx<T>(db: IDBDatabase, mode: IDBTransactionMode, fn: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const t = db.transaction(STORE_NAME, mode);
-    const store = t.objectStore(STORE_NAME);
-    const req = fn(store);
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error ?? new Error("IDB request failed"));
-  });
-}
-
-function generateId(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return `out-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-export async function enqueueMessage(chatId: string, body: string): Promise<string> {
+async function withStore<T>(
+  mode: IDBTransactionMode,
+  fn: (store: IDBObjectStore) => IDBRequest<T>,
+): Promise<T> {
   const db = await openDb();
   try {
-    const entry: OutboxEntry = {
-      id: generateId(),
-      chatId,
-      body,
-      createdAt: Date.now(),
-    };
-    await tx(db, "readwrite", (store) => store.put(entry));
-    return entry.id;
+    return await new Promise<T>((resolve, reject) => {
+      const req = fn(db.transaction(STORE_NAME, mode).objectStore(STORE_NAME));
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error ?? new Error("IDB request failed"));
+    });
   } finally {
     db.close();
   }
 }
 
-async function getAll(db: IDBDatabase): Promise<OutboxEntry[]> {
-  return new Promise((resolve, reject) => {
-    const t = db.transaction(STORE_NAME, "readonly");
-    const store = t.objectStore(STORE_NAME);
-    const req = store.getAll();
-    req.onsuccess = () => resolve(req.result as OutboxEntry[]);
-    req.onerror = () => reject(req.error ?? new Error("IDB getAll failed"));
+/** Реджектится, если хранилище недоступно, — вызывающий обязан сказать об этом. */
+export async function enqueueMessage(entry: Omit<OutboxEntry, "createdAt" | "userId"> & { userId: string }): Promise<void> {
+  await withStore("readwrite", (store) => store.put({ ...entry, createdAt: Date.now() }));
+}
+
+const deleteEntry = (id: string) => withStore("readwrite", (store) => store.delete(id));
+
+// Монтирование и событие online приходят почти одновременно.
+let running: Promise<RejectedEntry[]> | null = null;
+
+/**
+ * Отправляет накопленное и возвращает то, что сервер не принял: повторять
+ * отказ бессмысленно, поэтому запись снимается, а причину показывает экран.
+ */
+export function flushOutbox(userId: string): Promise<RejectedEntry[]> {
+  running ??= flush(userId).finally(() => {
+    running = null;
   });
+  return running;
 }
 
-async function deleteEntry(db: IDBDatabase, id: string): Promise<void> {
-  await tx(db, "readwrite", (store) => store.delete(id));
-}
+async function flush(userId: string): Promise<RejectedEntry[]> {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return [];
 
-export async function flushOutbox(): Promise<void> {
-  if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-
-  let db: IDBDatabase;
-  try {
-    db = await openDb();
-  } catch {
-    return;
-  }
-
-  try {
-    const entries = await getAll(db);
-    for (const entry of entries) {
-      try {
-        const res = await fetch(`/api/messenger/chats/${entry.chatId}/messages`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "Idempotency-Key": entry.id,
-          },
-          credentials: "include",
-          body: JSON.stringify({ body: entry.body, clientId: entry.id }),
-        });
-        if (res.ok) {
-          await deleteEntry(db, entry.id);
-        }
-      } catch {
-        // leave entry for next flush
-      }
+  const entries = await withStore<OutboxEntry[]>("readonly", (store) => store.getAll());
+  const rejected: RejectedEntry[] = [];
+  for (const entry of entries.sort((a, b) => a.createdAt - b.createdAt)) {
+    // На общем устройстве мог войти другой человек: чужое от его имени не шлём.
+    if (entry.userId && entry.userId !== userId) continue;
+    try {
+      await postMessage(entry.chatId, entry.body, entry.id);
+      await deleteEntry(entry.id);
+    } catch (err) {
+      // Связи всё ещё нет — порядок сообщений важнее, остальное подождёт.
+      if (!(err instanceof MessengerApiError) || err.retryable) break;
+      await deleteEntry(entry.id);
+      // Без автора текст мог быть чужим — на экран его не выводим.
+      if (entry.userId) rejected.push({ entry, reason: errorText(err) });
     }
-  } finally {
-    db.close();
   }
+  return rejected;
 }

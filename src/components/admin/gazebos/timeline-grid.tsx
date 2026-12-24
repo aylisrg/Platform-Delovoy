@@ -1,6 +1,6 @@
 "use client";
 import { useScheduleUrl } from "@/hooks/use-schedule-url";
-import { updateUrlState } from "@/hooks/use-url-state";
+import { useTimelineData } from "@/hooks/use-timeline-data";
 
 import { useState, useCallback, useEffect, useRef, type ReactNode } from "react";
 import {
@@ -220,9 +220,8 @@ export function GazeboTimelineGrid({
   initialDate,
   initialBookingId,
 }: TimelineGridProps) {
-  const [date, setDate] = useState(initialDate);
-  const [data, setData] = useState(initialData);
-  const [loading, setLoading] = useState(false);
+  const { date, data, setData, loading, loadError, ready, load, request, currentDate } =
+    useTimelineData("/api/gazebos/timeline", initialData, initialDate);
   const [popover, setPopover] = useState<PopoverState>(null);
   const [selectedBooking, setSelectedBooking] = useState<TimelineBooking | null>(
     () => initialData.bookings.find((b) => b.id === initialBookingId) ?? null
@@ -274,20 +273,14 @@ export function GazeboTimelineGrid({
     return () => clearInterval(interval);
   }, [date, openHour, closeHour]);
 
-  const loadTimeline = useCallback(async (newDate: string) => {
-    updateUrlState({ date: newDate });
-    setDate(newDate);
-    setLoading(true);
-    try {
-      const res = await fetch(`/api/gazebos/timeline?date=${newDate}`);
-      const json = await res.json();
-      if (json.success) setData(json.data);
-    } catch {
-      // keep old data on failure
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const loadTimeline = useCallback((newDate: string) => {
+    setSelectedBooking(null);
+    setSelectedResourceOverride(null);
+    setPopover(null);
+    setShowPrint(false);
+    setDragError(null);
+    return load(newDate);
+  }, [load]);
   useScheduleUrl(date, initialDate, loadTimeline);
 
   const registerTrack = useCallback((resourceId: string, el: HTMLDivElement | null) => {
@@ -469,6 +462,12 @@ export function GazeboTimelineGrid({
    */
   async function applyDrop(booking: TimelineBooking, plan: DropPlan) {
     const snapshot = data;
+    const startedAt = request.current;
+    // Пока PATCH в пути, менеджер мог уйти на другую дату: её данные уже с
+    // сервера, и снимок прошлого дня поверх них вернул бы чужие брони.
+    const rollback = () => {
+      if (request.current === startedAt) setData(snapshot);
+    };
     setInflightId(booking.id);
     setData((prev) => ({
       ...prev,
@@ -491,13 +490,13 @@ export function GazeboTimelineGrid({
       });
       const json = await res.json();
       if (json.success) {
-        await loadTimeline(date);
+        if (currentDate.current === date) await loadTimeline(date);
       } else {
-        setData(snapshot);
+        rollback();
         setDragError(json.error?.message ?? "Не удалось перенести бронь");
       }
     } catch {
-      setData(snapshot);
+      rollback();
       setDragError("Не удалось перенести бронь — нет связи с сервером");
     } finally {
       setInflightId(null);
@@ -529,6 +528,7 @@ export function GazeboTimelineGrid({
             <button
               type="button"
               onClick={() => setShowPrint(true)}
+              disabled={!ready}
               className="text-xs text-zinc-500 hover:text-zinc-700 font-medium transition-colors"
             >
               Печать
@@ -552,9 +552,16 @@ export function GazeboTimelineGrid({
         />
       )}
 
-      {view === "day" && <TimelineLegend />}
+      {view === "day" && loadError && (
+        <div role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+          <p>Не удалось загрузить расписание на выбранную дату.</p>
+          <button onClick={() => loadTimeline(date)} className="mt-2 underline">Повторить загрузку</button>
+        </div>
+      )}
 
-      {view === "day" && (
+      {view === "day" && ready && <TimelineLegend />}
+
+      {view === "day" && ready && (
       <DndContext
         sensors={sensors}
         onDragStart={handleDragStart}
@@ -721,6 +728,9 @@ export function GazeboTimelineGrid({
 
       {selectedBooking && (
         <GazeboBookingDetailCard
+          // Без key карточка другой брони наследует состояние прошлой: сумму в
+          // окне оплаты, заполненный счёт, открытую форму.
+          key={selectedBooking.id}
           booking={selectedBooking}
           resourceName={selectedResourceOverride?.name ?? getResourceName(selectedBooking.resourceId)}
           pricePerHour={

@@ -1,5 +1,11 @@
 import { NextRequest } from "next/server";
-import { apiResponse, apiError, apiUnauthorized, apiForbidden, apiServerError } from "@/lib/api-response";
+import {
+  apiResponse,
+  apiError,
+  apiUnauthorized,
+  apiForbidden,
+  apiServerError,
+} from "@/lib/api-response";
 import { auth } from "@/lib/auth";
 import { logAudit } from "@/lib/logger";
 import { importFromJson } from "@/modules/rental/service";
@@ -19,7 +25,7 @@ export async function POST(request: NextRequest) {
       return apiError("INVALID_IMPORT_DATA", "JSON должен содержать поля: tenants, offices, contracts");
     }
 
-    const result = await importFromJson(body);
+    const result = await importFromJson(body, "delovoy");
 
     await logAudit(session.user.id, "rental.import", "RentalContract", undefined, {
       tenants: result.tenants,

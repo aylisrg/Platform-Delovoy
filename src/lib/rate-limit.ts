@@ -67,14 +67,15 @@ function warnFailOpen(reason: string) {
 // ≤1 записи в минуту на процесс — сам факт и масштаб видны, флуда нет.
 let last429LogAt = 0;
 
-function log429Sampled(type: RateLimitType, subject: string, path: string, limit: number) {
+function log429Sampled(type: string, subject: string, path: string, limit: number, windowSeconds = 60) {
   const now = Date.now();
   if (now - last429LogAt < 60_000) return;
   last429LogAt = now;
   // Сырой IP в SystemEvent не пишем — достаточно стабильного хэша,
   // чтобы отличать «один абонент долбит» от «разные сети упираются».
   const subjectHash = createHash("sha256").update(subject).digest("hex").slice(0, 16);
-  void log.warn("rate-limit", `429: превышен лимит ${limit}/мин (${type}) на ${path}`, {
+  const window = windowSeconds === 60 ? "мин" : `${windowSeconds / 60} мин`;
+  void log.warn("rate-limit", `429: превышен лимит ${limit}/${window} (${type}) на ${path}`, {
     tier: type,
     path,
     subjectHash,
@@ -138,4 +139,84 @@ export async function rateLimit(
     warnFailOpen(`ошибка Redis: ${err instanceof Error ? err.message : String(err)}`);
     return null;
   }
+}
+
+/** Один счётчик попыток. `subject` в ключ попадает только хэшем (email, IP). */
+export type AttemptTier = {
+  name: string;
+  subject: string;
+  limit: number;
+  windowSeconds: number;
+};
+
+export type AttemptResult = { allowed: true } | { allowed: false; retryAfterSeconds: number };
+
+function attemptKey(scope: string, tier: AttemptTier): string {
+  const subject = createHash("sha256").update(tier.subject).digest("hex").slice(0, 32);
+  return `attempts:${scope}:${tier.name}:${subject}`;
+}
+
+/**
+ * Занимает попытку сразу по нескольким счётчикам — от строгого к мягкому.
+ *
+ * Счётчик увеличивается ДО действия: иначе пачка параллельных запросов
+ * прошла бы проверку одновременно. На первом исчерпанном счётчике
+ * останавливаемся и следующие не трогаем — упёршийся в свой лимит клиент не
+ * должен выбирать общий лимит адреса или сети за остальных.
+ *
+ * Окно фиксированное: отказы его не продлевают. Без Redis пропускаем, как и
+ * `rateLimit`.
+ */
+export async function takeAttempt(
+  scope: string,
+  tiers: AttemptTier[],
+): Promise<AttemptResult> {
+  if (!redisAvailable) {
+    warnFailOpen("Redis недоступен");
+    return { allowed: true };
+  }
+
+  try {
+    for (const tier of tiers) {
+      const key = attemptKey(scope, tier);
+      const results = await redis
+        .multi()
+        .set(key, 0, "EX", tier.windowSeconds, "NX")
+        .incr(key)
+        .ttl(key)
+        .exec();
+      const count = Number(results?.[1]?.[1] ?? 0);
+      if (count > tier.limit) {
+        const ttl = Number(results?.[2]?.[1] ?? 0);
+        log429Sampled(`${scope}:${tier.name}`, tier.subject, scope, tier.limit, tier.windowSeconds);
+        return { allowed: false, retryAfterSeconds: ttl > 0 ? ttl : tier.windowSeconds };
+      }
+    }
+    return { allowed: true };
+  } catch (err) {
+    warnFailOpen(`ошибка Redis: ${err instanceof Error ? err.message : String(err)}`);
+    return { allowed: true };
+  }
+}
+
+/** Возвращает занятую попытку: удачные входы лимит не расходуют. */
+export async function returnAttempt(scope: string, tiers: AttemptTier[]): Promise<void> {
+  if (!redisAvailable) return;
+  try {
+    const multi = redis.multi();
+    for (const tier of tiers) {
+      const key = attemptKey(scope, tier);
+      // SET NX — на случай, если окно успело закрыться: голый DECR завёл бы
+      // вечный ключ со значением -1.
+      multi.set(key, 1, "EX", tier.windowSeconds, "NX").decr(key);
+    }
+    await multi.exec();
+  } catch {
+    // Счётчик всё равно сгорит вместе с окном.
+  }
+}
+
+/** «через 5 мин.» — для текста отказа. */
+export function retryAfterText(seconds: number): string {
+  return `через ${Math.max(1, Math.ceil(seconds / 60))} мин.`;
 }

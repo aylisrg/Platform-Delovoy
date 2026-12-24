@@ -372,8 +372,8 @@ export default function BroadcastPage() {
           <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm">
             <p className="font-medium text-emerald-900">Рассылка запущена</p>
             <p className="mt-1 text-emerald-800">
-              Всего: {result.total} · Поставлено в очередь: {result.sent} ·
-              Пропущено: {result.failed}
+              Получателей в сегменте: {result.total}. Сообщения ставятся в
+              очередь — ход виден в истории ниже.
             </p>
             <p className="mt-1 text-xs text-emerald-700">
               ID кампании: {result.campaignId}
@@ -444,7 +444,9 @@ export default function BroadcastPage() {
                         ? "готово"
                         : c.status === "running"
                           ? "в процессе"
-                          : c.status}
+                          : c.status === "failed"
+                            ? "прервана — отправьте ещё раз, чтобы продолжить"
+                            : c.status}
                     </span>
                     <p className="mt-1">
                       {c.sent}/{c.total}

@@ -111,3 +111,47 @@ describe("UsersList dialogs", () => {
     expect(within(screen.getByRole("dialog")).getByText("Исключить из команды", { selector: "h2" })).toBeTruthy();
   });
 });
+
+describe("UsersList — страницы, поиск, гонки", () => {
+  const user = (id: string) => ({ ...manager, id, name: id });
+  const listCalls = () =>
+    fetchMock.mock.calls.map(([url]) => String(url)).filter((url) => url.startsWith("/api/users?"));
+  const reply = (body: unknown) => ({ json: async () => body });
+
+  it("грузит список один раз и считает «Всего» по всему списку, а не по странице", async () => {
+    fetchMock.mockImplementation(async () => reply({ success: true, data: [user("u-1")], meta: { total: 300 } }));
+    render(<UsersList />);
+    await screen.findAllByText("u-1");
+    await new Promise((r) => setTimeout(r, 400));
+
+    expect(listCalls()).toHaveLength(1);
+    expect(screen.getByText("Всего").parentElement?.textContent).toContain("300");
+  });
+
+  it("поздний ответ прошлой страницы не подменяет открытую", async () => {
+    const pending = new Map<string, (r: unknown) => void>();
+    fetchMock.mockImplementation((url: string) => new Promise((resolve) => pending.set(new URL(url, "http://x").searchParams.get("offset")!, resolve)));
+    render(<UsersList />);
+    await waitFor(() => expect(pending.has("0")).toBe(true));
+    pending.get("0")!(reply({ success: true, data: [user("стр-1")], meta: { total: 150 } }));
+    await screen.findAllByText("стр-1");
+
+    fireEvent.click(screen.getByText("Далее"));
+    await waitFor(() => expect(pending.has("50")).toBe(true));
+    fireEvent.click(screen.getByText("Далее"));
+    await waitFor(() => expect(pending.has("100")).toBe(true));
+    pending.get("100")!(reply({ success: true, data: [user("стр-3")], meta: { total: 150 } }));
+    await screen.findAllByText("стр-3");
+    pending.get("50")!(reply({ success: true, data: [user("стр-2")], meta: { total: 150 } }));
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(screen.queryByText("стр-2")).toBeNull();
+    expect(screen.getAllByText("стр-3").length).toBeGreaterThan(0);
+  });
+
+  it("ошибка загрузки видна, а не выглядит как «Нет пользователей» молча", async () => {
+    fetchMock.mockImplementation(async () => reply({ success: false, error: { message: "Сервис недоступен" } }));
+    render(<UsersList />);
+    expect((await screen.findByRole("alert")).textContent).toContain("Сервис недоступен");
+  });
+});

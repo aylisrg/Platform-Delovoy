@@ -2,12 +2,10 @@ import { NotificationChannel } from "@prisma/client";
 import type { ChannelAdapter, UserWithContacts } from "../types";
 import { telegramAdapter } from "./telegram";
 import { emailAdapter } from "./email";
-import { vkAdapter } from "./vk";
 
 const adapters: Record<string, ChannelAdapter> = {
   TELEGRAM: telegramAdapter,
   EMAIL: emailAdapter,
-  VK: vkAdapter,
 };
 
 /**
@@ -22,7 +20,7 @@ export function getAdapter(
 
 /**
  * Resolve which channel to use for a user.
- * Priority: Telegram > WhatsApp > Email > VK
+ * Priority: Telegram > Email. VK не участвует: отправки в него ещё нет.
  *
  * If preferredChannel is set (not AUTO), uses that.
  * Otherwise resolves from available contact info.
@@ -47,7 +45,6 @@ export function resolveChannelForUser(
   const priority: NotificationChannel[] = [
     "TELEGRAM",
     "EMAIL",
-    "VK",
   ];
 
   for (const ch of priority) {

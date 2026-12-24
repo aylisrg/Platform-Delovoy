@@ -26,7 +26,7 @@ export async function PATCH(
       return apiValidationError(message);
     }
 
-    await resetUserPassword(id, parsed.data.password);
+    await resetUserPassword(id, parsed.data.password, session.user.id);
     return apiResponse({ reset: true });
   } catch (error) {
     if (error instanceof Error && error.message === "USER_NOT_FOUND") {

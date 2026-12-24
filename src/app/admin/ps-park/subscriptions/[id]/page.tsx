@@ -1,7 +1,6 @@
-import { redirect, notFound } from "next/navigation";
+import { notFound } from "next/navigation";
 import Link from "next/link";
-import { auth } from "@/lib/auth";
-import { hasRole } from "@/lib/permissions";
+import { requireAdminSectionPage } from "@/lib/require-admin-section-page";
 import { getSubscription } from "@/modules/subscriptions/service";
 import { formatDate, formatDateTime } from "@/lib/format";
 
@@ -33,9 +32,7 @@ export default async function SubscriptionDetailPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  const session = await auth();
-  if (!session?.user?.id) redirect("/auth/signin");
-  if (!hasRole(session.user, "MANAGER")) redirect("/admin/forbidden");
+  await requireAdminSectionPage("ps-park");
 
   const { id } = await params;
   const sub = await getSubscription(id);

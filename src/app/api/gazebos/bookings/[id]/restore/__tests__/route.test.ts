@@ -115,6 +115,17 @@ describe("POST /api/gazebos/bookings/:id/restore", () => {
     expect(body.error.code).toBe("SLOT_TAKEN");
   });
 
+  it("у гостя уже действует другой абонемент — 409, а не 500", async () => {
+    mockRestoreBooking.mockRejectedValue(
+      new BookingRestoreError("ACTIVE_SUBSCRIPTION_EXISTS", "У гостя уже действует новый абонемент")
+    );
+
+    const res = await POST(makeRequest({ password: "hunter2" }), { params });
+
+    expect(res.status).toBe(409);
+    expect((await res.json()).error.code).toBe("ACTIVE_SUBSCRIPTION_EXISTS");
+  });
+
   it("истёкшее окно отдаёт 422 с понятным кодом", async () => {
     mockRestoreBooking.mockRejectedValue(
       new BookingRestoreError("RESTORE_WINDOW_EXPIRED", "Окно истекло")

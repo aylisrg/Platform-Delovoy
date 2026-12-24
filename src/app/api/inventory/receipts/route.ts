@@ -2,8 +2,8 @@ import { auth } from "@/lib/auth";
 import {
   apiResponse,
   apiUnauthorized,
-  apiForbidden,
   apiServerError,
+  requireAdminSection,
 } from "@/lib/api-response";
 import { listReceipts } from "@/modules/inventory/service";
 
@@ -14,10 +14,8 @@ export async function GET() {
   try {
     const session = await auth();
     if (!session?.user?.id) return apiUnauthorized();
-    const { role } = session.user;
-    if (role !== "SUPERADMIN" && role !== "ADMIN" && role !== "MANAGER") {
-      return apiForbidden();
-    }
+    const denied = await requireAdminSection(session, "inventory");
+    if (denied) return denied;
 
     const rows = await listReceipts(50);
     return apiResponse(rows, { total: rows.length });

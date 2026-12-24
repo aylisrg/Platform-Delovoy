@@ -3,7 +3,7 @@ import { auth } from "@/lib/auth";
 import { apiError, apiResponse, apiServerError, apiUnauthorized } from "@/lib/api-response";
 import { rateLimit } from "@/lib/rate-limit";
 import { canStartDirect, createGroupChat, getOrCreateDirectChat, getOrCreateSupportChat, getOrCreateTopicBookingsChat, getOrCreateTopicContractsChat, listChatsForUser } from "@/modules/messenger/service";
-import { canCreateGroup } from "@/modules/messenger/access";
+import { canCreateGroup, getStaffChatKinds } from "@/modules/messenger/access";
 import { createChatSchema, listChatsQuerySchema } from "@/modules/messenger/validation";
 
 export async function GET(request: NextRequest) {
@@ -19,7 +19,9 @@ export async function GET(request: NextRequest) {
   if (!query.success) return apiError("VALIDATION_ERROR", query.error.message, 422);
 
   try {
-    const result = await listChatsForUser(session.user.id, query.data);
+    const staffKinds =
+      session.user.role === "USER" ? [] : await getStaffChatKinds(session.user.id);
+    const result = await listChatsForUser(session.user.id, { ...query.data, staffKinds });
     return apiResponse(result, { limit: 30 });
   } catch (err) {
     console.error("[messenger/chats GET]", err);

@@ -538,3 +538,45 @@ describe("notifyAdmin — события брони только лично (sta
     expect(vi.mocked(dispatch).mock.calls.map(([arg]) => arg.userId)).toEqual(["admin-2"]);
   });
 });
+
+describe("notifyAdmin — события «НеДелового» не видны «Деловому»", () => {
+  const events: NotificationEvent[] = [
+    {
+      type: "contract.created", moduleSlug: "nedelovoy", entityId: "c1",
+      data: { tenantName: "ООО Чужой", officeNumber: "7", monthlyRate: "52038", startDate: "2026-07-01", endDate: "2027-07-01" },
+    },
+    { type: "contract.expiring", moduleSlug: "nedelovoy", entityId: "c1", data: { tenantName: "ООО Чужой", officeNumber: "7", daysLeft: 5, endDate: "2027-07-01" } },
+    { type: "inquiry.created", moduleSlug: "nedelovoy", entityId: "i1", data: { name: "Иван", phone: "79161234567" } },
+  ];
+  const rentalStaff = (type: string): StaffFixture[] => [
+    { id: "admin-rental", role: "ADMIN", grants: ["rental"] },
+    { id: "manager-rental", role: "MANAGER", grants: ["rental"], assignments: ["rental"], prefs: { [type]: true } },
+    { id: "listed-rental", role: "ADMIN", grants: ["rental"], lists: ["rental", "rental-inquiry", "nedelovoy"] },
+  ];
+
+  it.each(events)("$type: только явный доступ к разделу", async (event) => {
+    vi.mocked(prisma.module.findUnique).mockResolvedValue({ config: {} } as never);
+    staff = [
+      ...rentalStaff(event.type),
+      { id: "owner", role: "SUPERADMIN", grants: ["nedelovoy"] },
+      { id: "admin-nedelovoy", role: "ADMIN", grants: ["nedelovoy"] },
+    ];
+
+    await notify(event);
+
+    expect(vi.mocked(dispatch).mock.calls.map(([d]) => d.userId).sort()).toEqual(["admin-nedelovoy", "owner"]);
+    expect(vi.mocked(dispatch).mock.calls[0][0]).toMatchObject({ payload: { body: expect.stringContaining("НеДеловой") } });
+  });
+
+  it.each(events)("$type: своих получателей нет — ни сотрудникам «Аренды», ни в общий чат", async (event) => {
+    vi.stubEnv("TELEGRAM_ADMIN_CHAT_ID", "-100global");
+    vi.mocked(prisma.module.findUnique).mockImplementation((({ where }: { where: { slug: string } }) =>
+      Promise.resolve({ config: where.slug === "nedelovoy" ? {} : { telegramAdminChatId: "-100delovoy" } })) as never);
+    staff = rentalStaff(event.type);
+
+    await notify(event);
+
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(telegramAdapter.send).not.toHaveBeenCalled();
+  });
+});

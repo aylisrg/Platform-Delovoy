@@ -63,6 +63,12 @@ jobs:
         run: bash scripts/__tests__/certbot-edge-hook.test.sh
       - name: Watchdog 5xx summary (masking + counts)
         run: bash scripts/__tests__/nginx-5xx-summary.test.sh
+      - name: Masking of logs printed by ops workflows
+        run: bash scripts/__tests__/mask-logs.test.sh
+      - name: Watchdog keeps running one-off containers, masks logs
+        run: bash scripts/__tests__/watchdog-remediate.test.sh
+      - name: Daily backup includes uploads
+        run: bash scripts/__tests__/backup-uploads.test.sh
 
   typecheck:
     name: ${{ github.event.pull_request.draft && 'TypeScript Check (черновик)' || 'TypeScript Check' }}

@@ -266,8 +266,10 @@ jobs:
             echo "=== Container Status ==="
             docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
             echo ""
-            echo "=== App Logs (last 50 lines) ==="
-            cd /opt/delovoy-park && docker compose logs --tail=50 app 2>/dev/null || echo "No app container"
+            echo "=== App Logs (last 50 lines, masked) ==="
+            CONTAINER=delovoy-app
+            [ "$(cat /opt/delovoy-park/ACTIVE_SLOT 2>/dev/null || echo a)" = "b" ] && CONTAINER=delovoy-app-b
+            docker logs --tail 50 "$CONTAINER" 2>&1 | sh /opt/delovoy-park/scripts/mask-logs.sh
             echo ""
             echo "=== Disk Usage ==="
             df -h / | tail -1
@@ -378,8 +380,10 @@ jobs:
             $SUDO journalctl --since "7 days ago" -k 2>/dev/null | grep -iE "out of memory|oom-kill|killed process" | tail -30 || echo "No OOM lines in journal"
 
             echo ""
-            echo "=== App logs (last 100) ==="
-            docker logs --tail 100 delovoy-app 2>&1 | tail -100 || echo "No delovoy-app container"
+            echo "=== App logs (last 100, masked) ==="
+            CONTAINER=delovoy-app
+            [ "$(cat /opt/delovoy-park/ACTIVE_SLOT 2>/dev/null || echo a)" = "b" ] && CONTAINER=delovoy-app-b
+            docker logs --tail 100 "$CONTAINER" 2>&1 | sh /opt/delovoy-park/scripts/mask-logs.sh
 
             echo ""
             echo "=== 5xx by route, last 7 days (paths masked) ==="
@@ -391,15 +395,16 @@ jobs:
             grep "5xx spike" /var/log/delovoy-local-watchdog.log 2>/dev/null | tail -20 || true
 
             echo ""
-            echo "=== Crontab (root/current user) ==="
-            crontab -l 2>/dev/null || echo "No crontab"
+            echo "=== Crontab (root/current user, masked) ==="
+            crontab -l 2>&1 | sh /opt/delovoy-park/scripts/mask-logs.sh
             echo ""
             echo "=== /etc/cron.d ==="
-            ls -la /etc/cron.d/ 2>/dev/null && $SUDO cat /etc/cron.d/* 2>/dev/null || true
+            ls -la /etc/cron.d/ 2>/dev/null || true
+            $SUDO sh -c 'cat /etc/cron.d/*' 2>/dev/null | sh /opt/delovoy-park/scripts/mask-logs.sh
 
             echo ""
             echo "=== Top memory processes ==="
-            ps aux --sort=-%mem | head -12
+            ps aux --sort=-%mem | head -12 | sh /opt/delovoy-park/scripts/mask-logs.sh
 
       # Сетевой слой — слепое пятно всех остальных диагностик и watchdog'а:
       # они смотрят контейнеры и память, но никогда — кто держит 80/443,
@@ -497,12 +502,12 @@ jobs:
               | openssl x509 -noout -subject -issuer -dates 2>/dev/null || echo "no TLS on local :443"
 
             echo ""
-            echo "=== nginx error log (last 40) ==="
-            $SUDO tail -40 /var/log/nginx/error.log 2>/dev/null || echo "no error.log"
+            echo "=== nginx error log (last 40, masked) ==="
+            $SUDO tail -40 /var/log/nginx/error.log 2>&1 | sh /opt/delovoy-park/scripts/mask-logs.sh
 
             echo ""
-            echo "=== nginx access log (last 15) ==="
-            $SUDO tail -15 /var/log/nginx/access.log 2>/dev/null || echo "no access.log"
+            echo "=== nginx access log (last 15, masked) ==="
+            $SUDO tail -15 /var/log/nginx/access.log 2>&1 | sh /opt/delovoy-park/scripts/mask-logs.sh
 
             echo ""
             echo "=== Containers with ports ==="
@@ -815,11 +820,12 @@ jobs:
         if: inputs.action == 'firewall-list'
         run: |
           echo "=== Firewall Groups ==="
-          GROUPS=$(curl -s -H "Authorization: Bearer $TW_TOKEN" \
+          # Не GROUPS: это служебная переменная bash, присваивание ей игнорируется.
+          FW_GROUPS=$(curl -s -H "Authorization: Bearer $TW_TOKEN" \
             "${{ env.TIMEWEB_API }}/api/v1/firewall/groups")
-          echo "$GROUPS" | jq '.groups[] | {id, name, rules_count}'
+          echo "$FW_GROUPS" | jq '.groups[] | {id, name, rules_count}'
 
-          for GID in $(echo "$GROUPS" | jq -r '.groups[].id // empty'); do
+          for GID in $(echo "$FW_GROUPS" | jq -r '.groups[].id // empty'); do
             echo ""
             echo "=== Rules for group $GID ==="
             curl -s -H "Authorization: Bearer $TW_TOKEN" \

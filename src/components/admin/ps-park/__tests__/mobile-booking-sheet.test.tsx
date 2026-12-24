@@ -26,6 +26,7 @@ function renderSheet() {
       startTime="10:00"
       maxEndTime="23:00"
       pricePerHour={500}
+      minBookingHours={1}
     />
   );
 }
@@ -115,5 +116,44 @@ describe("MobileBookingSheet — автокомплит гостя по теле
     const nameInput = screen.getByPlaceholderText("Например, Иван") as HTMLInputElement;
     expect(nameInput.value).toBe("Иван Петров");
     expect(phoneInput.value).toBe("+79991234567");
+  });
+});
+
+describe("MobileBookingSheet — минимальная длительность из настроек", () => {
+  beforeEach(() => vi.stubGlobal("fetch", vi.fn()));
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    cleanup();
+  });
+
+  function renderMin(minBookingHours: number, maxEndTime = "23:00") {
+    render(
+      <MobileBookingSheet
+        open
+        onClose={vi.fn()}
+        onCreated={vi.fn()}
+        resourceId="table-1"
+        resourceName="Стол №1"
+        date="2030-06-15"
+        startTime="10:00"
+        maxEndTime={maxEndTime}
+        pricePerHour={500}
+        minBookingHours={minBookingHours}
+      />
+    );
+    fireEvent.change(screen.getByPlaceholderText("Например, Иван"), { target: { value: "Иван" } });
+  }
+
+  it("не предлагает длительность короче минимума — сервер её отклонит", () => {
+    renderMin(2);
+    expect(screen.queryByRole("button", { name: "30м" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "1ч" })).toBeNull();
+    expect(screen.getByText("12:00")).toBeTruthy();
+  });
+
+  it("если до следующей брони меньше минимума, объясняет это и не отправляет", () => {
+    renderMin(2, "11:00");
+    expect(screen.getByRole("alert").textContent).toContain("меньше минимальной длительности");
+    expect((screen.getByText(/Забронировать/).closest("button") as HTMLButtonElement).disabled).toBe(true);
   });
 });

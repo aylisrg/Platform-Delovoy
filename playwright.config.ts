@@ -44,6 +44,10 @@ export default defineConfig({
     baseURL,
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
+    // Headless-браузер по умолчанию рисует шрифты с полным хинтингом и округляет
+    // ширину букв до целых пикселей, а в dev-песочнице хинтинг отключён. Из-за
+    // этого строки переносились по-разному и эталоны не совпадали по высоте.
+    launchOptions: { args: ["--font-render-hinting=none"] },
   },
   projects: [
     {

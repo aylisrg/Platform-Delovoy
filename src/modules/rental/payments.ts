@@ -1,5 +1,8 @@
 import { prisma } from "@/lib/db";
 import type { Prisma, RentalContract } from "@prisma/client";
+import type { z } from "zod";
+import type { ParkSlug } from "./parks";
+import type { updatePaymentSchema, updateTaskSchema } from "./validation";
 
 /**
  * Build the list of scheduled payments for a contract.
@@ -111,6 +114,76 @@ export async function markPaymentPaid(params: {
   });
 }
 
+/** Правка платежа своего парка. null — платёж не найден в этом парке. */
+export async function updateRentalPayment(
+  id: string,
+  input: z.infer<typeof updatePaymentSchema>,
+  userId: string,
+  parkSlug: ParkSlug
+) {
+  const before = await prisma.rentalPayment.findUnique({
+    where: { id, contract: { parkSlug } },
+  });
+  if (!before) return null;
+
+  const after = await prisma.rentalPayment.update({
+    where: { id },
+    data: {
+      ...(input.paidAt !== undefined && {
+        paidAt: input.paidAt ? new Date(input.paidAt) : null,
+        markedPaidById: input.paidAt ? userId : null,
+      }),
+      ...(input.amount !== undefined && { amount: input.amount }),
+      ...(input.amountAdjustmentReason !== undefined && {
+        amountAdjustmentReason: input.amountAdjustmentReason,
+      }),
+    },
+  });
+  return { before, after };
+}
+
+/**
+ * Закрыть или отложить задачу менеджера своего парка. null — задачи в этом
+ * парке нет; changed=false — она уже закрыта.
+ */
+export async function resolveManagerTask(
+  id: string,
+  input: z.infer<typeof updateTaskSchema>,
+  userId: string,
+  parkSlug: ParkSlug
+) {
+  const task = await prisma.managerTask.findUnique({ where: { id, parkSlug } });
+  if (!task) return null;
+  if (task.status !== "OPEN" && task.status !== "DEFERRED") return { task, changed: false };
+
+  const resolved = input.status === "RESOLVED";
+
+  // Atomic: task resolution + payment mark-paid must succeed together (AC-5.5).
+  const [updated] = await prisma.$transaction([
+    prisma.managerTask.update({
+      where: { id },
+      data: {
+        status: input.status,
+        resolvedAt: resolved ? new Date() : null,
+        resolvedById: resolved ? userId : null,
+        resolution: input.resolution ?? null,
+        resolutionNote: input.resolutionNote ?? null,
+        deferUntil:
+          input.status === "DEFERRED" && input.deferUntil ? new Date(input.deferUntil) : null,
+      },
+    }),
+    ...(resolved && input.markPaymentPaid && task.paymentId
+      ? [
+          prisma.rentalPayment.update({
+            where: { id: task.paymentId },
+            data: { paidAt: new Date(), markedPaidById: userId },
+          }),
+        ]
+      : []),
+  ]);
+  return { task: updated, changed: true };
+}
+
 /**
  * When a contract is terminated, any OPEN manager tasks referencing it
  * should auto-resolve (no point in chasing a terminated tenant for payment).
@@ -160,14 +233,14 @@ export async function listPaymentsForContract(
  * Upcoming unpaid payments within N days.
  * Used for the "Awaiting payment" dashboard widget.
  */
-export async function listUpcomingPayments(withinDays = 7) {
+export async function listUpcomingPayments(withinDays: number, parkSlug: ParkSlug) {
   const now = new Date();
   const until = new Date(now.getTime() + withinDays * 24 * 60 * 60 * 1000);
   return prisma.rentalPayment.findMany({
     where: {
       paidAt: null,
       dueDate: { lte: until },
-      contract: { status: { in: ["ACTIVE", "EXPIRING"] } },
+      contract: { parkSlug, status: { in: ["ACTIVE", "EXPIRING"] } },
     },
     include: {
       contract: {

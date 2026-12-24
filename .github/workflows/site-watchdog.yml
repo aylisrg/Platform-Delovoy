@@ -259,7 +259,9 @@ jobs:
       - name: Checkout (remediation script)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: scripts/watchdog-remediate.sh
+          sparse-checkout: |
+            scripts/watchdog-remediate.sh
+            scripts/mask-logs.sh
           sparse-checkout-cone-mode: false
 
       - name: Copy remediation script to VPS
@@ -268,7 +270,7 @@ jobs:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
-          source: "scripts/watchdog-remediate.sh"
+          source: "scripts/watchdog-remediate.sh,scripts/mask-logs.sh"
           target: "/opt/delovoy-park/"
           overwrite: true
 

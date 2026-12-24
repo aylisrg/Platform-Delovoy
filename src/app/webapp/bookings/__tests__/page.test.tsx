@@ -45,6 +45,7 @@ const booking = {
   startTime: "10:00",
   endTime: "12:00",
   status: "CONFIRMED",
+  isActive: true,
 };
 
 function mockLoadThenDelete(deleteImpl: (body: unknown) => Promise<unknown>) {
@@ -209,5 +210,25 @@ describe("webapp bookings page — обработка 402 PENALTY_CONFIRMATION_R
 
     expect(await screen.findByText("Что-то сломалось")).toBeTruthy();
     expect(screen.queryByText(/штраф/i)).toBeNull();
+  });
+
+  it("прошедшая неотменённая бронь лежит в истории и без кнопки отмены", async () => {
+    telegramMock.apiFetch.mockResolvedValue([{ ...booking, isActive: false }]);
+    render(<BookingsPage />);
+    expect(await screen.findByText("История")).toBeTruthy();
+    expect(screen.queryByText("Активные")).toBeNull();
+    expect(screen.queryByText("Отменить бронь")).toBeNull();
+  });
+
+  it("диалог отмены закрывается по Escape, фокус возвращается на кнопку карточки", async () => {
+    telegramMock.apiFetch.mockResolvedValue([booking]);
+    render(<BookingsPage />);
+    const open = await screen.findByText("Отменить бронь");
+    open.focus();
+    fireEvent.click(open);
+    expect(screen.getByRole("dialog").contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(open);
   });
 });

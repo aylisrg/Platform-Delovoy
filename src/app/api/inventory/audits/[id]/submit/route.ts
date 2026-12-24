@@ -3,9 +3,9 @@ import {
   apiResponse,
   apiError,
   apiUnauthorized,
-  apiForbidden,
   apiServerError,
   apiNotFound,
+  requireAdminSection,
 } from "@/lib/api-response";
 import { auth } from "@/lib/auth";
 import { logAudit } from "@/lib/logger";
@@ -18,8 +18,8 @@ export async function POST(
   try {
     const session = await auth();
     if (!session?.user?.id) return apiUnauthorized();
-    const { role } = session.user;
-    if (role !== "SUPERADMIN" && role !== "ADMIN" && role !== "MANAGER") return apiForbidden();
+    const denied = await requireAdminSection(session, "inventory");
+    if (denied) return denied;
 
     const { id } = await params;
     const audit = await finalizeAudit(id, session.user.id);

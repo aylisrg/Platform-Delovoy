@@ -72,6 +72,14 @@ describe("business accounting", () => {
     const report = await getBusinessReport("7d", now, false);
     expect(report.totals.net).toBe(100); expect(report.quality.duplicateLedgerRows).toBe(0);
   });
+  it("does not build a query condition per payment", async () => {
+    db.financialTransaction.findMany.mockResolvedValue([ledgerRow("l", "ONLINE_PAYMENT", 100, { paymentId: "p0" })]);
+    db.payment.findMany.mockResolvedValue(Array.from({ length: 50 }, (_, i) => payment(`p${i}`, 100)));
+    await getBusinessReport("7d", now, false);
+    const { where } = db.financialTransaction.findMany.mock.calls[1][0];
+    expect(where.OR).toBeUndefined();
+    expect(where.type).toEqual({ in: ["ONLINE_PAYMENT", "REFUND"] });
+  });
   it("keeps partial refunds separate and exposes missing ledger payments", async () => {
     const rows = [ledgerRow("refund1", "REFUND", -20, { paymentId: "p", refundId: "r1" }), ledgerRow("refund2", "REFUND", -30, { paymentId: "p", refundId: "r2" })];
     db.financialTransaction.findMany.mockResolvedValueOnce(rows).mockResolvedValueOnce(rows);

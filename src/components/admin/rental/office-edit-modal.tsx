@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import type { RentalApiBase } from "@/modules/rental/parks";
 
 type Office = {
   id: string;
@@ -20,10 +21,12 @@ type Office = {
 
 export function OfficeEditModal({
   office,
+  apiBase,
   open,
   onClose,
 }: {
   office: Office;
+  apiBase: RentalApiBase;
   open: boolean;
   onClose: () => void;
 }) {
@@ -54,7 +57,7 @@ export function OfficeEditModal({
     if (form.hasToilet !== office.hasToilet) body.hasToilet = form.hasToilet;
     if (form.hasRoofAccess !== office.hasRoofAccess) body.hasRoofAccess = form.hasRoofAccess;
     if (form.status !== office.status) body.status = form.status;
-    if (form.comment !== office.comment) body.comment = form.comment;
+    if ((form.comment || null) !== (office.comment || null)) body.comment = form.comment || null;
 
     if (Object.keys(body).length === 0) {
       onClose();
@@ -62,7 +65,7 @@ export function OfficeEditModal({
     }
 
     try {
-      const res = await fetch(`/api/rental/offices/${office.id}`, {
+      const res = await fetch(`${apiBase}/offices/${office.id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),

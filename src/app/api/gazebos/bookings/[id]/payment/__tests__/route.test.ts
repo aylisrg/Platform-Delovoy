@@ -107,6 +107,14 @@ describe("POST /api/gazebos/bookings/:id/payment", () => {
     expect(res.status).toBe(422);
   });
 
+  it("бронь изменилась параллельно — 409", async () => {
+    mockRecordPrepayment.mockRejectedValue(
+      new BookingPrepaymentError("BOOKING_CHANGED", "Бронь уже изменена. Обновите страницу")
+    );
+
+    expect((await POST(makeRequest({ cashAmount: 100 }), { params })).status).toBe(409);
+  });
+
   it("закрытая бронь отдаёт 409 с понятным кодом", async () => {
     mockRecordPrepayment.mockRejectedValue(
       new BookingPrepaymentError("BOOKING_CLOSED", "Бронь уже закрыта — оплату по ней принять нельзя")

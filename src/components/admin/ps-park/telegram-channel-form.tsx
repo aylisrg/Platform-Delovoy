@@ -25,6 +25,8 @@ const EMPTY: ChannelState = {
 export function PSParkTelegramChannelForm() {
   const [state, setState] = useState<ChannelState>(EMPTY);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -35,24 +37,24 @@ export function PSParkTelegramChannelForm() {
       try {
         const res = await fetch("/api/ps-park/settings");
         const json = await res.json();
-        if (json.success) {
-          const c = json.data as Partial<ChannelState>;
-          setState({
-            telegramChannelEnabled: c.telegramChannelEnabled ?? false,
-            telegramChannelName: c.telegramChannelName ?? "",
-            telegramChannelId: c.telegramChannelId ?? "",
-            telegramChannelEvents: Array.isArray(c.telegramChannelEvents)
-              ? c.telegramChannelEvents.filter((t) => KNOWN_EVENT_TYPES.has(t))
-              : [],
-          });
-        }
+        if (!json.success) throw new Error("Settings unavailable");
+        const c = json.data as Partial<ChannelState>;
+        setState({
+          telegramChannelEnabled: c.telegramChannelEnabled ?? false,
+          telegramChannelName: c.telegramChannelName ?? "",
+          telegramChannelId: c.telegramChannelId ?? "",
+          telegramChannelEvents: Array.isArray(c.telegramChannelEvents)
+            ? c.telegramChannelEvents.filter((t) => KNOWN_EVENT_TYPES.has(t))
+            : [],
+        });
+        setLoadFailed(false);
       } catch {
-        setError("Не удалось загрузить настройки");
+        setLoadFailed(true);
       } finally {
         setLoading(false);
       }
     })();
-  }, []);
+  }, [attempt]);
 
   function update<K extends keyof ChannelState>(key: K, value: ChannelState[K]) {
     setState((s) => ({ ...s, [key]: value }));
@@ -125,6 +127,19 @@ export function PSParkTelegramChannelForm() {
   if (loading) {
     return (
       <div className="py-6 text-sm text-zinc-400 animate-pulse">Загрузка…</div>
+    );
+  }
+
+  // Пустую форму после сбоя показывать нельзя: «Сохранить» стёрло бы
+  // настоящий канал и выключило уведомления.
+  if (loadFailed) {
+    return (
+      <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+        <p>Не удалось загрузить настройки Telegram-канала.</p>
+        <button type="button" onClick={() => setAttempt((n) => n + 1)} className="mt-2 underline">
+          Повторить загрузку
+        </button>
+      </div>
     );
   }
 

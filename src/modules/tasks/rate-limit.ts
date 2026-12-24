@@ -1,4 +1,3 @@
-import type { NextRequest } from "next/server";
 import { redis, redisAvailable } from "@/lib/redis";
 import { apiError } from "@/lib/api-response";
 
@@ -38,10 +37,6 @@ export async function rateLimitCustom(
   }
 }
 
-export function getClientIp(request: NextRequest): string {
-  return (
-    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
-    request.headers.get("x-real-ip") ??
-    "unknown"
-  );
-}
+// Ключ лимита — только доверенный IP от nginx: начало X-Forwarded-For задаёт сам
+// клиент, и со случайной строкой в нём лимит на обращения не работал.
+export { getClientIp } from "@/lib/client-ip";

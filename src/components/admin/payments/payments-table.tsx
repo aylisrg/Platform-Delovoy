@@ -441,12 +441,12 @@ export function PaymentsTable({ webhookUrl, configured }: PaymentsTableProps) {
                           <button
                             onClick={() => setRefundPayment(p)}
                             disabled={p.refunds.some(
-                              (refund) => refund.status === "PENDING",
+                              (refund) => refund.status === "pending",
                             )}
                             className="rounded-lg border border-red-200 px-3 py-1 text-xs text-red-600 hover:bg-red-50 disabled:opacity-50"
                           >
                             {p.refunds.some(
-                              (refund) => refund.status === "PENDING",
+                              (refund) => refund.status === "pending",
                             )
                               ? "Возврат обрабатывается"
                               : "Вернуть"}

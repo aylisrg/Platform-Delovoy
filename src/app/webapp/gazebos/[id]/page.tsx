@@ -3,7 +3,7 @@
 import { useEffect, useState, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useTelegram } from "@/components/webapp/TelegramProvider";
-import { SlotPicker } from "@/components/webapp/SlotPicker";
+import { SlotPicker, type TimeSlot } from "@/components/webapp/SlotPicker";
 import { BookingConfirm } from "@/components/webapp/BookingConfirm";
 import { SuccessScreen } from "@/components/webapp/SuccessScreen";
 import { Badge, Button, EmptyState, Icon, Skeleton } from "@/components/webapp/ui";
@@ -17,11 +17,6 @@ interface GazeboResource {
   metadata: Record<string, unknown> | null;
 }
 
-interface TimeSlot {
-  time: string;
-  available: boolean;
-}
-
 type Step = "select" | "confirm" | "success";
 
 export default function GazeboBookingPage() {
@@ -33,6 +28,8 @@ export default function GazeboBookingPage() {
   const [resource, setResource] = useState<GazeboResource | null>(null);
   const [loading, setLoading] = useState(true);
   const [step, setStep] = useState<Step>("select");
+  // Уточняется из ответа availability: минимум меняют в настройках модуля.
+  const [minHours, setMinHours] = useState(4);
 
   // Booking selection
   const [selectedDate, setSelectedDate] = useState("");
@@ -68,11 +65,22 @@ export default function GazeboBookingPage() {
       const res = await fetch(
         `/api/gazebos/availability?date=${date}&resourceId=${params.id}`
       );
-      const data = await res.json();
-      if (!data.success) return [];
-
-      // API returns {slots: [{time: "10:00", available: true}, ...]}
-      return data.data.slots || data.data || [];
+      const json = (await res.json()) as {
+        success: boolean;
+        data: {
+          minBookingHours: number;
+          resources: {
+            slots: { startTime: string; endTime: string; isAvailable: boolean }[];
+          }[];
+        };
+      };
+      if (!json.success) throw new Error("availability failed");
+      setMinHours(json.data.minBookingHours);
+      return (json.data.resources[0]?.slots ?? []).map((slot) => ({
+        time: slot.startTime,
+        endTime: slot.endTime,
+        available: slot.isAvailable,
+      }));
     },
     [params.id]
   );
@@ -198,7 +206,7 @@ export default function GazeboBookingPage() {
         <SlotPicker
           fetchSlots={fetchSlots}
           onSelect={handleSlotSelect}
-          minHours={4}
+          minHours={minHours}
         />
       </div>
 

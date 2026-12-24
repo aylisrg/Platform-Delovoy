@@ -14,9 +14,10 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // === Mocks =========================================================
 
-const { verifyTokenMock, processCallMock } = vi.hoisted(() => ({
+const { verifyTokenMock, processCallMock, redisState } = vi.hoisted(() => ({
   verifyTokenMock: vi.fn(),
   processCallMock: vi.fn(),
+  redisState: { available: false, hits: 1, zadd: vi.fn() }, // rate-limit is off by default
 }));
 
 vi.mock("@/lib/db", () => ({
@@ -29,15 +30,15 @@ vi.mock("@/lib/redis", () => ({
   redis: {
     pipeline: vi.fn(() => ({
       zremrangebyscore: vi.fn().mockReturnThis(),
-      zadd: vi.fn().mockReturnThis(),
+      zadd: redisState.zadd,
       zcard: vi.fn().mockReturnThis(),
       pexpire: vi.fn().mockReturnThis(),
-      exec: vi
-        .fn()
-        .mockResolvedValue([[null, 0], [null, 0], [null, 1], [null, 1]]),
+      exec: async () => [[null, 0], [null, 0], [null, redisState.hits], [null, 1]],
     })),
   },
-  redisAvailable: false, // disable rate-limit during tests by default
+  get redisAvailable() {
+    return redisState.available;
+  },
 }));
 
 vi.mock("@/lib/avito/webhook-security", () => ({
@@ -172,6 +173,22 @@ describe("POST /api/avito/webhook/calls", () => {
     expect(body.data.created).toBe(false);
     expect(body.data.taskCreated).toBe(false);
     expect(processCallMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("rate limit counts the nginx address, not a client-supplied X-Forwarded-For", async () => {
+    redisState.available = true;
+    redisState.hits = 11;
+    try {
+      const request = makeRequest({ token: "abc" });
+      request.headers.set("x-forwarded-for", "1.1.1.1, 9.9.9.9");
+      const body = await (await POST(request)).json();
+      expect(body.data.reason).toBe("rate_limited");
+      expect(redisState.zadd.mock.calls[0][0]).toBe("avito:webhook:calls:9.9.9.9");
+      expect(verifyTokenMock).not.toHaveBeenCalled();
+    } finally {
+      redisState.available = false;
+      redisState.hits = 1;
+    }
   });
 
   it("returns 200 even when processCallWebhook throws", async () => {

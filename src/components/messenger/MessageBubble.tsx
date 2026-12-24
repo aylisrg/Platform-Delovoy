@@ -15,13 +15,16 @@ type Props = {
   };
   isMine: boolean;
   showAvatar: boolean;
-  readByAll: boolean;
-  deliveredToAll: boolean;
+  read: boolean;
+  delivered: boolean;
   onEdit?: () => void;
   onDelete?: () => void;
 };
 
 const EDIT_WINDOW_MS = 15 * 60 * 1000;
+// Меню у своих сообщений открывается у правого края — не даём ему уйти за экран.
+const MENU_WIDTH_PX = 160;
+const MENU_HEIGHT_PX = 84;
 const URL_REGEX = /(https?:\/\/\S+)/g;
 
 function hashString(s: string): number {
@@ -108,23 +111,22 @@ function ReadIndicator({ delivered, read }: { delivered: boolean; read: boolean 
     );
   }
   return (
-    <span className="ml-1 opacity-70" aria-label="отправлено">
-      ✓
+    <span className="ml-1 opacity-70" aria-label="ожидает отправки">
+      🕓
     </span>
   );
 }
 
 export function MessageBubble(props: Props): ReactNode {
-  const { message, isMine, showAvatar, readByAll, deliveredToAll, onEdit, onDelete } = props;
-  const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
+  const { message, isMine, showAvatar, read, delivered, onEdit, onDelete } = props;
+  const [menuPos, setMenuPos] = useState<{ x: number; y: number; canEdit: boolean } | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const menuButtonRef = useRef<HTMLButtonElement | null>(null);
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const isDeleted = message.deletedAt !== null;
   const isEdited = message.editedAt !== null && !isDeleted;
-  // Time is sampled once per mounted bubble (lazy initializer), not during render.
-  const [renderedAtMs] = useState(() => Date.now());
-  const canEdit = isMine && !isDeleted && renderedAtMs - Date.parse(message.createdAt) < EDIT_WINDOW_MS;
+  const hasMenu = isMine && !isDeleted && Boolean(onEdit || onDelete);
 
   useEffect(() => {
     if (menuPos === null) return;
@@ -133,23 +135,38 @@ export function MessageBubble(props: Props): ReactNode {
         setMenuPos(null);
       }
     };
+    const handleKey = (e: KeyboardEvent): void => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      setMenuPos(null);
+      menuButtonRef.current?.focus();
+    };
+    menuRef.current?.querySelector("button")?.focus();
     document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("mousedown", handler);
+      document.removeEventListener("keydown", handleKey);
+    };
   }, [menuPos]);
 
   const openMenu = (x: number, y: number): void => {
-    if (!isMine || isDeleted) return;
-    setMenuPos({ x, y });
+    if (!hasMenu) return;
+    setMenuPos({
+      x: Math.max(0, Math.min(x, window.innerWidth - MENU_WIDTH_PX)),
+      y: Math.max(0, Math.min(y, window.innerHeight - MENU_HEIGHT_PX)),
+      canEdit: Date.now() - Date.parse(message.createdAt) < EDIT_WINDOW_MS,
+    });
   };
 
   const handleContextMenu = (e: React.MouseEvent): void => {
-    if (!isMine || isDeleted) return;
+    if (!hasMenu) return;
     e.preventDefault();
     openMenu(e.clientX, e.clientY);
   };
 
   const handleTouchStart = (e: React.TouchEvent): void => {
-    if (!isMine || isDeleted) return;
+    if (!hasMenu) return;
     const t = e.touches[0];
     if (!t) return;
     const x = t.clientX;
@@ -200,8 +217,24 @@ export function MessageBubble(props: Props): ReactNode {
         <div className="mt-1 flex items-center justify-end text-xs opacity-70">
           {isEdited && <span className="mr-1">изм.</span>}
           <span>{formatTime(message.createdAt)}</span>
+          {hasMenu && (
+            <button
+              ref={menuButtonRef}
+              type="button"
+              aria-label="Действия с сообщением"
+              aria-haspopup="menu"
+              aria-expanded={menuPos !== null}
+              className="order-last ml-2 px-1"
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                openMenu(rect.left, rect.bottom);
+              }}
+            >
+              ⋯
+            </button>
+          )}
           {isMine && !isDeleted && (
-            <ReadIndicator delivered={deliveredToAll} read={readByAll} />
+            <ReadIndicator delivered={delivered} read={read} />
           )}
         </div>
         {menuPos !== null && (
@@ -211,9 +244,10 @@ export function MessageBubble(props: Props): ReactNode {
             className="z-50 min-w-[140px] rounded-md border border-border bg-popover py-1 text-sm text-popover-foreground shadow-lg"
             role="menu"
           >
-            {canEdit && onEdit && (
+            {menuPos.canEdit && onEdit && (
               <button
                 type="button"
+                role="menuitem"
                 className="block w-full px-3 py-1.5 text-left hover:bg-muted"
                 onClick={() => {
                   setMenuPos(null);
@@ -226,6 +260,7 @@ export function MessageBubble(props: Props): ReactNode {
             {onDelete && (
               <button
                 type="button"
+                role="menuitem"
                 className="block w-full px-3 py-1.5 text-left text-red-500 hover:bg-muted"
                 onClick={() => {
                   setMenuPos(null);

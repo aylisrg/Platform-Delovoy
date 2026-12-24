@@ -112,6 +112,6 @@ export async function getAvitoItemStats(
       configured: true,
     };
   } catch {
-    return { ...empty, itemId: resolvedAvitoItemId, configured: true };
+    return { ...empty, itemId: resolvedAvitoItemId, configured: true, failed: true };
   }
 }

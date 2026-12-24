@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { apiResponse, apiError, apiValidationError, apiServerError } from "@/lib/api-response";
 import { verifyWebAppToken } from "@/lib/webapp-auth";
 import { logAudit } from "@/lib/logger";
+import { slotRequestSchema } from "@/modules/booking/validation";
 import { createBooking, BookingError } from "@/modules/gazebos/service";
 import { createBooking as createPSBooking, PSBookingError } from "@/modules/ps-park/service";
 
@@ -29,12 +30,11 @@ export async function POST(request: NextRequest) {
       return apiError("UNAUTHORIZED", "Invalid or expired token", 401);
     }
 
-    const body = await request.json();
-    const { moduleSlug, resourceId, date, startTime, endTime } = body;
-
-    if (!moduleSlug || !resourceId || !date || !startTime || !endTime) {
-      return apiValidationError("Не все поля заполнены");
-    }
+    const body = await request.json().catch(() => null);
+    const slot = slotRequestSchema.safeParse(body);
+    if (!slot.success) return apiValidationError(slot.error.issues[0].message);
+    const { resourceId, date, startTime, endTime } = slot.data;
+    const moduleSlug: unknown = body.moduleSlug;
 
     let booking;
     let manageUrl: string | null = null;
@@ -46,7 +46,7 @@ export async function POST(request: NextRequest) {
     } else if (moduleSlug === "ps-park") {
       booking = await createPSBooking(user.id, { resourceId, date, startTime, endTime });
     } else {
-      return apiError("INVALID_MODULE", `Модуль ${moduleSlug} не поддерживает бронирование`);
+      return apiError("INVALID_MODULE", "Модуль не поддерживает бронирование");
     }
 
     await logAudit(user.id, "booking.create", "Booking", booking.id, {

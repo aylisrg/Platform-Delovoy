@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { apiResponse, apiError, apiUnauthorized, apiNotFound, apiServerError, requireAdminSection } from "@/lib/api-response";
 import { auth } from "@/lib/auth";
+import { BOOKING_CHANGED } from "@/modules/booking/write-guard";
 import { logAudit } from "@/lib/logger";
 import { markNoShow, PSBookingError } from "@/modules/ps-park/service";
 
@@ -31,7 +32,7 @@ export async function POST(
   } catch (error) {
     if (error instanceof PSBookingError) {
       if (error.code === "BOOKING_NOT_FOUND") return apiNotFound(error.message);
-      return apiError(error.code, error.message);
+      return apiError(error.code, error.message, error.code === BOOKING_CHANGED ? 409 : 400);
     }
     return apiServerError();
   }

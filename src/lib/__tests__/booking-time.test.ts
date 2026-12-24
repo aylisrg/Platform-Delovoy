@@ -11,6 +11,7 @@ import {
   generateHalfHourSlots,
   getMaxEndFromBookings,
   isSlotFree,
+  layoutBlocks,
   DURATION_CHIPS_MIN,
 } from "../booking-time";
 
@@ -185,5 +186,29 @@ describe("booking-time helpers", () => {
     it("treats empty bookings as all free", () => {
       expect(isSlotFree("12:00", [])).toBe(true);
     });
+  });
+});
+
+describe("layoutBlocks", () => {
+  const slots = generateHalfHourSlots("10:00", "13:00");
+  const b = (startHHMM: string, endHHMM: string) => ({ startHHMM, endHHMM });
+
+  it("ставит блок на первый задетый слот, остальные его слоты — пустые", () => {
+    const booking = b("10:15", "11:15");
+    const layout = layoutBlocks(slots, [booking]);
+    expect(layout.get("10:00")).toEqual([booking]);
+    expect(layout.get("10:30")).toEqual([]);
+    expect(layout.get("11:00")).toEqual([]);
+    expect(layout.has("11:30")).toBe(false);
+  });
+
+  it("не теряет брони встык на общем слоте, короткие и начатые до открытия", () => {
+    const early = b("09:00", "10:30");
+    const first = b("11:00", "12:15");
+    const second = b("12:15", "12:25");
+    const third = b("12:25", "13:00");
+    const layout = layoutBlocks(slots, [early, first, second, third]);
+    expect([...layout.values()].flat()).toEqual([early, first, second, third]);
+    expect(layout.get("12:00")).toEqual([second, third]);
   });
 });

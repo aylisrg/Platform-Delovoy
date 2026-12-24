@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { apiResponse, apiUnauthorized, apiForbidden, apiValidationError, apiServerError } from "@/lib/api-response";
+import { apiResponse, apiValidationError, apiServerError, requireAdminSection } from "@/lib/api-response";
 import { auth } from "@/lib/auth";
 import { getExpiringContracts } from "@/modules/rental/service";
 import { expiringReportSchema } from "@/modules/rental/validation";
@@ -10,8 +10,8 @@ import { expiringReportSchema } from "@/modules/rental/validation";
 export async function GET(request: NextRequest) {
   try {
     const session = await auth();
-    if (!session?.user?.id) return apiUnauthorized();
-    if (!["MANAGER", "SUPERADMIN"].includes(session.user.role ?? "")) return apiForbidden();
+    const denied = await requireAdminSection(session, "rental");
+    if (denied) return denied;
 
     const params = Object.fromEntries(request.nextUrl.searchParams.entries());
     const parsed = expiringReportSchema.safeParse(params);

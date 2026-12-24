@@ -6,6 +6,7 @@ import {
   calcBookingPrice,
   freeHoursToFullDay,
   buildPublicPriceRows,
+  getCheckoutTotal,
 } from "../pricing";
 
 const PL = {
@@ -245,5 +246,20 @@ describe("freeHoursToFullDay", () => {
   it("молчит, когда дневного тарифа нет", () => {
     const noDayRate = { ...weekendGazebo5, dayRate: 0, weekendDay: 0 };
     expect(freeHoursToFullDay(noDayRate, 10, 11)).toBe(0);
+  });
+});
+
+describe("getCheckoutTotal", () => {
+  const slot = { startTime: new Date("2026-05-01T08:00:00Z"), endTime: new Date("2026-05-01T12:00:00Z") };
+
+  it("берёт цену, зафиксированную при брони", () => {
+    expect(getCheckoutTotal({ ...slot, metadata: { totalPrice: "3200.00", pricePerHour: 900 } }, 1000)).toBe(3200);
+    expect(getCheckoutTotal({ ...slot, metadata: { totalPrice: 0 } }, 1000)).toBe(0);
+  });
+
+  it("у старой брони без снимка считает часы по ставке", () => {
+    expect(getCheckoutTotal({ ...slot, metadata: { pricePerHour: "900" } }, 1000)).toBe(3600);
+    expect(getCheckoutTotal({ ...slot, metadata: null }, "1000")).toBe(4000);
+    expect(getCheckoutTotal(slot, null)).toBe(0);
   });
 });

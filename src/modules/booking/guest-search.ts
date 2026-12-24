@@ -17,17 +17,25 @@ export async function searchGuestsByPhone(moduleSlug: string, phone: string): Pr
     where: {
       moduleSlug,
       deletedAt: null,
-      clientPhone: { contains: phone },
+      // Бронь из личного кабинета и бота хранит гостя в учётной записи.
+      OR: [{ clientPhone: { contains: phone } }, { user: { phone: { contains: phone } } }],
     },
-    select: { clientName: true, clientPhone: true, createdAt: true },
+    select: {
+      clientName: true,
+      clientPhone: true,
+      createdAt: true,
+      user: { select: { name: true, phone: true } },
+    },
     orderBy: { createdAt: "desc" },
     take: SCAN_LIMIT,
   });
 
   const seen = new Map<string, GuestMatch>();
   for (const b of bookings) {
-    if (!b.clientPhone || !b.clientName || seen.has(b.clientPhone)) continue;
-    seen.set(b.clientPhone, { name: b.clientName, phone: b.clientPhone });
+    const guestPhone = b.clientPhone ?? b.user?.phone;
+    const guestName = b.clientName ?? b.user?.name;
+    if (!guestPhone || !guestName || !guestPhone.includes(phone) || seen.has(guestPhone)) continue;
+    seen.set(guestPhone, { name: guestName, phone: guestPhone });
     if (seen.size >= MAX_RESULTS) break;
   }
   return [...seen.values()];

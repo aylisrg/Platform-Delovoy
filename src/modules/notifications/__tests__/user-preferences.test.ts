@@ -55,3 +55,16 @@ describe("подсказки недели в личных настройках",
     expect(webappPreferenceSchema.safeParse({ enableWeeklyTips: "no" }).success).toBe(false);
   });
 });
+
+describe("канал VK в личных настройках", () => {
+  it("не предлагается, а старый выбор VK показан как «Автоматически»", async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({ email: "a@b.ru", telegramId: null } as never);
+    vi.mocked(prisma.notificationPreference.findUnique).mockResolvedValue({
+      enableBooking: true, enableOrder: true, enableReminder: true, preferredChannel: "VK",
+    } as never);
+
+    const data = await getUserPreferences("u1");
+    expect(data.availableChannels.map((c) => c.channel)).toEqual(["TELEGRAM", "EMAIL"]);
+    expect(data.preferences.preferredChannel).toBe("AUTO");
+  });
+});

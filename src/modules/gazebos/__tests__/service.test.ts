@@ -63,6 +63,9 @@ vi.mock("@/lib/db", () => ({
     offerVersion: {
       findFirst: vi.fn(),
     },
+    payment: {
+      findFirst: vi.fn(),
+    },
     $transaction: vi.fn().mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => {
       // Delegate tx calls to the top-level prisma mocks so existing assertions work
       const { prisma: p } = await import("@/lib/db");
@@ -84,6 +87,7 @@ vi.mock("@/lib/db", () => ({
 
 import {
   createBooking,
+  createBookingPayment,
   createAdminBooking,
   createResource,
   listResources,
@@ -721,27 +725,111 @@ describe("updateBookingStatus PAYMENT_REQUIRED gate", () => {
     );
   });
 
-  // T8: overpayment is allowed (cash change handed by manager)
-  it("succeeds when cardAmount exceeds totalBill (overpayment)", async () => {
+  // T8: сумма сверх остатка — почти всегда счёт, принятый поверх предоплаты.
+  // В кассу легло бы больше, чем получено (сдача в неё не попадает).
+  it("отклоняет приём больше остатка к оплате (PAYMENT_EXCEEDS_BILL)", async () => {
     setupPayableBooking({ totalPrice: "1500.00" });
 
-    await updateBookingStatus(
-      "booking-1",
-      "COMPLETED",
-      "manager-1",
-      undefined,
-      0,
-      2000
+    await expect(
+      updateBookingStatus("booking-1", "COMPLETED", "manager-1", undefined, 0, 2000)
+    ).rejects.toMatchObject({ code: "PAYMENT_EXCEEDS_BILL", metadata: { due: 1500, paid: 2000 } });
+
+    expect(prisma.booking.updateMany).not.toHaveBeenCalled();
+    expect(prisma.financialTransaction.create).not.toHaveBeenCalled();
+  });
+
+  describe("старая бронь без снимка цены (metadata.totalPrice)", () => {
+    // Карточка показывает для неё «часы × ставка»: 4 ч × 500 = 2000.
+    const setupLegacy = (metadata: Record<string, unknown> | null) => {
+      setupPayableBooking();
+      vi.mocked(prisma.booking.findFirst).mockResolvedValue(
+        mockBooking({
+          status: "CONFIRMED",
+          startTime: new Date("2030-06-15T09:00:00.000Z"),
+          endTime: new Date("2030-06-15T13:00:00.000Z"),
+          metadata,
+        }) as never
+      );
+      vi.mocked(prisma.resource.findUnique).mockResolvedValue({
+        id: "resource-1",
+        name: "Беседка №1",
+        pricePerHour: 500,
+      } as never);
+    };
+
+    it("завершается с суммой, которую показывает карточка, — это не переплата", async () => {
+      setupLegacy(null);
+
+      await expect(
+        updateBookingStatus("booking-1", "COMPLETED", "manager-1", undefined, 2000, 0)
+      ).resolves.toBeDefined();
+    });
+
+    it("ставка из самой брони важнее текущей ставки беседки", async () => {
+      setupLegacy({ pricePerHour: "700.00" });
+
+      await expect(
+        updateBookingStatus("booking-1", "COMPLETED", "manager-1", undefined, 2800, 0)
+      ).resolves.toBeDefined();
+    });
+
+    it("не закрывается без оплаты", async () => {
+      setupLegacy({});
+
+      await expect(
+        updateBookingStatus("booking-1", "COMPLETED", "manager-1", undefined, 0, 0)
+      ).rejects.toMatchObject({ code: "PAYMENT_REQUIRED", metadata: { shortfall: 2000 } });
+    });
+
+    it("цена 0 в снимке — это бесплатная бронь, а не отсутствие цены", async () => {
+      setupLegacy({ totalPrice: "0.00" });
+
+      await expect(
+        updateBookingStatus("booking-1", "COMPLETED", "manager-1", undefined, 0, 0)
+      ).resolves.toBeDefined();
+    });
+  });
+
+  it("полный счёт поверх предоплаты не проходит, остаток — проходит", async () => {
+    setupPayableBooking();
+    vi.mocked(prisma.booking.findFirst).mockResolvedValue(
+      mockBooking({
+        status: "CONFIRMED",
+        metadata: { totalPrice: "1500.00", onlinePaidAmount: "1000", prepaidCashAmount: "200" },
+      }) as never
     );
 
+    await expect(
+      updateBookingStatus("booking-1", "COMPLETED", "manager-1", undefined, 1500, 0)
+    ).rejects.toMatchObject({ code: "PAYMENT_EXCEEDS_BILL", metadata: { due: 300 } });
+
+    await updateBookingStatus("booking-1", "COMPLETED", "manager-1", undefined, 300, 0);
     expect(prisma.financialTransaction.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          cashAmount: 0,
-          cardAmount: 2000,
-        }),
-      })
+      expect.objectContaining({ data: expect.objectContaining({ totalAmount: 300 }) })
     );
+  });
+
+  it.each([
+    ["ровно по счёту", "1500"],
+    ["больше счёта после переноса на дешёвое время", "2000"],
+  ])("полная предоплата %s: 0/0 завершает бронь без кассовой строки", async (_name, onlinePaidAmount) => {
+    setupPayableBooking();
+    vi.mocked(prisma.booking.findFirst).mockResolvedValue(
+      mockBooking({ status: "CONFIRMED", metadata: { totalPrice: "1500.00", onlinePaidAmount } }) as never
+    );
+
+    await updateBookingStatus("booking-1", "COMPLETED", "manager-1", undefined, 0, 0);
+
+    expect(prisma.booking.updateMany).toHaveBeenCalled();
+    expect(prisma.financialTransaction.create).not.toHaveBeenCalled();
+  });
+
+  it("сверяет оплату в копейках: 100.1 + 200.2 закрывают счёт 300.3", async () => {
+    setupPayableBooking({ totalPrice: "300.30" });
+
+    await expect(
+      updateBookingStatus("booking-1", "COMPLETED", "manager-1", undefined, 100.1, 200.2)
+    ).resolves.toBeDefined();
   });
 
   // T9 (CRON regression): not used today in gazebos but guarded for future
@@ -1263,6 +1351,20 @@ describe("getTimeline", () => {
   });
 });
 
+describe("getTimeline — имя и телефон гостя с учётной записью", () => {
+  it("берёт их из профиля, когда в самой брони их нет", async () => {
+    vi.mocked(prisma.resource.findMany).mockResolvedValue([mockResource()] as never);
+    vi.mocked(prisma.booking.findMany).mockResolvedValue([
+      mockBooking({ clientName: null, clientPhone: null, user: { name: "Анна", phone: "+79001112233" } }),
+      mockBooking({ id: "b2", clientName: "Пётр", clientPhone: null, user: null }),
+    ] as never);
+
+    const { bookings } = await getTimeline(FUTURE_DATE);
+
+    expect(bookings.map((b) => [b.clientName, b.clientPhone])).toEqual([["Анна", "+79001112233"], ["Пётр", null]]);
+  });
+});
+
 describe("getTimeline уважает openHour/closeHour из настроек (#434)", () => {
   it("столбцы hours строятся по Module.config, а не по хардкоду 8–23", async () => {
     vi.mocked(prisma.resource.findMany).mockResolvedValue([mockResource()] as never);
@@ -1394,6 +1496,33 @@ describe("getAnalytics", () => {
     expect(result.totalReceived).toBe(4000); // касса
     expect(result.totalRevenue).toBe(0); // нет завершённых броней
   });
+
+  it("загрузка — доля занятых часов, а не число броней", async () => {
+    vi.mocked(prisma.module.findUnique).mockResolvedValue({ config: { openHour: 10, closeHour: 20 } } as never);
+    const hours = (id: string, status: string, resourceId = "resource-1") => mockBooking({
+      id, status, resourceId,
+      startTime: new Date(`${FUTURE_DATE}T10:00:00+03:00`), endTime: new Date(`${FUTURE_DATE}T18:00:00+03:00`),
+    });
+    vi.mocked(prisma.booking.findMany).mockResolvedValue([
+      hours("b1", "COMPLETED"), hours("b2", "CONFIRMED"), hours("b3", "CANCELLED"),
+      hours("b4", "COMPLETED", "closed-resource"),
+    ] as never);
+    vi.mocked(prisma.resource.findMany).mockResolvedValue([mockResource()] as never);
+
+    // 2 брони × 8 ч из 8 дней × 10 ч.
+    expect((await getAnalytics("week")).occupancyRate).toBe(0.2);
+  });
+
+  it("не считает будущие брони прошедшей неделей", async () => {
+    vi.mocked(prisma.booking.findMany).mockResolvedValue([] as never);
+    vi.mocked(prisma.resource.findMany).mockResolvedValue([] as never);
+
+    await getAnalytics("week");
+
+    const { date } = vi.mocked(prisma.booking.findMany).mock.calls[0][0]!.where as { date: { gte: Date; lte: Date } };
+    expect(date.lte.getTime()).toBeLessThanOrEqual(Date.now() + 3 * 3_600_000);
+    expect(date.lte.getTime() - date.gte.getTime()).toBe(7 * 24 * 3_600_000);
+  });
 });
 
 // === Paginated Bookings Tests ===
@@ -1456,6 +1585,8 @@ describe("listBookingsPaginated", () => {
           OR: [
             { clientName: { contains: "Иванов", mode: "insensitive" } },
             { clientPhone: { contains: "Иванов", mode: "insensitive" } },
+            { user: { name: { contains: "Иванов", mode: "insensitive" } } },
+            { user: { phone: { contains: "Иванов", mode: "insensitive" } } },
           ],
         }),
       })
@@ -1544,7 +1675,7 @@ describe("rescheduleBooking", () => {
     // 6 ч × 1500 (выходной) = 9000, дневной тариф 15000 не применяется.
     expect(prisma.booking.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "booking-1" },
+        where: expect.objectContaining({ id: "booking-1" }),
         data: expect.objectContaining({
           metadata: expect.objectContaining({
             totalPrice: "9000.00",
@@ -2522,6 +2653,212 @@ describe("createBooking — уведомление о новой брони", ()
 
     await expect(createBooking("user-1", acceptedBookingInput)).rejects.toThrow("Неверная сумма");
     expect(createdEvent()).toBeUndefined();
+  });
+});
+
+// ===== Прошедшее время =====
+
+describe("прошедшее время закрыто для клиентов", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    // Чтения обычных тестов: ресурс есть, конфликтов нет.
+    vi.mocked(prisma.resource.findFirst).mockResolvedValue(mockResource() as never);
+    vi.mocked(prisma.resource.findMany).mockResolvedValue([mockResource()] as never);
+    vi.mocked(prisma.booking.findFirst).mockResolvedValue(null);
+    vi.mocked(prisma.booking.findMany).mockResolvedValue([] as never);
+    vi.mocked(prisma.booking.create).mockResolvedValue(mockBooking() as never);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  const today = { ...validBookingInput, date: "2030-06-17" };
+
+  it("бронь на прошедший час сегодня — DATE_IN_PAST", async () => {
+    vi.setSystemTime(new Date("2030-06-17T13:30:00+03:00"));
+
+    await expect(createBooking("user-1", today)).rejects.toMatchObject({ code: "DATE_IN_PAST" });
+    expect(prisma.booking.create).not.toHaveBeenCalled();
+  });
+
+  it("слот, начинающийся ровно сейчас, уже закрыт, следующий — открыт", async () => {
+    vi.setSystemTime(new Date("2030-06-17T12:00:00+03:00"));
+
+    await expect(createBooking("user-1", today)).rejects.toMatchObject({ code: "DATE_IN_PAST" });
+    await expect(
+      createBooking("user-1", { ...today, startTime: "13:00", endTime: "17:00" })
+    ).resolves.toBeDefined();
+  });
+
+  it("«сегодня» считается по Москве: в 01:30 МСК вчерашний день закрыт", async () => {
+    // В UTC ещё 16 июня — старая проверка по дате такую бронь пропускала.
+    vi.setSystemTime(new Date("2030-06-17T01:30:00+03:00"));
+
+    await expect(
+      createBooking("user-1", { ...today, date: "2030-06-16" })
+    ).rejects.toMatchObject({ code: "DATE_IN_PAST" });
+    await expect(createBooking("user-1", today)).resolves.toBeDefined();
+  });
+
+  it("клиент не переносит бронь на прошедший час", async () => {
+    vi.setSystemTime(new Date("2030-06-17T13:30:00+03:00"));
+    vi.mocked(prisma.booking.findFirst).mockResolvedValue(
+      mockBooking({ status: "CONFIRMED", date: new Date("2030-06-20"),
+        startTime: new Date("2030-06-20T12:00:00+03:00"), endTime: new Date("2030-06-20T16:00:00+03:00") }) as never
+    );
+
+    await expect(
+      rescheduleBookingByClient("booking-1", { date: "2030-06-17", startTime: "12:00", endTime: "16:00" })
+    ).rejects.toMatchObject({ code: "DATE_IN_PAST" });
+  });
+
+  it("getAvailability закрывает начавшиеся слоты сегодняшнего дня и не трогает завтрашние", async () => {
+    vi.setSystemTime(new Date("2030-06-17T13:30:00+03:00"));
+
+    const [day] = (await getAvailability("2030-06-17")).resources;
+    expect(day.slots.filter((s) => !s.isAvailable).map((s) => s.startTime)).toEqual(["11:00", "12:00", "13:00"]);
+
+    const [next] = (await getAvailability("2030-06-18")).resources;
+    expect(next.slots.every((s) => s.isAvailable)).toBe(true);
+  });
+});
+
+// ===== E-mail гостя, перенос клиентом, отмена =====
+
+describe("гостевая бронь: e-mail не теряется", () => {
+  const guestInput = {
+    ...validBookingInput, guestName: "Гость", guestPhone: "+79001234567", email: "guest@example.com",
+    acceptOffer: true as const, offerVersionSlug: "v1", acceptMarketing: false,
+  };
+
+  beforeEach(() => {
+    vi.mocked(prisma.resource.findFirst).mockResolvedValue(mockResource() as never);
+    vi.mocked(prisma.booking.findFirst).mockResolvedValue(null);
+    vi.mocked(prisma.offerVersion.findFirst).mockResolvedValue(CURRENT_OFFER as never);
+    vi.mocked(prisma.booking.create).mockImplementation(((args: { data: object }) => {
+      const created = { ...mockBooking({ userId: null }), ...args.data };
+      vi.mocked(prisma.booking.findFirst).mockResolvedValue(created as never);
+      return Promise.resolve(created);
+    }) as never);
+    vi.mocked(prisma.booking.update).mockResolvedValue(mockBooking() as never);
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("сохраняется в metadata и уходит в платёж (чек 54-ФЗ)", async () => {
+    vi.stubEnv("YOOKASSA_SHOP_ID", "shop");
+    vi.stubEnv("YOOKASSA_SECRET_KEY", "secret");
+    vi.mocked(createOnlinePayment).mockResolvedValue({ id: "pay-1", confirmationUrl: "https://pay.example/1" } as never);
+
+    await createBooking(null, guestInput);
+
+    const data = vi.mocked(prisma.booking.create).mock.calls[0][0].data as { metadata: Record<string, unknown> };
+    expect(data.metadata.email).toBe("guest@example.com");
+    expect(createOnlinePayment).toHaveBeenCalledWith(
+      expect.objectContaining({ customerEmail: "guest@example.com", customerPhone: "+79001234567" })
+    );
+  });
+});
+
+describe("createBookingPayment — повторный запрос ссылки", () => {
+  beforeEach(() => {
+    vi.stubEnv("YOOKASSA_SHOP_ID", "shop");
+    vi.stubEnv("YOOKASSA_SECRET_KEY", "secret");
+    vi.mocked(createOnlinePayment).mockReset();
+    vi.mocked(createOnlinePayment).mockResolvedValue({ id: "pay-new", confirmationUrl: "https://pay/new" } as never);
+    vi.mocked(prisma.booking.findFirst).mockResolvedValue(
+      mockBooking({ status: "PENDING", metadata: { totalPrice: "2000.00" } }) as never
+    );
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("возвращает действующую ссылку на ту же сумму, а не создаёт вторую", async () => {
+    vi.mocked(prisma.payment.findFirst).mockResolvedValue({
+      id: "pay-old", confirmationUrl: "https://pay/old", amount: "2000.00",
+    } as never);
+
+    expect(await createBookingPayment("booking-1")).toEqual({ id: "pay-old", confirmationUrl: "https://pay/old" });
+    expect(prisma.payment.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ subjectId: "booking-1", amount: 2000 }) })
+    );
+    expect(createOnlinePayment).not.toHaveBeenCalled();
+  });
+
+  it("прежняя ссылка истекла — создаёт новую", async () => {
+    vi.mocked(prisma.payment.findFirst).mockResolvedValue(null);
+
+    expect(await createBookingPayment("booking-1")).toEqual({ id: "pay-new", confirmationUrl: "https://pay/new" });
+  });
+});
+
+describe("rescheduleBookingByClient — уведомление", () => {
+  it("передаёт прежние дату и время и разницу в цене", async () => {
+    const booking = mockBooking({
+      status: "CONFIRMED", date: new Date("2030-06-17"),
+      startTime: new Date("2030-06-17T12:00:00+03:00"), endTime: new Date("2030-06-17T16:00:00+03:00"),
+      metadata: { totalPrice: "2000.00" },
+    });
+    vi.mocked(prisma.booking.findFirst).mockImplementation(((args: { where: { id: unknown } }) =>
+      Promise.resolve(typeof args.where.id === "string" ? booking : null)) as never);
+    vi.mocked(prisma.resource.findFirst).mockResolvedValue(mockResource() as never);
+    vi.mocked(prisma.booking.update).mockResolvedValue(booking as never);
+
+    await rescheduleBookingByClient("booking-1", { date: "2030-06-18", startTime: "13:00", endTime: "18:00" });
+
+    expect(enqueueNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "booking.rescheduled",
+        data: expect.objectContaining({
+          date: "2030-06-18", startTime: "13:00", endTime: "18:00",
+          oldDate: "2030-06-17", oldStartTime: "12:00", oldEndTime: "16:00",
+          priceDelta: 500,
+        }),
+      })
+    );
+  });
+});
+
+describe("cancelBooking — только предстоящая бронь", () => {
+  it.each(["CHECKED_IN", "NO_SHOW"])("из %s клиент отменить не может", async (status) => {
+    vi.mocked(prisma.booking.findFirst).mockResolvedValue(mockBooking({ status }) as never);
+
+    await expect(cancelBooking("booking-1", "user-1", undefined, true)).rejects.toMatchObject({
+      code: "INVALID_STATUS_TRANSITION",
+    });
+    expect(prisma.booking.update).not.toHaveBeenCalled();
+  });
+});
+
+describe("updateBookingStatus — заезд и неявка из общего списка статусов", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(`${FUTURE_DATE}T10:45:00`));
+    vi.mocked(prisma.booking.update).mockResolvedValue(mockBooking() as never);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it.each([
+    ["CHECKED_IN", "checkedInAt"],
+    ["NO_SHOW", "noShowAt"],
+  ] as const)("%s пишет отметку времени и не шлёт «бронь завершена»", async (status, mark) => {
+    vi.mocked(prisma.booking.findFirst).mockResolvedValue(mockBooking({ status: "CONFIRMED" }) as never);
+
+    await updateBookingStatus("booking-1", status, "manager-1");
+
+    expect(prisma.booking.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status, metadata: expect.objectContaining({ [mark]: expect.any(String) }) }),
+      })
+    );
+    expect(enqueueNotification).not.toHaveBeenCalled();
+  });
+
+  it("заезд после неявки не проходит, если слот отдали другому", async () => {
+    vi.mocked(prisma.booking.findFirst)
+      .mockResolvedValueOnce(mockBooking({ status: "NO_SHOW" }) as never)
+      .mockResolvedValueOnce(mockBooking({ status: "NO_SHOW" }) as never)
+      .mockResolvedValueOnce(mockBooking({ id: "other" }) as never);
+
+    await expect(updateBookingStatus("booking-1", "CHECKED_IN", "manager-1")).rejects.toMatchObject({
+      code: "BOOKING_CONFLICT",
+    });
   });
 });
 

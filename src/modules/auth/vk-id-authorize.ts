@@ -1,7 +1,8 @@
 /**
  * Post-signIn hook for VK ID OAuth.
  *
- * Called from auth.ts signIn callback when provider === "vk-id".
+ * Called from auth.ts events.signIn when provider === "vk-id" — by then the
+ * User row exists, on the first login too.
  * Handles three things the PrismaAdapter cannot do automatically:
  *   1. Write User.vkId, User.source, User.phone/phoneNormalized
  *   2. Auto-merge with pre-existing accounts sharing the same phone or email
@@ -22,12 +23,25 @@ export async function handleVkIdSignIn(
   const phone = normalizePhone(u.phone ?? null);
   const emailNorm = u.email ? u.email.toLowerCase().trim() : null;
 
+  const phoneOwners = phone
+    ? await prisma.user.findMany({
+        where: {
+          OR: [{ phoneNormalized: phone }, { phone }],
+          id: { notIn: [userId] },
+          mergedIntoUserId: null,
+        },
+        select: { id: true, role: true, phoneNormalized: true },
+      })
+    : [];
+
   await prisma.user.update({
     where: { id: userId },
     data: {
       vkId,
       source: "vk_id",
-      ...(phone ? { phone, phoneNormalized: phone } : {}),
+      // Номер уникален: пока он числится за другим аккаунтом, запись упала бы
+      // целиком — без vkId и без слияния. При слиянии номер перейдёт сам.
+      ...(phone && phoneOwners.length === 0 ? { phone, phoneNormalized: phone } : {}),
       ...(emailNorm ? { emailNormalized: emailNorm } : {}),
       ...(u.avatar ? { image: u.avatar } : {}),
     },
@@ -57,19 +71,13 @@ export async function handleVkIdSignIn(
   const excludeIds = new Set([userId]);
   const candidates: AutoMergeCandidate[] = [];
 
-  if (phone) {
-    const byPhone = await prisma.user.findMany({
-      where: {
-        phoneNormalized: phone,
-        id: { notIn: [...excludeIds] },
-        mergedIntoUserId: null,
-      },
-      select: { id: true, role: true },
-    });
-    for (const c of byPhone) {
-      candidates.push({ id: c.id, role: c.role, matchedBy: "phone" });
-      excludeIds.add(c.id);
-    }
+  for (const c of phoneOwners) {
+    // Номер без phoneNormalized человек вписал в кабинете сам, владение не
+    // проверялось. Сливать по нему нельзя: основному аккаунту достались бы
+    // email и пароль того, кто указал чужой номер.
+    if (c.phoneNormalized !== phone) continue;
+    candidates.push({ id: c.id, role: c.role, matchedBy: "phone" });
+    excludeIds.add(c.id);
   }
 
   if (emailNorm) {

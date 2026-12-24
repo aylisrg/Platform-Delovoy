@@ -150,3 +150,29 @@ describe("showBookings — экранирование resourceName", () => {
     expect(text).not.toContain("<script>alert(1)</script>");
   });
 });
+
+describe("showBookings — отказы", () => {
+  it("отказ API показывает ошибкой, а не «броней нет»", async () => {
+    mockBotFetch.mockResolvedValue(jsonResponse({ success: false, error: { code: "UNAUTHORIZED", message: "" } }));
+    const ctx = makeCtx();
+    await showBookings(ctx as never, true);
+
+    const [text] = ctx.editMessageText.mock.calls[0];
+    expect(text).toContain("Ошибка загрузки");
+    expect(text).not.toContain("пока нет бронирований");
+  });
+
+  it("«Обновить» без изменений не затирает список ошибкой", async () => {
+    mockBotFetch.mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: [{ id: "b", moduleSlug: "gazebos", resourceName: "Б", date: "2026-09-01", startTime: "10:00", endTime: "14:00", status: "PENDING" }],
+      })
+    );
+    const ctx = makeCtx({
+      editMessageText: vi.fn().mockRejectedValue(new Error("Call to 'editMessageText' failed! (400: Bad Request: message is not modified)")),
+    });
+    await showBookings(ctx as never, true);
+    expect(ctx.editMessageText).toHaveBeenCalledOnce();
+  });
+});

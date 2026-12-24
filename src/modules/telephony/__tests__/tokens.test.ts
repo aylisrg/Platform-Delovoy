@@ -1,5 +1,11 @@
-import { describe, it, expect } from "vitest";
-import { getNovofonCallApiToken, getNovofonDataApiToken } from "../novofon-client";
+import { afterEach, describe, it, expect, vi } from "vitest";
+import { fetchCallsReportPage } from "../calls-sync";
+import {
+  getNovofonCallApiToken,
+  getNovofonDataApiToken,
+  novofonCheckStatus,
+  novofonStartCall,
+} from "../novofon-client";
 
 const asEnv = (e: Record<string, string>) => e as unknown as NodeJS.ProcessEnv;
 
@@ -18,5 +24,23 @@ describe("Novofon token env resolution", () => {
     expect(getNovofonCallApiToken(asEnv({ NOVOFON_API_KEY: "k" }))).toBe("k");
     expect(getNovofonDataApiToken(asEnv({ NOVOFON_API_KEY: "k" }))).toBe("k");
     expect(getNovofonCallApiToken(asEnv({}))).toBe("");
+  });
+});
+
+describe("Novofon: у каждого запроса есть предел ожидания", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("звонок, баланс и отчёт", async () => {
+    const fetchMock = vi.fn(async (...args: [string, RequestInit]) => {
+      void args;
+      return Response.json({ result: { data: [] } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await novofonStartCall("k", { from: "sip", to: "7900" });
+    await novofonCheckStatus("k");
+    await fetchCallsReportPage({ token: "k", from: new Date(), till: new Date(), offset: 0, limit: 1 });
+
+    expect(fetchMock.mock.calls.map(([, init]) => init.signal instanceof AbortSignal)).toEqual([true, true, true]);
   });
 });

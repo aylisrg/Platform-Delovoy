@@ -85,6 +85,21 @@ describe("enqueueNotification", () => {
     );
   });
 
+  it("заявка на аренду идёт в поток админки под разделом «Аренда»", () => {
+    enqueueNotification({
+      type: "inquiry.created",
+      moduleSlug: "rental-inquiry",
+      entityId: "inq-1",
+      actor: "client",
+      data: { name: "Петров", phone: "+7 900 000-00-00" },
+    });
+
+    // Поток фильтрует по разделам сотрудника, раздела rental-inquiry не бывает.
+    expect(broadcastAdminEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "inquiry.created", moduleSlug: "rental" })
+    );
+  });
+
   it("не всплывает в админке, если аудитория персонала сужена (staffAudience)", () => {
     enqueueNotification({
       type: "booking.created",

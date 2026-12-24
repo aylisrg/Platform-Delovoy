@@ -32,6 +32,7 @@ export type DeliveryFailureCode =
   | "CHANNEL_EXPIRED"
   | "CHANNEL_AUTH"
   | "STALE"
+  | "WITHDRAWN"
   | "OTHER";
 
 export type DeliveryResult =

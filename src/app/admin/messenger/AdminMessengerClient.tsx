@@ -5,10 +5,9 @@ import { ChatList } from "@/components/messenger/ChatList";
 import { ChatWindow } from "@/components/messenger/ChatWindow";
 import { NewChatDialog } from "@/components/messenger/NewChatDialog";
 import { ParticipantsDrawer } from "@/components/messenger/ParticipantsDrawer";
-import { useChatList } from "@/components/messenger/useChatList";
+import { OutboxNotice } from "@/components/messenger/OutboxNotice";
+import { useChatList, type ListFilter } from "@/components/messenger/useChatList";
 import { useChatStream, type StreamEvent } from "@/components/messenger/useChatStream";
-
-type ListFilter = "ALL" | "UNREAD" | "SUPPORT" | "DIRECT" | "GROUP";
 
 type Props = {
   currentUserId: string;
@@ -48,38 +47,31 @@ export default function AdminMessengerClient({
   const [newChatOpen, setNewChatOpen] = useState<boolean>(false);
   const [participantsOpen, setParticipantsOpen] = useState<boolean>(false);
 
-  const { chats, loading, hasMore, loadMore, refresh, addOrUpdateChat } = useChatList({
+  const {
+    chats,
+    loading,
+    error,
+    hasMore,
+    loadMore,
+    refresh,
+    applyMessage,
+    markChatRead,
+  } = useChatList({
+    currentUserId,
     search,
     filter,
   });
 
   const handleStreamEvent = useCallback(
     (event: StreamEvent): void => {
-      if (event.type !== "message.created") return;
-      const existing = chats.find((c) => c.id === event.chatId);
-      if (!existing) {
-        // Unknown chat — trigger a refresh so the list catches up with server state.
-        refresh();
-        return;
-      }
-      addOrUpdateChat({
-        ...existing,
-        lastMessageAt: event.message.createdAt,
-        lastMessagePreview: event.message.body,
-        unreadCount:
-          event.chatId === selectedChatId || event.message.senderUserId === currentUserId
-            ? existing.unreadCount
-            : existing.unreadCount + 1,
-      });
+      if (event.type === "message.created") applyMessage(event.message);
     },
-    [chats, addOrUpdateChat, refresh, selectedChatId, currentUserId],
+    [applyMessage],
   );
 
-  useChatStream({
-    chatIds: chats.map((c) => c.id),
-    isAdmin,
-    onEvent: handleStreamEvent,
-  });
+  // Без списка чатов: о новых сообщениях сервер сообщает по личному каналу и
+  // каналам разделов, иначе новое обращение сюда бы не пришло.
+  useChatStream({ chatIds: [], onEvent: handleStreamEvent, onReconnect: refresh });
 
   // Hotkeys
   useEffect(() => {
@@ -91,19 +83,6 @@ export default function AdminMessengerClient({
         e.preventDefault();
         const el = document.querySelector<HTMLInputElement>("[data-messenger-search]");
         el?.focus();
-        return;
-      }
-
-      // Escape — close dialogs/drawer
-      if (e.key === "Escape") {
-        if (newChatOpen) {
-          setNewChatOpen(false);
-          return;
-        }
-        if (participantsOpen) {
-          setParticipantsOpen(false);
-          return;
-        }
         return;
       }
 
@@ -127,20 +106,23 @@ export default function AdminMessengerClient({
 
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [chats, selectedChatId, newChatOpen, participantsOpen]);
+  }, [chats, selectedChatId]);
 
   const selectedChat = selectedChatId
     ? chats.find((c) => c.id === selectedChatId) ?? null
     : null;
 
   return (
-    <div className="flex h-full">
+    <div className="relative flex h-full">
+      <OutboxNotice currentUserId={currentUserId} />
       <div className="w-80 flex-shrink-0 border-r border-border flex flex-col bg-white">
         <ChatList
           chats={chats}
           selectedChatId={selectedChatId}
           onSelectChat={(id) => setSelectedChatId(id)}
           loading={loading}
+          error={error}
+          onRetry={refresh}
           hasMore={hasMore}
           onLoadMore={loadMore}
           currentUserId={currentUserId}
@@ -155,10 +137,11 @@ export default function AdminMessengerClient({
       <div className="flex-1 flex flex-col">
         {selectedChatId ? (
           <ChatWindow
+            key={selectedChatId}
             chatId={selectedChatId}
             currentUserId={currentUserId}
             currentUserName={currentUserName}
-            isAdmin={isAdmin}
+            onRead={markChatRead}
             onOpenParticipants={() => setParticipantsOpen(true)}
           />
         ) : (
@@ -190,7 +173,7 @@ export default function AdminMessengerClient({
           chatId={selectedChatId}
           currentUserId={currentUserId}
           isAdmin={isAdmin}
-          chatKind={selectedChat?.kind ?? "SUPPORT"}
+          chatKind={selectedChat?.kind ?? null}
         />
       )}
     </div>

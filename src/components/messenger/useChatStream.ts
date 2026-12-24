@@ -1,44 +1,38 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-
-export type ChatMessageEvent = {
-  id: string;
-  chatId: string;
-  senderUserId: string;
-  senderName: string | null;
-  body: string;
-  clientId: string | null;
-  editedAt: string | null;
-  deletedAt: string | null;
-  createdAt: string;
-};
+import type { MessageDto } from "@/lib/webapp/messenger-api";
 
 export type StreamEvent =
-  | { type: "message.created"; chatId: string; message: ChatMessageEvent }
-  | { type: "message.edited"; chatId: string; message: ChatMessageEvent }
+  | { type: "message.created"; chatId: string; message: MessageDto }
+  | { type: "message.edited"; chatId: string; message: MessageDto }
   | { type: "message.deleted"; chatId: string; messageId: string }
   | { type: "typing"; chatId: string; userId: string; userName: string | null }
   | { type: "read"; chatId: string; userId: string; upToMessageId: string }
   | { type: "ping" };
 
 type Options = {
+  /** Чаты, где нужны «печатает», «прочитано», правки. Новые сообщения приходят и без них. */
   chatIds: string[];
-  isAdmin?: boolean;
   onEvent: (event: StreamEvent) => void;
+  /** Поток восстановлен после обрыва: пропущенное надо дочитать запросом. */
+  onReconnect?: () => void;
 };
 
 const INITIAL_BACKOFF_MS = 1000;
 const MAX_BACKOFF_MS = 30_000;
 
 export function useChatStream(options: Options): void {
-  const { chatIds, isAdmin, onEvent } = options;
+  const { chatIds, onEvent, onReconnect } = options;
   const onEventRef = useRef(onEvent);
+  const onReconnectRef = useRef(onReconnect);
   useEffect(() => {
     onEventRef.current = onEvent;
+    onReconnectRef.current = onReconnect;
   });
 
-  const chatIdsKey = chatIds.join(",");
+  // Порядок не важен: иначе пересортировка списка рвала бы соединение.
+  const chatIdsKey = [...new Set(chatIds)].sort().join(",");
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -47,11 +41,11 @@ export function useChatStream(options: Options): void {
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let backoff = INITIAL_BACKOFF_MS;
     let closed = false;
+    let connectedBefore = false;
 
-    const buildUrl = (): string => {
-      if (isAdmin) return "/api/admin/events/stream";
-      return `/api/webapp/events/stream?chats=${encodeURIComponent(chatIdsKey)}`;
-    };
+    // Один поток и для клиентов, и для сотрудников: права решает сервер.
+    // Админский (/api/admin/events/stream) отдаёт события другого формата.
+    const url = `/api/webapp/events/stream?chats=${encodeURIComponent(chatIdsKey)}`;
 
     const scheduleReconnect = (): void => {
       if (closed) return;
@@ -65,16 +59,20 @@ export function useChatStream(options: Options): void {
     };
 
     const connect = (): void => {
-      if (closed) return;
+      if (closed || es !== null) return;
       if (document.visibilityState !== "visible") return;
-      if (!isAdmin && chatIdsKey.length === 0) return;
 
       try {
-        es = new EventSource(buildUrl());
+        es = new EventSource(url);
       } catch {
         scheduleReconnect();
         return;
       }
+
+      es.onopen = () => {
+        if (connectedBefore) onReconnectRef.current?.();
+        connectedBefore = true;
+      };
 
       es.onmessage = (ev: MessageEvent<string>) => {
         backoff = INITIAL_BACKOFF_MS;
@@ -111,5 +109,5 @@ export function useChatStream(options: Options): void {
       if (reconnectTimer !== null) clearTimeout(reconnectTimer);
       if (es) es.close();
     };
-  }, [chatIdsKey, isAdmin]);
+  }, [chatIdsKey]);
 }

@@ -1,5 +1,7 @@
 import type { BookingStatus } from "@prisma/client";
 import { prisma } from "@/lib/db";
+import { formatDate, formatTime } from "@/lib/format";
+import { DISCOUNT_REASON_LABELS } from "./discount";
 
 /**
  * История событий брони.
@@ -37,6 +39,10 @@ const ACTION_LABELS: Record<string, string> = {
   "booking.restore": "Бронь восстановлена",
   "booking.discount_applied": "Применена скидка",
   "booking.reschedule": "Бронь перенесена",
+  "booking.customer_reschedule": "Бронь перенесена клиентом",
+  "booking.customer_cancel": "Бронь отменена клиентом",
+  "booking.customer_acceptance": "Клиент принял условия оферты",
+  "booking.customer_payment_link": "Клиент запросил ссылку на оплату",
   "booking.extend": "Сессия продлена",
   "booking.add_items": "Добавлены товары",
   "booking.paid": "Получена оплата",
@@ -80,6 +86,19 @@ function statusLabel(value: unknown): string {
 }
 
 /**
+ * Дата и время в записи о переносе: беседки пишут `HH:mm`, Плей Парк — ISO,
+ * самые старые записи — готовую строку.
+ */
+function slotLabel(value: unknown): string | null {
+  if (typeof value === "string") return value;
+  if (!value || typeof value !== "object") return null;
+  const { date, startTime, endTime } = value as Record<string, unknown>;
+  const time = (t: unknown) => (String(t).includes("T") ? formatTime(String(t)) : String(t));
+  if (!date || !startTime || !endTime) return null;
+  return `${formatDate(String(date))}, ${time(startTime)}–${time(endTime)}`;
+}
+
+/**
  * Разворачивает metadata записи журнала в подробности события. Формат
  * metadata у разных действий свой (журнал наполнялся годами разными руками),
  * поэтому читаем по ключам, а не по единой схеме.
@@ -114,12 +133,20 @@ function buildDetails(action: string, meta: Record<string, unknown>): string[] {
       if (meta.discountPercent) details.push(`Скидка ${String(meta.discountPercent)}%`);
       const amount = formatMoney(meta.discountAmount);
       if (amount) details.push(`Минус ${amount}`);
-      if (meta.discountReason) details.push(`Причина: ${String(meta.discountReason)}`);
+      if (meta.discountReason) {
+        const reason = String(meta.discountReason);
+        const labels: Record<string, string> = DISCOUNT_REASON_LABELS;
+        details.push(`Причина: ${labels[reason] ?? reason}`);
+      }
       if (meta.discountNote) details.push(String(meta.discountNote));
       break;
     }
     case "booking.reschedule": {
-      if (meta.from && meta.to) details.push(`${String(meta.from)} → ${String(meta.to)}`);
+      const from = slotLabel(meta.from ?? meta.before);
+      const to = slotLabel(meta.to ?? meta.after);
+      if (from && to && from !== to) details.push(`${from} → ${to}`);
+      if (meta.clientNameChanged) details.push("Изменено имя гостя");
+      if (meta.clientPhoneChanged) details.push("Изменён телефон гостя");
       if (meta.resourceName) details.push(`Ресурс: ${String(meta.resourceName)}`);
       break;
     }

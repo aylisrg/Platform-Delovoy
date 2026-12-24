@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import type { RentalApiBase } from "@/modules/rental/parks";
 
 type Template = {
   key: string;
@@ -22,9 +23,11 @@ type PreviewResult = {
 
 export function EmailTemplateEditor({
   initial,
+  apiBase,
   allowedVariables,
 }: {
   initial: Template;
+  apiBase: RentalApiBase;
   allowedVariables: string[];
 }) {
   const [state, setState] = useState<Template>(initial);
@@ -45,7 +48,7 @@ export function EmailTemplateEditor({
     setError(null);
     try {
       const res = await fetch(
-        `/api/rental/email-templates/${encodeURIComponent(state.key)}`,
+        `${apiBase}/email-templates/${encodeURIComponent(state.key)}`,
         {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
@@ -75,7 +78,7 @@ export function EmailTemplateEditor({
       // preview uses the stored version of the template — to preview unsaved edits,
       // save first. For live preview we ask the server with sample vars.
       const res = await fetch(
-        `/api/rental/email-templates/${encodeURIComponent(state.key)}/preview`,
+        `${apiBase}/email-templates/${encodeURIComponent(state.key)}/preview`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },

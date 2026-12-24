@@ -19,7 +19,7 @@ export async function GET() {
     if (!session?.user?.id) return apiUnauthorized();
     if (session.user.role !== "SUPERADMIN") return apiForbidden();
 
-    const settings = await getOrCreateSettings();
+    const settings = await getOrCreateSettings("delovoy");
     return apiResponse(settings);
   } catch {
     return apiServerError();

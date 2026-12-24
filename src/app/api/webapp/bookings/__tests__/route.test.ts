@@ -41,7 +41,7 @@ import { verifyWebAppToken } from "@/lib/webapp-auth";
 import { BookingError } from "@/modules/gazebos/service";
 import { PSBookingError } from "@/modules/ps-park/service";
 import { prisma } from "@/lib/db";
-import { DELETE } from "../route";
+import { DELETE, GET } from "../route";
 
 const mockUser = { id: "user-1", telegramId: "tg-123", role: "USER" };
 
@@ -56,6 +56,38 @@ function makeRequest(body: unknown) {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(verifyWebAppToken).mockResolvedValue(mockUser);
+});
+
+describe("GET /api/webapp/bookings", () => {
+  it("отдаёт историю отдельной выборкой: свежие прошедшие брони, помеченные как неактивные", async () => {
+    const row = (id: string, status: string, start: string) => ({
+      id,
+      moduleSlug: "gazebos",
+      resourceId: "r1",
+      date: new Date(`${start.slice(0, 10)}T00:00:00Z`),
+      startTime: new Date(start),
+      endTime: new Date(new Date(start).getTime() + 3_600_000),
+      status,
+    });
+    vi.mocked(prisma.booking.findMany)
+      .mockResolvedValueOnce([row("future", "CONFIRMED", "2030-01-02T10:00:00Z")] as never)
+      .mockResolvedValueOnce([row("past", "COMPLETED", "2025-01-02T10:00:00Z")] as never);
+    vi.mocked(prisma.resource.findMany).mockResolvedValue([{ id: "r1", name: "Беседка" }] as never);
+
+    const res = await GET(new NextRequest("http://localhost/api/webapp/bookings"));
+    const { data } = await res.json();
+    expect(data.map((b: { id: string; isActive: boolean }) => [b.id, b.isActive])).toEqual([
+      ["future", true],
+      ["past", false],
+    ]);
+
+    const [active, history] = vi.mocked(prisma.booking.findMany).mock.calls.map((c) => c[0]);
+    expect(active?.orderBy).toEqual({ startTime: "asc" });
+    expect(history?.orderBy).toEqual({ startTime: "desc" });
+    for (const query of [active, history]) {
+      expect(query?.where).toMatchObject({ userId: "user-1", deletedAt: null });
+    }
+  });
 });
 
 // #426: DELETE слал голый prisma.booking.update({status: "CANCELLED"}) в обход

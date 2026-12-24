@@ -11,6 +11,8 @@ import {
   TOKEN_CACHE_KEY,
 } from "./types";
 
+const REQUEST_TIMEOUT_MS = 10_000;
+
 /** True if AVITO_CLIENT_ID + AVITO_CLIENT_SECRET are present in env. */
 export function isAvitoCredentialsConfigured(): boolean {
   return Boolean(process.env.AVITO_CLIENT_ID && process.env.AVITO_CLIENT_SECRET);
@@ -49,6 +51,7 @@ export async function getAccessToken(): Promise<string | null> {
       client_secret: process.env.AVITO_CLIENT_SECRET!,
     }),
     next: { revalidate: 0 },
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
 
   if (!res.ok) return null;
@@ -107,6 +110,7 @@ export async function avitoFetch<T = unknown>(path: string, opts: FetchOpts = {}
       },
       body: opts.body ? JSON.stringify(opts.body) : undefined,
       next: { revalidate: 0 },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
 
     if (res.ok) {
@@ -121,6 +125,9 @@ export async function avitoFetch<T = unknown>(path: string, opts: FetchOpts = {}
       // ignore
     }
     lastErr = new AvitoApiError(res.status, `HTTP ${res.status}: ${bodyText.slice(0, 500)}`, bodyText);
+
+    // Отозванный токен иначе прожил бы в кэше до суток.
+    if (res.status === 401 && redisAvailable) await redis.del(TOKEN_CACHE_KEY).catch(() => undefined);
 
     // Only retry on 429/5xx
     if (!lastErr.retryable) throw lastErr;

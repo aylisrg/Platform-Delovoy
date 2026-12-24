@@ -3,6 +3,7 @@
 import { signIn } from "next-auth/react";
 import { useState, useEffect, useCallback } from "react";
 import { TelegramSignInBlock } from "@/components/auth/telegram-polling";
+import { SIGN_IN_RATE_LIMITED_TEXT, signInOutcome } from "@/lib/sign-in-result";
 
 type AuthTab = "telegram" | "other" | "email";
 type EmailSubView = "form" | "magic-link-sent";
@@ -56,9 +57,15 @@ export function AuthModal({
         redirect: false,
       });
 
-      if (result?.ok) {
+      const outcome = signInOutcome(result);
+      if (outcome === "ok") {
         onClose();
         window.location.reload();
+        return;
+      }
+      if (outcome === "rate-limited") {
+        setError(SIGN_IN_RATE_LIMITED_TEXT);
+        setLoading(false);
         return;
       }
 
@@ -214,6 +221,12 @@ export function AuthModal({
                     <p className="text-xs text-[#86868b]/70 mt-1 font-[family-name:var(--font-inter)]">
                       Ссылка действительна 15 минут
                     </p>
+                    {password && (
+                      <p className="text-xs text-[#86868b] mt-2 font-[family-name:var(--font-inter)]">
+                        Пароль не подошёл или аккаунта ещё нет — войдите по ссылке. Для нового
+                        аккаунта пароль сохранится, если открыть её в этом же браузере.
+                      </p>
+                    )}
                   </div>
                   <button
                     onClick={() => { setEmailSubView("form"); setError(""); }}

@@ -9,6 +9,7 @@
 
 import { Bot, Context, InlineKeyboard } from "grammy";
 import { escapeHtml } from "@/lib/telegram/escape";
+import { API_TIMEOUT_MS } from "../lib/api";
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
@@ -25,6 +26,7 @@ type ApiEnvelope<T> = { success: true; data: T } | { success: false; error?: { c
 async function callDeepLinkApi<T>(ctx: Context, token: string, preview: boolean): Promise<ApiEnvelope<T>> {
   const response = await fetch(`${APP_URL}/api/webapp/link/deep-link`, {
     method: "POST",
+    signal: AbortSignal.timeout(API_TIMEOUT_MS),
     headers: {
       "Content-Type": "application/json",
       "x-bot-token": BOT_TOKEN || "",

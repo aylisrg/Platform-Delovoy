@@ -398,8 +398,12 @@ export async function moveTaskToColumn(
   }
 
   const sortOrder = payload.sortOrder ?? Date.now();
-  const closedAt =
-    targetColumn.isTerminal && !task.column.isTerminal ? new Date() : task.closedAt;
+  // Вернули из завершающей колонки — задача снова открыта, дату закрытия снимаем.
+  const closedAt = !targetColumn.isTerminal
+    ? null
+    : task.column.isTerminal
+      ? task.closedAt
+      : new Date();
 
   const updated = await prisma.task.update({
     where: { id: task.id },

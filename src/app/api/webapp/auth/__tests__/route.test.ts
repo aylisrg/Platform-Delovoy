@@ -194,3 +194,32 @@ describe("POST /api/webapp/auth", () => {
     );
   });
 });
+
+describe("POST /api/webapp/auth — имя аккаунта", () => {
+  const existing = { id: "u1", role: "USER", image: null, telegramId: "42", sessionVersion: 0 };
+
+  function nameWrites() {
+    return vi
+      .mocked(prisma.user.update)
+      .mock.calls.filter(([args]) => "name" in args.data);
+  }
+
+  it("имя, заданное в кабинете или CRM, имя из Telegram не затирает", async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({ ...existing, name: "ООО «Ромашка»" } as never);
+
+    const res = await POST(makeRequest({ initData: "ok" }));
+
+    expect((await res.json()).data.user.name).toBe("ООО «Ромашка»");
+    expect(nameWrites()).toHaveLength(0);
+  });
+
+  it("пустое имя заполняется из Telegram", async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({ ...existing, name: null } as never);
+    vi.mocked(prisma.user.update).mockResolvedValue({ ...existing, name: "Иван Петров" } as never);
+
+    const res = await POST(makeRequest({ initData: "ok" }));
+
+    expect((await res.json()).data.user.name).toBe("Иван Петров");
+    expect(nameWrites()[0][0].data).toEqual({ name: "Иван Петров" });
+  });
+});

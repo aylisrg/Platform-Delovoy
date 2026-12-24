@@ -42,6 +42,7 @@ export class VkChannel implements INotificationChannel {
     try {
       const res = await fetch("https://api.vk.com/method/messages.send", {
         method: "POST",
+        signal: AbortSignal.timeout(15_000),
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({
           user_id: address,

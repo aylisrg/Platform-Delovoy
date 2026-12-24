@@ -45,6 +45,7 @@ beforeEach(() => {
   vi.mocked(prisma.rentalContract.findMany).mockResolvedValue([]);
   vi.mocked(prisma.notificationLog.findFirst).mockResolvedValue(null);
   vi.mocked(prisma.notificationLog.create).mockResolvedValue({} as never);
+  vi.mocked(prisma.notificationLog.createMany).mockResolvedValue({ count: 1 });
   vi.mocked(prisma.outgoingNotification.findFirst).mockResolvedValue(null);
   vi.mocked(prisma.resource.findUnique).mockResolvedValue({
     name: "Беседка №1",
@@ -77,9 +78,11 @@ describe("processBookingReminders", () => {
         }),
       })
     );
-    // User bookings get their reminder SENT log from the client delivery path.
-    expect(prisma.notificationLog.create).not.toHaveBeenCalledWith({
-      data: expect.objectContaining({ eventType: "booking.reminder" }),
+    // Маркер ставится и для брони клиента: его собственный лог может быть
+    // SKIPPED (напоминания выключены) или FAILED (бот заблокирован).
+    expect(prisma.notificationLog.createMany).toHaveBeenCalledWith({
+      data: expect.objectContaining({ eventType: "booking.reminder", recipient: "scheduler" }),
+      skipDuplicates: true,
     });
   });
 
@@ -97,7 +100,7 @@ describe("processBookingReminders", () => {
         userId: undefined,
       })
     );
-    expect(prisma.notificationLog.create).toHaveBeenCalledWith({
+    expect(prisma.notificationLog.createMany).toHaveBeenCalledWith({
       data: expect.objectContaining({
         channel: "TELEGRAM",
         eventType: "booking.reminder",
@@ -106,6 +109,7 @@ describe("processBookingReminders", () => {
         recipient: "module-channel",
         status: "SENT",
       }),
+      skipDuplicates: true,
     });
   });
 
@@ -121,6 +125,64 @@ describe("processBookingReminders", () => {
 
     expect(enqueueNotification).not.toHaveBeenCalled();
     expect(prisma.notificationLog.create).not.toHaveBeenCalled();
+    expect(prisma.notificationLog.createMany).not.toHaveBeenCalled();
+  });
+});
+
+/** Журнал в памяти с настоящей семантикой `id` + skipDuplicates и `where`. */
+function useMemoryLog() {
+  const rows: Array<Record<string, unknown> & { createdAt: Date }> = [];
+  vi.mocked(prisma.notificationLog.createMany).mockImplementation((async ({ data }: { data: Record<string, unknown> }) => {
+    if (rows.some((row) => row.id === data.id)) return { count: 0 };
+    rows.push({ ...data, createdAt: new Date() });
+    return { count: 1 };
+  }) as never);
+  vi.mocked(prisma.notificationLog.findFirst).mockImplementation((async ({ where }: { where: Record<string, unknown> }) => {
+    const { createdAt, ...equal } = where as { createdAt?: { gte: Date } } & Record<string, unknown>;
+    return (
+      rows.find(
+        (row) =>
+          Object.entries(equal).every(([key, value]) => row[key] === value) &&
+          (!createdAt || row.createdAt >= createdAt.gte)
+      ) ?? null
+    );
+  }) as never);
+  return rows;
+}
+
+const enqueued = (type: string) =>
+  vi.mocked(enqueueNotification).mock.calls.map(([event]) => event).filter((event) => event.type === type);
+
+describe("processBookingReminders — следующие прогоны крона", () => {
+  const upcoming = (startTime: Date) => makeBooking({ startTime, endTime: new Date(startTime.getTime() + 4 * 3_600_000) });
+  const onlyReminders = (booking: unknown) =>
+    vi.mocked(prisma.booking.findMany).mockImplementation((async ({ where }: { where: { startTime?: unknown } }) =>
+      where.startTime ? [booking] : []) as never);
+
+  it("бронь клиента, до которого напоминание не доходит: канал смены получает один пост, а не каждые 5 минут", async () => {
+    // Клиентского SENT-лога нет — в журнале только маркер планировщика.
+    useMemoryLog();
+    onlyReminders(upcoming(new Date(Date.now() + 50 * 60_000)));
+
+    await processScheduledNotifications();
+    await processScheduledNotifications();
+    await processScheduledNotifications();
+
+    expect(enqueued("booking.reminder")).toHaveLength(1);
+  });
+
+  it("после переноса на другой день напоминает о новом времени", async () => {
+    const rows = useMemoryLog();
+    rows.push({
+      id: "old", entityId: "b1", eventType: "booking.reminder", status: "SENT",
+      createdAt: new Date(Date.now() - 24 * 3_600_000),
+    });
+    onlyReminders(upcoming(new Date(Date.now() + 50 * 60_000)));
+
+    await processScheduledNotifications();
+    await processScheduledNotifications();
+
+    expect(enqueued("booking.reminder")).toHaveLength(1);
   });
 });
 
@@ -218,15 +280,68 @@ describe("processEndingSoonReminders — маркер для любой брон
 });
 
 describe("processContractExpiryAlerts", () => {
-  function makeContract() {
+  function makeContract(overrides: Record<string, unknown> = {}) {
     return {
       id: "c1",
+      parkSlug: "delovoy",
       endDate: new Date(Date.now() + 10 * 24 * 60 * 60 * 1000),
       monthlyRate: { toString: () => "50000" },
       tenant: { companyName: "ООО Тест" },
       office: { number: "101" },
+      ...overrides,
     };
   }
+
+  const DAY = 24 * 60 * 60 * 1000;
+
+  it("без получателей алерт ставится раз в день, а не каждые 5 минут", async () => {
+    useMemoryLog();
+    vi.mocked(prisma.booking.findMany).mockResolvedValue([] as never);
+    vi.mocked(prisma.rentalContract.findMany).mockResolvedValue([makeContract()] as never);
+
+    await processScheduledNotifications();
+    await processScheduledNotifications();
+
+    expect(enqueued("contract.expiring")).toHaveLength(1);
+  });
+
+  it("продлённый договор: алерт о прежнем сроке не глушит новый", async () => {
+    const rows = useMemoryLog();
+    rows.push({
+      id: "old", entityId: "c1", eventType: "contract.expiring", status: "SENT",
+      createdAt: new Date(Date.now() - 340 * DAY),
+    });
+    vi.mocked(prisma.booking.findMany).mockResolvedValue([] as never);
+    vi.mocked(prisma.rentalContract.findMany).mockResolvedValue([makeContract()] as never);
+
+    await processScheduledNotifications();
+    expect(enqueued("contract.expiring")).toHaveLength(1);
+
+    // Уже отправленный алерт об этом же сроке повтор по-прежнему не допускает.
+    vi.mocked(enqueueNotification).mockClear();
+    rows.length = 0;
+    rows.push({
+      id: "sent", entityId: "c1", eventType: "contract.expiring", status: "SENT",
+      createdAt: new Date(Date.now() - 2 * DAY),
+    });
+    await processScheduledNotifications();
+    expect(enqueued("contract.expiring")).toHaveLength(0);
+  });
+
+  it("договор «НеДелового» уходит под своим разделом, а не «Арендой»", async () => {
+    vi.mocked(prisma.booking.findMany).mockResolvedValue([] as never);
+    vi.mocked(prisma.rentalContract.findMany).mockResolvedValue([
+      makeContract(),
+      makeContract({ id: "c2", parkSlug: "nedelovoy" }),
+    ] as never);
+
+    await processScheduledNotifications();
+
+    expect(enqueued("contract.expiring").map((event) => [event.entityId, event.moduleSlug])).toEqual([
+      ["c1", "rental"],
+      ["c2", "nedelovoy"],
+    ]);
+  });
 
   it("ставит алерт, если договор ещё не уведомлялся", async () => {
     vi.mocked(prisma.booking.findMany).mockResolvedValue([] as never);

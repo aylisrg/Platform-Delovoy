@@ -3,12 +3,11 @@ import {
   apiResponse,
   apiNotFound,
   apiUnauthorized,
-  apiForbidden,
   apiValidationError,
   apiServerError,
+  requireAdminSection,
 } from "@/lib/api-response";
 import { auth } from "@/lib/auth";
-import { hasRole } from "@/lib/permissions";
 import { logAudit } from "@/lib/logger";
 import { authorizeSuperadminDeletion, logDeletion } from "@/lib/deletion";
 import { prisma } from "@/lib/db";
@@ -16,7 +15,8 @@ import { getMenuItem, updateMenuItem } from "@/modules/cafe/service";
 import { updateMenuItemSchema } from "@/modules/cafe/validation";
 
 /**
- * GET /api/cafe/menu/:id — get single menu item
+ * GET /api/cafe/menu/:id — get single menu item.
+ * Скрытые и удалённые позиции видит только персонал секции cafe.
  */
 export async function GET(
   _request: NextRequest,
@@ -26,6 +26,10 @@ export async function GET(
     const { id } = await params;
     const item = await getMenuItem(id);
     if (!item) return apiNotFound("Позиция меню не найдена");
+    if (!item.isAvailable || item.deletedAt) {
+      const denied = await requireAdminSection(await auth(), "cafe");
+      if (denied) return apiNotFound("Позиция меню не найдена");
+    }
     return apiResponse(item);
   } catch {
     return apiServerError();
@@ -33,7 +37,7 @@ export async function GET(
 }
 
 /**
- * PATCH /api/cafe/menu/:id — update menu item (manager only)
+ * PATCH /api/cafe/menu/:id — update menu item (персонал секции cafe)
  */
 export async function PATCH(
   request: NextRequest,
@@ -42,9 +46,8 @@ export async function PATCH(
   try {
     const session = await auth();
     if (!session?.user?.id) return apiUnauthorized();
-    if (!hasRole(session.user, "MANAGER")) {
-      return apiForbidden("Недостаточно прав");
-    }
+    const denied = await requireAdminSection(session, "cafe");
+    if (denied) return denied;
 
     const { id } = await params;
     const body = await request.json();

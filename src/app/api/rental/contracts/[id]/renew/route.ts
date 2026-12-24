@@ -1,8 +1,9 @@
 import { NextRequest } from "next/server";
-import { apiResponse, apiError, apiUnauthorized, apiForbidden, apiValidationError, apiServerError } from "@/lib/api-response";
+import { apiResponse, apiValidationError, apiServerError, requireAdminSection } from "@/lib/api-response";
 import { auth } from "@/lib/auth";
 import { logAudit } from "@/lib/logger";
 import { renewContract, RentalError } from "@/modules/rental/service";
+import { rentalErrorResponse } from "@/modules/rental/http";
 import { renewContractSchema } from "@/modules/rental/validation";
 
 /**
@@ -11,8 +12,8 @@ import { renewContractSchema } from "@/modules/rental/validation";
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const session = await auth();
-    if (!session?.user?.id) return apiUnauthorized();
-    if (!["MANAGER", "SUPERADMIN"].includes(session.user.role ?? "")) return apiForbidden();
+    const denied = await requireAdminSection(session, "rental");
+    if (denied) return denied;
 
     const { id } = await params;
     const body = await request.json();
@@ -21,14 +22,14 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       return apiValidationError(parsed.error.issues[0].message);
     }
 
-    const contract = await renewContract(id, parsed.data);
+    const contract = await renewContract(id, parsed.data, "delovoy");
 
-    await logAudit(session.user.id, "contract.renew", "RentalContract", id, parsed.data);
+    await logAudit(session!.user.id, "contract.renew", "RentalContract", id, parsed.data);
 
     return apiResponse(contract);
   } catch (error) {
     if (error instanceof RentalError) {
-      return apiError(error.code, error.message);
+      return rentalErrorResponse(error);
     }
     return apiServerError();
   }

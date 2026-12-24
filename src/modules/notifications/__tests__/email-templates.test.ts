@@ -171,6 +171,12 @@ describe("email-templates", () => {
       expect(html).toContain("Беседка №1");
       expect(html).toContain("14:00");
     });
+
+    it("ведёт на адрес парка, а не на прежний", () => {
+      const html = bookingReminderHtml(BOOKING_DATA);
+      expect(html).toContain("ул. Промышленная, вл. 1");
+      expect(html).not.toContain("Центральная");
+    });
   });
 
   describe("bookingReminderText", () => {

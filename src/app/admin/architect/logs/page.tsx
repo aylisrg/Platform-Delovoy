@@ -4,6 +4,7 @@ import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { EventsTable } from "@/components/admin/architect/EventsTable";
 import { AuditTable } from "@/components/admin/architect/AuditTable";
 import { PaginationControls } from "@/components/admin/architect/PaginationControls";
+import { requireAdminSectionPage } from "@/lib/require-admin-section-page";
 import { getRecentEvents } from "@/modules/monitoring/service";
 import { getPaginatedAuditLogs } from "@/modules/monitoring/architect-service";
 import type { EventLevel } from "@prisma/client";
@@ -29,6 +30,8 @@ type Props = {
 const VALID_LEVELS: EventLevel[] = ["INFO", "WARNING", "ERROR", "CRITICAL"];
 
 export default async function LogsPage({ searchParams }: Props) {
+  await requireAdminSectionPage("architect");
+
   const sp = await searchParams;
   const tab = sp.tab === "audit" ? "audit" : "events";
   const limit = Math.min(Number(sp.limit ?? 50), 100);

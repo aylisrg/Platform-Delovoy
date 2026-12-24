@@ -8,6 +8,7 @@ import { reportTaskSchema } from "@/modules/tasks/validation";
 import {
   OfficeAmbiguousError,
   submitPublicReport,
+  trackingPath,
 } from "@/modules/tasks/report-service";
 import {
   getClientIp,
@@ -34,7 +35,7 @@ export async function POST(request: NextRequest) {
       return apiResponse(
         {
           publicId: result.publicId,
-          trackingUrl: `/track/${result.publicId}`,
+          trackingUrl: trackingPath(result.publicId),
         },
         undefined,
         201

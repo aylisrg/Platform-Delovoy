@@ -67,6 +67,9 @@ export const LINK_MESSAGES = {
 function otpKey(telegramId: string) {
   return `tg-link:otp:${telegramId}`;
 }
+function attemptsKey(telegramId: string) {
+  return `tg-link:otp-attempts:${telegramId}`;
+}
 function blockKey(telegramId: string) {
   return `tg-link:block:${telegramId}`;
 }
@@ -191,6 +194,9 @@ export async function requestLink(
   const target = await prisma.user.findFirst({
     where: {
       mergedIntoUserId: null,
+      // Аккаунт без email не ищем: ключ мог остаться от отвязанного адреса, и
+      // код ушёл бы его новому владельцу.
+      email: { not: null },
       OR: [{ emailNormalized: email }, { email: { equals: email, mode: "insensitive" } }],
     },
     select: { id: true, role: true, email: true, telegramId: true },
@@ -225,6 +231,7 @@ export async function requestLink(
     emailHash,
     attempts: 0,
   };
+  await redis.del(attemptsKey(telegramId));
   await redis.set(otpKey(telegramId), JSON.stringify(otp), "EX", OTP_TTL);
 
   const sent = await sendTransactionalEmail({ to, ...buildLinkOtpEmail(code), sensitive: true });
@@ -348,8 +355,12 @@ export async function confirmLink(
     throw new LinkError("CODE_EXPIRED", LINK_MESSAGES.CODE_EXPIRED, 410);
   }
 
-  if (!hashesEqual(otp.codeHash, codeHash(code, telegramId))) {
-    otp.attempts++;
+  // Попытку занимаем атомарно и ДО сверки: счётчик внутри записи кода терялся
+  // при параллельных запросах, и пачкой можно было перебрать сколько угодно
+  // кодов. Сверх лимита не принимаем и верный код.
+  otp.attempts = await bump(attemptsKey(telegramId), OTP_TTL);
+
+  if (otp.attempts > MAX_ATTEMPTS || !hashesEqual(otp.codeHash, codeHash(code, telegramId))) {
     await bump(emailFailuresKey(otp.emailHash), HOUR).catch(() => 0);
 
     if (otp.attempts >= MAX_ATTEMPTS) {
@@ -368,6 +379,7 @@ export async function confirmLink(
   if (deleted === 0) {
     throw new LinkError("CODE_EXPIRED", LINK_MESSAGES.CODE_EXPIRED, 410);
   }
+  await redis.del(attemptsKey(telegramId)).catch(() => 0);
 
   const target = await prisma.user.findUnique({
     where: { id: otp.targetUserId },

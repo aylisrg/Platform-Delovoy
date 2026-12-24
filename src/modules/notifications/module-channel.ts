@@ -2,7 +2,7 @@ import { prisma } from "@/lib/db";
 import { telegramApi } from "@/lib/telegram/client";
 import { escapeHtml } from "@/lib/telegram/escape";
 import type { NotificationEvent } from "./types";
-import { adminBookingLink, formatClient, formatSlot } from "./text-format";
+import { adminBookingLink, formatClient, formatOldSlot, formatSlot } from "./text-format";
 
 /**
  * Dedicated per-module Telegram channel delivery.
@@ -50,11 +50,11 @@ function bookingBlock(d: Record<string, unknown>, opts: { withPhone?: boolean } 
 }
 
 function rescheduleBlock(d: Record<string, unknown>): string {
-  const was = formatSlot({ date: d.oldDate, startTime: d.oldStartTime, endTime: d.oldEndTime });
+  const was = formatOldSlot(d);
+  const now = escapeHtml(formatSlot(d));
   const lines = [
     escapeHtml(d.resourceName),
-    `Было: ${escapeHtml(was)}`,
-    `Стало: ${escapeHtml(formatSlot(d))}`,
+    ...(was ? [`Было: ${escapeHtml(was)}`, `Стало: ${now}`] : [`Новое время: ${now}`]),
   ];
   const client = formatClient({ clientName: d.clientName });
   if (client) lines.push(`👤 ${escapeHtml(client)}`);

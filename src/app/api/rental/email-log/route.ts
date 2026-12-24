@@ -23,7 +23,7 @@ export async function GET(request: NextRequest) {
     const skip = (page - 1) * limit;
 
     const where = {
-      moduleSlug: "rental",
+      parkSlug: "delovoy",
       ...(parsed.data.tenantId ? { tenantId: parsed.data.tenantId } : {}),
       ...(parsed.data.contractId ? { contractId: parsed.data.contractId } : {}),
       ...(parsed.data.type ? { type: parsed.data.type } : {}),

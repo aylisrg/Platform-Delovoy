@@ -1,10 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const createMock = vi.fn();
+const upsertMock = vi.fn();
 vi.mock("@/lib/db", () => ({
   prisma: {
     systemEvent: {
       create: (...args: unknown[]) => createMock(...args),
+      upsert: (...args: unknown[]) => upsertMock(...args),
     },
   },
 }));
@@ -23,7 +25,7 @@ vi.mock("@/lib/notifications", () => ({
   sendAlert: (...args: unknown[]) => sendAlertMock(...args),
 }));
 
-import { log } from "../logger";
+import { log, logHeartbeat } from "../logger";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -32,6 +34,33 @@ beforeEach(() => {
   redisSetMock.mockResolvedValue("OK");
   sendAlertMock.mockResolvedValue(true);
   redisState.available = true;
+});
+
+describe("logHeartbeat", () => {
+  it("два прогона крона обновляют одну строку и её время, а не добавляют новые", async () => {
+    vi.useFakeTimers({ now: new Date("2026-12-24T10:00:00Z") });
+    await logHeartbeat("cron.processOutgoing", "Outgoing batch processed", { sent: 0 });
+    vi.setSystemTime(new Date("2026-12-24T10:01:00Z"));
+    await logHeartbeat("cron.processOutgoing", "Outgoing batch processed", { sent: 2 });
+    vi.useRealTimers();
+
+    expect(createMock).not.toHaveBeenCalled();
+    const calls = upsertMock.mock.calls.map(([args]) => args);
+    expect(calls.map((c) => c.where.id)).toEqual(["heartbeat:cron.processOutgoing", "heartbeat:cron.processOutgoing"]);
+    expect(calls[0].create).toMatchObject({ level: "INFO", source: "cron.processOutgoing" });
+    expect(calls[1].update).toEqual({
+      message: "Outgoing batch processed",
+      metadata: { sent: 2 },
+      createdAt: new Date("2026-12-24T10:01:00Z"),
+    });
+  });
+
+  it("недоступная БД не роняет крон", async () => {
+    upsertMock.mockRejectedValueOnce(new Error("db down"));
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(logHeartbeat("cron.notifications", "ok")).resolves.toBeUndefined();
+    spy.mockRestore();
+  });
 });
 
 describe("log.critical", () => {

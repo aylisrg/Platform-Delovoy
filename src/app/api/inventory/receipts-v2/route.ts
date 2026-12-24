@@ -6,14 +6,16 @@ import {
   apiForbidden,
   apiServerError,
   apiValidationError,
+  requireAdminSection,
 } from "@/lib/api-response";
 import { auth } from "@/lib/auth";
 import { logAudit } from "@/lib/logger";
-import { canConfirmReceipt, hasModuleAccess, getUserModules } from "@/lib/permissions";
+import { canConfirmReceipt, hasModuleAccess } from "@/lib/permissions";
 import {
   createStockReceipt,
   confirmReceipt,
   listReceipts,
+  notifyReceiptAwaitsConfirmation,
   InventoryError,
 } from "@/modules/inventory/service-v2";
 import { createStockReceiptSchema, receiptFilterSchema } from "@/modules/inventory/validation";
@@ -22,9 +24,9 @@ export async function GET(request: NextRequest) {
   try {
     const session = await auth();
     if (!session?.user) return apiUnauthorized();
-
     const { role } = session.user;
-    if (role !== "SUPERADMIN" && role !== "ADMIN" && role !== "MANAGER") return apiForbidden();
+    const denied = await requireAdminSection(session, "inventory");
+    if (denied) return denied;
 
     const { searchParams } = new URL(request.url);
     const parsed = receiptFilterSchema.safeParse({
@@ -42,22 +44,11 @@ export async function GET(request: NextRequest) {
 
     const filter: Parameters<typeof listReceipts>[0] = { ...parsed.data };
 
+    // MANAGER видит только свои приходы, ADMIN с разделом «Склад» — все: форма
+    // создаёт приход без модуля, и отбор по модулям прятал бы его целиком.
     if (role === "MANAGER") {
-      // MANAGER sees only their own receipts
       filter.performedById = session.user.id;
-    } else if (role === "ADMIN") {
-      // ADMIN sees all receipts in their assigned modules
-      const userModules = await getUserModules(session.user.id);
-      const warehouseModules = userModules.filter((m) =>
-        ["cafe", "bbq", "ps-park"].includes(m)
-      );
-      if (parsed.data.moduleSlug && warehouseModules.includes(parsed.data.moduleSlug)) {
-        filter.moduleSlug = parsed.data.moduleSlug;
-      } else if (!parsed.data.moduleSlug) {
-        filter.moduleSlugs = warehouseModules;
-      }
     }
-    // SUPERADMIN: no restrictions
 
     const result = await listReceipts(filter);
     return apiResponse(result.receipts, {
@@ -74,9 +65,9 @@ export async function POST(request: NextRequest) {
   try {
     const session = await auth();
     if (!session?.user?.id) return apiUnauthorized();
-
     const { role } = session.user;
-    if (role !== "SUPERADMIN" && role !== "ADMIN" && role !== "MANAGER") return apiForbidden();
+    const denied = await requireAdminSection(session, "inventory");
+    if (denied) return denied;
 
     const body = await request.json();
     const parsed = createStockReceiptSchema.safeParse(body);
@@ -129,6 +120,7 @@ export async function POST(request: NextRequest) {
         // Подтверждение упало — отдаём DRAFT-ответ плюс поле ошибки,
         // чтобы UI показал вменяемое сообщение, а не пустое "успех".
         if (err instanceof InventoryError) {
+          notifyReceiptAwaitsConfirmation(result.receiptId);
           return apiResponse(
             { ...result, autoConfirmed: false, confirmError: err.message },
             undefined,
@@ -139,6 +131,7 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    notifyReceiptAwaitsConfirmation(result.receiptId);
     return apiResponse({ ...result, autoConfirmed: false }, undefined, 201);
   } catch (error) {
     if (error instanceof InventoryError) return apiError(error.code, error.message);

@@ -235,19 +235,17 @@ export async function initiateDirectCall(
   });
 
   if (novofonResult.success) {
+    // Номер не логируем (#1066) — он есть в CallLog по callLogId.
     await log.info("telephony", "direct_call_initiated", {
       callLogId: callLog.id,
-      phone,
       tenantId: opts.tenantId,
     });
     await logAudit(managerId, "call.direct", "CallLog", callLog.id, {
-      phone,
       tenantId: opts.tenantId,
     });
   } else {
     await log.error("telephony", "direct_call_failed", {
       callLogId: callLog.id,
-      phone,
       error: novofonResult.error,
     });
   }
@@ -288,7 +286,7 @@ export async function handleWebhook(payload: NovofonWebhookPayload) {
 
   if (existing) {
     // Update existing (outbound call status update)
-    const newStatus = mapEventToStatus(event, existing.status);
+    const newStatus = advanceStatus(existing.status, mapEventToStatus(event, existing.status));
     await prisma.callLog.update({
       where: { id: existing.id },
       data: {
@@ -443,6 +441,24 @@ function mapEventToStatus(
     default:
       return currentStatus;
   }
+}
+
+const STATUS_STAGE: Record<import("@prisma/client").CallStatus, number> = {
+  INITIATED: 0,
+  RINGING: 1,
+  ANSWERED: 2,
+  COMPLETED: 3,
+  NO_ANSWER: 3,
+  BUSY: 3,
+  FAILED: 3,
+};
+
+/** Вебхуки приходят не по порядку: поздний «звонит» не отменяет «завершён». */
+function advanceStatus(
+  current: import("@prisma/client").CallStatus,
+  next: import("@prisma/client").CallStatus
+): import("@prisma/client").CallStatus {
+  return STATUS_STAGE[next] < STATUS_STAGE[current] ? current : next;
 }
 
 async function findBookingByPhone(phone: string): Promise<string | null> {

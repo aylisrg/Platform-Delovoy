@@ -1,7 +1,9 @@
 import { prisma } from "@/lib/db";
 import { sendTelegramAlert } from "@/lib/telegram-alert";
 import { escapeHtml } from "@/lib/telegram/escape";
+import type { RentalNotificationSettings } from "@prisma/client";
 import { getOrCreateSettings, logEmail, sendAutoReminder } from "./notifications";
+import { PARK_SLUGS, toParkSlug, type ParkSlug } from "./parks";
 import type { PaymentWithContract } from "./notifications";
 import { formatDateRu, formatMoney } from "./template-engine";
 import { logEvent } from "@/lib/logger";
@@ -50,21 +52,22 @@ async function logSystemEvent(
 /**
  * T-N: send pre-reminder for payments whose dueDate falls within the next preReminderDays.
  * Idempotent via `firstReminderSentAt IS NULL` filter.
+ * Берёт платежи только того парка, чьи настройки (реквизиты, отправитель) переданы.
  */
 export async function sendPreReminders(
-  preReminderDays: number,
+  settings: RentalNotificationSettings,
   now: Date = new Date()
 ): Promise<ReminderStats> {
   const stats: ReminderStats = { scanned: 0, sent: 0, skipped: 0, failed: 0 };
   const today = startOfUtcDay(now);
-  const target = endOfUtcDay(addDays(today, preReminderDays));
+  const target = endOfUtcDay(addDays(today, settings.preReminderDays));
 
   const payments = (await prisma.rentalPayment.findMany({
     where: {
       paidAt: null,
       firstReminderSentAt: null,
       dueDate: { gte: today, lte: target },
-      contract: { status: { in: ["ACTIVE", "EXPIRING"] } },
+      contract: { parkSlug: settings.parkSlug, status: { in: ["ACTIVE", "EXPIRING"] } },
     },
     include: {
       contract: { include: { tenant: true, office: true } },
@@ -72,7 +75,6 @@ export async function sendPreReminders(
   })) as PaymentWithContract[];
 
   stats.scanned = payments.length;
-  const settings = await getOrCreateSettings();
 
   for (const payment of payments) {
     try {
@@ -116,7 +118,10 @@ export async function sendPreReminders(
 /**
  * T=0: send due-date reminder on the day of payment for still-unpaid payments.
  */
-export async function sendDueReminders(now: Date = new Date()): Promise<ReminderStats> {
+export async function sendDueReminders(
+  settings: RentalNotificationSettings,
+  now: Date = new Date()
+): Promise<ReminderStats> {
   const stats: ReminderStats = { scanned: 0, sent: 0, skipped: 0, failed: 0 };
   const today = startOfUtcDay(now);
   const tomorrow = endOfUtcDay(today);
@@ -126,13 +131,12 @@ export async function sendDueReminders(now: Date = new Date()): Promise<Reminder
       paidAt: null,
       dueDateReminderSentAt: null,
       dueDate: { gte: today, lte: tomorrow },
-      contract: { status: { in: ["ACTIVE", "EXPIRING"] } },
+      contract: { parkSlug: settings.parkSlug, status: { in: ["ACTIVE", "EXPIRING"] } },
     },
     include: { contract: { include: { tenant: true, office: true } } },
   })) as PaymentWithContract[];
 
   stats.scanned = payments.length;
-  const settings = await getOrCreateSettings();
 
   for (const payment of payments) {
     try {
@@ -178,25 +182,25 @@ export async function sendDueReminders(now: Date = new Date()): Promise<Reminder
  * Idempotent via the ManagerTask @@unique([type, contractId, periodYear, periodMonth]).
  */
 export async function escalateOverdue(
-  escalationDaysAfter: number,
+  settings: RentalNotificationSettings,
   now: Date = new Date()
 ): Promise<EscalationStats> {
   const stats: EscalationStats = { scanned: 0, tasksCreated: 0, telegramSent: 0, failed: 0 };
+  const parkSlug = toParkSlug(settings.parkSlug);
   const today = startOfUtcDay(now);
-  const threshold = addDays(today, -escalationDaysAfter);
+  const threshold = addDays(today, -settings.escalationDaysAfter);
 
   const payments = (await prisma.rentalPayment.findMany({
     where: {
       paidAt: null,
       escalatedAt: null,
       dueDate: { lte: threshold },
-      contract: { status: { in: ["ACTIVE", "EXPIRING"] } },
+      contract: { parkSlug: settings.parkSlug, status: { in: ["ACTIVE", "EXPIRING"] } },
     },
     include: { contract: { include: { tenant: true, office: true } } },
   })) as PaymentWithContract[];
 
   stats.scanned = payments.length;
-  const settings = await getOrCreateSettings();
 
   for (const payment of payments) {
     try {
@@ -224,8 +228,8 @@ export async function escalateOverdue(
         await prisma.managerTask.create({
           data: {
             type: "OVERDUE_PAYMENT",
-            moduleSlug: payment.contract.parkSlug ?? "rental",
-            parkSlug: payment.contract.parkSlug ?? "delovoy",
+            moduleSlug: parkSlug === "nedelovoy" ? "nedelovoy" : "rental",
+            parkSlug,
             status: "OPEN",
             title,
             description,
@@ -248,8 +252,11 @@ export async function escalateOverdue(
       }
 
       if (settings.escalationTelegramEnabled) {
+        // Общий чат администраторов — только для «Делового»: «НеДеловой» закрыт
+        // от тех, у кого нет к нему доступа, а здесь арендатор и сумма.
         const chatId =
-          settings.escalationTelegramChatId ?? process.env.TELEGRAM_ADMIN_CHAT_ID;
+          settings.escalationTelegramChatId ??
+          (parkSlug === "delovoy" ? process.env.TELEGRAM_ADMIN_CHAT_ID : undefined);
         if (chatId) {
           const alertMessage = [
             `🚨 <b>Просрочка оплаты аренды</b>`,
@@ -273,6 +280,7 @@ export async function escalateOverdue(
       });
 
       await logEmail({
+        parkSlug,
         type: "ESCALATION_INTERNAL",
         to: [],
         subject: title,
@@ -308,22 +316,30 @@ function isUniqueViolation(err: unknown): boolean {
   );
 }
 
-export type RunReport = {
+export type ParkRunReport = {
   skipped?: string;
   pre?: ReminderStats;
   due?: ReminderStats;
   escalate?: EscalationStats;
 };
 
-export async function runRentalPaymentReminders(now: Date = new Date()): Promise<RunReport> {
-  const settings = await getOrCreateSettings();
+export type RunReport = Record<ParkSlug, ParkRunReport>;
+
+async function runForPark(parkSlug: ParkSlug, now: Date): Promise<ParkRunReport> {
+  const settings = await getOrCreateSettings(parkSlug);
   if (!settings.autoSendEnabled) {
     return { skipped: "auto-send disabled" };
   }
   const [pre, due, escalate] = await Promise.all([
-    sendPreReminders(settings.preReminderDays, now),
-    sendDueReminders(now),
-    escalateOverdue(settings.escalationDaysAfter, now),
+    sendPreReminders(settings, now),
+    sendDueReminders(settings, now),
+    escalateOverdue(settings, now),
   ]);
   return { pre, due, escalate };
+}
+
+/** Каждый парк живёт по своим настройкам: выключенный не задевает соседний. */
+export async function runRentalPaymentReminders(now: Date = new Date()): Promise<RunReport> {
+  const [delovoy, nedelovoy] = await Promise.all(PARK_SLUGS.map((slug) => runForPark(slug, now)));
+  return { delovoy, nedelovoy };
 }

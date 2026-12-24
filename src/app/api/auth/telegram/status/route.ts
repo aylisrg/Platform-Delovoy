@@ -22,6 +22,7 @@ import { SignJWT } from "jose";
 import crypto from "crypto";
 import { apiResponse, apiError } from "@/lib/api-response";
 import { hashIp } from "@/lib/audit";
+import { getClientIp } from "@/lib/client-ip";
 import {
   ONE_TIME_CODE_TTL_SECONDS,
   checkStatusRateLimit,
@@ -41,9 +42,7 @@ export async function GET(request: NextRequest) {
     return apiError("INVALID_TOKEN", "Некорректный токен", 400);
   }
 
-  const ip =
-    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown";
-  const ipHash = hashIp(ip);
+  const ipHash = hashIp(getClientIp(request));
 
   const rl = await checkStatusRateLimit(token, ipHash);
   if (!rl.allowed) {

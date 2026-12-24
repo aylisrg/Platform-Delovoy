@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/db";
-import type { Chat, ChatKind, ChatMessage, Prisma } from "@prisma/client";
-import { canStartDirect } from "./eligibility";
+import { Prisma, type Chat, type ChatKind, type ChatMessage } from "@prisma/client";
+import { getStaffChatKinds, isServiceChatKind, type ServiceChatKind } from "./access";
+import { canStartDirect, listConnectedUserIds } from "./eligibility";
 import type {
   EligibilityResult,
   ListChatsResult,
@@ -10,7 +11,7 @@ import type {
   PublicParticipant,
   SendMessageResult,
 } from "./types";
-import { broadcastToParticipant, broadcastToChat } from "@/lib/user-events";
+import { broadcastToParticipant, broadcastToChat, broadcastToStaffChats } from "@/lib/user-events";
 import { broadcastAdminEvent } from "@/lib/admin-events";
 import { isOnline } from "@/lib/realtime/presence";
 import { dispatch } from "@/modules/notifications/dispatch/dispatcher";
@@ -120,7 +121,8 @@ async function _getOrCreateTopicChat(
     where: {
       kind,
       archivedAt: null,
-      participants: { some: { userId, leftAt: null } },
+      // role: сотрудник, ответивший в чужом обращении, — не его автор.
+      participants: { some: { userId, leftAt: null, role: "MEMBER" } },
     },
     include: {
       participants: { where: { leftAt: null }, select: participantSelect },
@@ -244,33 +246,86 @@ export async function leaveChat(chatId: string, userId: string): Promise<void> {
 
 // ── listing ───────────────────────────────────────────────────────────────
 
+const SERVICE_KINDS: ServiceChatKind[] = ["SUPPORT", "TOPIC_BOOKINGS", "TOPIC_CONTRACTS"];
+
+/** То же правило, что isChatVisible, но условием для выборки списка. */
+function visibleChatsWhere(userId: string, staffKinds: ServiceChatKind[]): Prisma.ChatWhereInput {
+  return {
+    OR: [
+      { participants: { some: { userId, leftAt: null, role: "MEMBER" } } },
+      { kind: { notIn: SERVICE_KINDS }, participants: { some: { userId, leftAt: null } } },
+      ...(staffKinds.length > 0 ? [{ kind: { in: staffKinds } }] : []),
+    ],
+  };
+}
+
+function searchChatsWhere(search: string): Prisma.ChatWhereInput {
+  const contains = { contains: search, mode: "insensitive" as const };
+  return {
+    OR: [
+      { title: contains },
+      { participants: { some: { leftAt: null, user: { name: contains } } } },
+    ],
+  };
+}
+
+/** Непрочитанное своё либо обращение, на которое этот сотрудник ещё не отвечал. */
+function unreadChatsWhere(userId: string): Prisma.ChatWhereInput {
+  return {
+    OR: [
+      { participants: { some: { userId, leftAt: null, unreadCount: { gt: 0 } } } },
+      { participants: { none: { userId, leftAt: null } } },
+    ],
+  };
+}
+
+type ChatFilters = { search?: string; cursor?: string; kind?: ChatKind };
+
+function chatFiltersWhere(opts: ChatFilters): Prisma.ChatWhereInput[] {
+  return [
+    ...(opts.kind ? [{ kind: opts.kind }] : []),
+    ...(opts.search ? [searchChatsWhere(opts.search)] : []),
+    ...(opts.cursor ? [{ lastMessageAt: { lt: new Date(opts.cursor) } }] : []),
+  ];
+}
+
+const chatListInclude = {
+  participants: {
+    where: { leftAt: null },
+    select: participantSelect,
+  },
+  messages: {
+    orderBy: { createdAt: "desc" },
+    take: 1,
+    select: messageWithSenderSelect,
+  },
+} satisfies Prisma.ChatInclude;
+
+// Postgres при DESC ставит NULL первыми: пустой чат висел бы над перепиской, а
+// его null-курсор обрывал бы подгрузку следующих страниц.
+const newestFirst = { lastMessageAt: { sort: "desc", nulls: "last" } } satisfies Prisma.ChatOrderByWithRelationInput;
+
+function nextChatCursor(chats: { lastMessageAt: Date | null }[], hasMore: boolean): string | null {
+  return hasMore ? (chats[chats.length - 1]?.lastMessageAt?.toISOString() ?? null) : null;
+}
+
 export async function listChatsForUser(
   userId: string,
-  opts: { search?: string; cursor?: string; kind?: ChatKind } = {},
+  opts: ChatFilters & { hasUnread?: boolean; staffKinds?: ServiceChatKind[] } = {},
 ): Promise<ListChatsResult> {
   const limit = 30;
-  const where: Prisma.ChatWhereInput = {
-    archivedAt: null,
-    participants: { some: { userId, leftAt: null } },
-    ...(opts.kind ? { kind: opts.kind } : {}),
-    ...(opts.cursor ? { lastMessageAt: { lt: new Date(opts.cursor) } } : {}),
-  };
-
   const chats = await prisma.chat.findMany({
-    where,
-    orderBy: { lastMessageAt: "desc" },
-    take: limit + 1,
-    include: {
-      participants: {
-        where: { leftAt: null },
-        select: participantSelect,
-      },
-      messages: {
-        orderBy: { createdAt: "desc" },
-        take: 1,
-        select: messageWithSenderSelect,
-      },
+    where: {
+      archivedAt: null,
+      AND: [
+        visibleChatsWhere(userId, opts.staffKinds ?? []),
+        ...(opts.hasUnread ? [unreadChatsWhere(userId)] : []),
+        ...chatFiltersWhere(opts),
+      ],
     },
+    orderBy: newestFirst,
+    take: limit + 1,
+    include: chatListInclude,
   });
 
   const hasMore = chats.length > limit;
@@ -278,55 +333,43 @@ export async function listChatsForUser(
 
   const publicChats: PublicChat[] = chats.map((c) => {
     const myParticipant = c.participants.find((p) => p.userId === userId);
+    const last = c.messages[0];
+    // Сотрудник ещё не участник обращения, и счётчика у него нет: помечаем
+    // чат, пока последним писал клиент, иначе новое обращение не отличить.
+    const waitsForStaff = c.participants.some(
+      (p) => p.userId === last?.senderUserId && p.role === "MEMBER",
+    );
     return {
       ..._toPublicChat(c),
-      unreadCount: myParticipant?.unreadCount ?? 0,
-      lastMessage: c.messages[0] ? toPublicMessage(c.messages[0]) : null,
+      unreadCount: myParticipant?.unreadCount ?? (waitsForStaff ? 1 : 0),
+      lastMessage: last ? toPublicMessage(last) : null,
     };
   });
 
-  return {
-    chats: publicChats,
-    nextCursor: hasMore && chats[chats.length - 1]?.lastMessageAt
-      ? chats[chats.length - 1].lastMessageAt!.toISOString()
-      : null,
-  };
+  return { chats: publicChats, nextCursor: nextChatCursor(chats, hasMore) };
 }
 
-export async function listChatsForAdmin(opts: {
-  cursor?: string;
-  search?: string;
-  kind?: ChatKind;
-  hasUnread?: boolean;
-  userId?: string;
-} = {}): Promise<ListChatsResult> {
+export async function listChatsForAdmin(
+  opts: ChatFilters & {
+    hasUnread?: boolean;
+    userId?: string;
+    /** Чьими глазами смотрим; без него — все чаты (только для суперадмина). */
+    viewer?: { userId: string; staffKinds: ServiceChatKind[] };
+  } = {},
+): Promise<ListChatsResult> {
   const limit = 50;
-  const where: Prisma.ChatWhereInput = {
-    ...(opts.kind ? { kind: opts.kind } : {}),
-    ...(opts.userId
-      ? { participants: { some: { userId: opts.userId, leftAt: null } } }
-      : {}),
-    ...(opts.hasUnread
-      ? { participants: { some: { unreadCount: { gt: 0 } } } }
-      : {}),
-    ...(opts.cursor ? { lastMessageAt: { lt: new Date(opts.cursor) } } : {}),
-  };
-
   const chats = await prisma.chat.findMany({
-    where,
-    orderBy: { lastMessageAt: "desc" },
-    take: limit + 1,
-    include: {
-      participants: {
-        where: { leftAt: null },
-        select: participantSelect,
-      },
-      messages: {
-        orderBy: { createdAt: "desc" },
-        take: 1,
-        select: messageWithSenderSelect,
-      },
+    where: {
+      AND: [
+        ...(opts.viewer ? [visibleChatsWhere(opts.viewer.userId, opts.viewer.staffKinds)] : []),
+        ...(opts.userId ? [{ participants: { some: { userId: opts.userId, leftAt: null } } }] : []),
+        ...(opts.hasUnread ? [{ participants: { some: { unreadCount: { gt: 0 } } } }] : []),
+        ...chatFiltersWhere(opts),
+      ],
     },
+    orderBy: newestFirst,
+    take: limit + 1,
+    include: chatListInclude,
   });
 
   const hasMore = chats.length > limit;
@@ -338,39 +381,60 @@ export async function listChatsForAdmin(opts: {
       unreadCount: c.participants.reduce((sum, p) => sum + p.unreadCount, 0),
       lastMessage: c.messages[0] ? toPublicMessage(c.messages[0]) : null,
     })),
-    nextCursor: hasMore && chats[chats.length - 1]?.lastMessageAt
-      ? chats[chats.length - 1].lastMessageAt!.toISOString()
-      : null,
+    nextCursor: nextChatCursor(chats, hasMore),
   };
 }
 
 // ── messages ──────────────────────────────────────────────────────────────
 
-export async function sendMessage(opts: {
+type SendMessageInput = {
   chatId: string;
   senderUserId: string;
   body: string;
   clientId?: string;
   senderIsAdmin?: boolean;
-}): Promise<SendMessageResult> {
-  const { chatId, senderUserId, body, clientId, senderIsAdmin } = opts;
+};
+
+export async function sendMessage(opts: SendMessageInput): Promise<SendMessageResult> {
+  const { chatId, senderUserId, clientId } = opts;
 
   // Idempotency: return existing message if clientId already used in this chat.
-  if (clientId) {
-    const existing = await prisma.chatMessage.findUnique({
-      where: { chatId_clientId: { chatId, clientId } },
-      select: messageWithSenderSelect,
-    });
-    if (existing) {
-      const chat = await prisma.chat.findUniqueOrThrow({
-        where: { id: chatId },
-        select: { id: true, lastMessageAt: true },
-      });
-      return { message: toPublicMessage(existing), chat };
-    }
-  }
+  const existing = clientId ? await findSentMessage(chatId, clientId) : null;
+  if (existing) return existing;
 
-  const result = await prisma.$transaction(async (tx) => {
+  const result = await createMessage(opts).catch(async (err: unknown) => {
+    // Повтор из outbox пришёл одновременно с оригиналом: сообщение уже есть.
+    const duplicate =
+      clientId && err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002"
+        ? await findSentMessage(chatId, clientId)
+        : null;
+    if (!duplicate) throw err;
+    return { ...duplicate, duplicate: true };
+  });
+  if ("duplicate" in result) return { message: result.message, chat: result.chat };
+
+  // Fan-out realtime events + push to offline recipients (fire-and-forget).
+  _fanOut(chatId, result.message, senderUserId).catch(() => {});
+
+  return result;
+}
+
+async function findSentMessage(chatId: string, clientId: string): Promise<SendMessageResult | null> {
+  const message = await prisma.chatMessage.findUnique({
+    where: { chatId_clientId: { chatId, clientId } },
+    select: messageWithSenderSelect,
+  });
+  if (!message) return null;
+  const chat = await prisma.chat.findUniqueOrThrow({
+    where: { id: chatId },
+    select: { id: true, lastMessageAt: true },
+  });
+  return { message: toPublicMessage(message), chat };
+}
+
+async function createMessage(opts: SendMessageInput): Promise<SendMessageResult> {
+  const { chatId, senderUserId, body, clientId, senderIsAdmin } = opts;
+  return prisma.$transaction(async (tx) => {
     // Create message.
     const msg = await tx.chatMessage.create({
       data: {
@@ -410,11 +474,6 @@ export async function sendMessage(opts: {
 
     return { message: toPublicMessage(msg), chat: { id: updatedChat.id, lastMessageAt: updatedChat.lastMessageAt } };
   });
-
-  // Fan-out realtime events + push to offline recipients (fire-and-forget).
-  _fanOut(chatId, result.message, senderUserId, senderIsAdmin).catch(() => {});
-
-  return result;
 }
 
 export async function listMessages(
@@ -457,7 +516,9 @@ export async function editMessage(
     data: { body: body.trim(), editedAt: new Date() },
     select: messageWithSenderSelect,
   });
-  return toPublicMessage(msg);
+  const message = toPublicMessage(msg);
+  broadcastToChat(chatId, { type: "message.edited", chatId, message });
+  return message;
 }
 
 export async function softDeleteMessage(chatId: string, messageId: string): Promise<void> {
@@ -465,6 +526,7 @@ export async function softDeleteMessage(chatId: string, messageId: string): Prom
     where: { id: messageId, chatId },
     data: { deletedAt: new Date() },
   });
+  broadcastToChat(chatId, { type: "message.deleted", chatId, messageId });
 }
 
 // ── read receipts ─────────────────────────────────────────────────────────
@@ -523,33 +585,31 @@ export async function searchUsers(
   q: string,
   limit: number,
   forUserId: string,
-  isAdmin: boolean,
+  isStaff: boolean,
 ): Promise<{ id: string; name: string | null; image: string | null }[]> {
-  const users = await prisma.user.findMany({
-    where: {
-      id: { not: forUserId },
-      OR: [
-        { name: { contains: q, mode: "insensitive" } },
-        { email: { contains: q, mode: "insensitive" } },
-        ...(isAdmin ? [{ phone: { contains: q, mode: "insensitive" as const } }] : []),
-      ],
-    },
-    take: isAdmin ? limit : limit * 3,
-    select: { id: true, name: true, image: true },
-  });
+  const contains = { contains: q, mode: "insensitive" as const };
+  const select = { id: true, name: true, image: true };
 
-  // For non-admin: filter to only eligible users.
-  if (!isAdmin) {
-    const eligible: typeof users = [];
-    for (const u of users) {
-      const result = await canStartDirect(forUserId, u.id);
-      if (result.ok) eligible.push(u);
-      if (eligible.length >= limit) break;
-    }
-    return eligible;
+  if (isStaff) {
+    return prisma.user.findMany({
+      where: {
+        id: { not: forUserId },
+        OR: [{ name: contains }, { email: contains }, { phone: contains }],
+      },
+      take: limit,
+      select,
+    });
   }
 
-  return users.slice(0, limit);
+  // Гость ищет только среди своих связей и только по имени: поиск по куску
+  // чужого email позволял бы угадывать контакты.
+  const connected = await listConnectedUserIds(forUserId);
+  if (connected.length === 0) return [];
+  return prisma.user.findMany({
+    where: { id: { in: connected, not: forUserId }, name: contains },
+    take: limit,
+    select,
+  });
 }
 
 // ── internal helpers ───────────────────────────────────────────────────────
@@ -560,7 +620,6 @@ async function _fanOut(
   chatId: string,
   message: PublicMessage,
   senderUserId: string,
-  senderIsAdmin?: boolean,
 ): Promise<void> {
   const chat = await prisma.chat.findUnique({
     where: { id: chatId },
@@ -573,52 +632,65 @@ async function _fanOut(
   });
   if (!chat) return;
 
-  const recipients = chat.participants.filter((p) => p.userId !== senderUserId);
-  const realtimeEvent = {
-    type: "message.created",
-    chatId,
-    message,
-  };
+  const realtimeEvent = { type: "message.created", chatId, message };
+  const serviceKind = isServiceChatKind(chat.kind) ? chat.kind : null;
 
-  // Broadcast via SSE / admin events + conditionally push.
-  for (const recipient of recipients) {
-    broadcastToParticipant(recipient.userId, realtimeEvent);
+  // Отправителю тоже: другие его вкладки и список чатов узнают о сообщении.
+  for (const participant of chat.participants) {
+    // Сотрудники получают обращения по каналу раздела (ниже), а не лично:
+    // снятый раздел должен отключать и уже отвечавших.
+    if (serviceKind && participant.role === "ADMIN") continue;
+    broadcastToParticipant(participant.userId, realtimeEvent);
+  }
 
-    // Notify admin channel so /admin/messenger SSE clients see the new message.
-    if (!senderIsAdmin) {
+  if (serviceKind) {
+    broadcastToStaffChats(serviceKind, realtimeEvent);
+
+    // Колокольчик админки — ровно один раз и вне цикла по получателям: в новом
+    // обращении других участников ещё нет. Текст не кладём: колокольчик видят
+    // все с разделом «Мессенджер», а обращение — только сотрудники его темы.
+    const sender = chat.participants.find((p) => p.userId === senderUserId);
+    if (sender?.role === "MEMBER") {
       broadcastAdminEvent({
         id: message.id,
         type: "messenger.message.created",
         moduleSlug: "messenger",
         entityId: chatId,
         title: `Сообщение от ${message.senderName ?? "пользователя"}`,
-        body: message.deletedAt ? "(сообщение удалено)" : message.body.slice(0, 120),
+        body: "Откройте «Мессенджер», чтобы прочитать и ответить",
         timestamp: message.createdAt.toISOString(),
       });
     }
+  }
 
-    // Push to offline recipients (skip if muted).
-    const isMuted = recipient.mutedUntil && recipient.mutedUntil > new Date();
-    const online = await isOnline(recipient.userId);
-    if (!online && !isMuted) {
-      const isAdminRecipient = recipient.role === "ADMIN";
-      const url = isAdminRecipient
-        ? `/admin/messenger/${chatId}`
-        : `/webapp/messenger/${chatId}`;
-
-      await dispatch({
-        userId: recipient.userId,
-        eventType: "messenger.message.received",
-        entityType: "chat",
-        entityId: chatId,
-        payload: {
-          title: message.senderName ?? "Новое сообщение",
-          body: message.deletedAt ? "(сообщение удалено)" : message.body.slice(0, 200),
-          actions: [{ label: "Открыть", url }],
-          metadata: { url, tag: `chat-${chatId}`, icon: "/icons/webapp-192.png" },
-        },
-      }).catch(() => {});
+  // Push to offline recipients (skip if muted).
+  const now = new Date();
+  for (const recipient of chat.participants) {
+    if (recipient.userId === senderUserId) continue;
+    if (recipient.mutedUntil && recipient.mutedUntil > now) continue;
+    if (await isOnline(recipient.userId)) continue;
+    // Сотрудник когда-то отвечал, но раздел с него уже сняли.
+    if (serviceKind && recipient.role === "ADMIN") {
+      const kinds = await getStaffChatKinds(recipient.userId);
+      if (!kinds.includes(serviceKind)) continue;
     }
+
+    const url = recipient.role === "ADMIN"
+      ? `/admin/messenger/${chatId}`
+      : `/webapp/messenger/${chatId}`;
+
+    await dispatch({
+      userId: recipient.userId,
+      eventType: "messenger.message.received",
+      entityType: "chat",
+      entityId: chatId,
+      payload: {
+        title: message.senderName ?? "Новое сообщение",
+        body: message.deletedAt ? "(сообщение удалено)" : message.body.slice(0, 200),
+        actions: [{ label: "Открыть", url }],
+        metadata: { url, tag: `chat-${chatId}`, icon: "/icons/webapp-192.png" },
+      },
+    }).catch(() => {});
   }
 }
 

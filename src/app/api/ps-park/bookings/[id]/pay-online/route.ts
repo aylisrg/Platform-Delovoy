@@ -5,6 +5,7 @@ import { prisma } from "@/lib/db";
 import { hasRole } from "@/lib/permissions";
 import { logAudit } from "@/lib/logger";
 import { getBooking, getBookingBill, PSBookingError } from "@/modules/ps-park/service";
+import { findLiveBookingPayment } from "@/modules/booking/live-payment";
 import { createOnlinePayment } from "@/modules/payments/service";
 import { PaymentError } from "@/modules/payments/types";
 
@@ -13,6 +14,7 @@ import { PaymentError } from "@/modules/payments/types";
  * остаток счёта сессии (третий способ оплаты рядом с наличными/картой/
  * абонементом). Менеджер показывает ссылку/QR гостю; после оплаты вебхук
  * зачисляет сумму в metadata.onlinePaidAmount, и гейт завершения её учитывает.
+ * Повторный запрос возвращает прежнюю ссылку, пока она действует.
  */
 export async function POST(
   _request: NextRequest,
@@ -47,6 +49,18 @@ export async function POST(
     ) / 100;
     if (remaining <= 0) {
       return apiError("NOTHING_TO_PAY", "Счёт уже оплачен", 409);
+    }
+
+    // Счёт идущей сессии растёт, поэтому сумма прежней ссылки может быть меньше
+    // остатка: после её оплаты доплату выставят отдельно. Две живые ссылки
+    // сразу позволили бы гостю оплатить одни и те же часы дважды.
+    const live = await findLiveBookingPayment(booking.id, { lte: remaining });
+    if (live) {
+      return apiResponse({
+        paymentId: live.id,
+        confirmationUrl: live.confirmationUrl,
+        amount: live.amount,
+      });
     }
 
     const resource = await prisma.resource.findUnique({

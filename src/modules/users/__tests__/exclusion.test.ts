@@ -7,7 +7,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
  * Writes are only possible through `tx` (the interactive transaction): the
  * global prisma mock has no write methods at all, so a write outside the
  * transaction would throw. `tx` has no client-side models (channels, bookings,
- * orders, subscriptions, tasks, chats) — touching them would throw too.
+ * orders, subscriptions, tasks) — touching them would throw too.
  */
 
 const { tx, mockPrisma, mockBump, mockPublish, mockEnsure } = vi.hoisted(() => {
@@ -20,6 +20,7 @@ const { tx, mockPrisma, mockBump, mockPublish, mockEnsure } = vi.hoisted(() => {
     moduleNotificationRecipient: { findMany: vi.fn(), deleteMany: vi.fn() },
     notificationEventPreference: { findMany: vi.fn(), deleteMany: vi.fn() },
     notificationPreference: { updateMany: vi.fn() },
+    chatParticipant: { updateMany: vi.fn() },
   };
   const mockPrisma = {
     $transaction: vi.fn(),
@@ -112,6 +113,7 @@ function expectNoWrites() {
   expect(tx.moduleNotificationRecipient.deleteMany).not.toHaveBeenCalled();
   expect(tx.notificationEventPreference.deleteMany).not.toHaveBeenCalled();
   expect(tx.notificationPreference.updateMany).not.toHaveBeenCalled();
+  expect(tx.chatParticipant.updateMany).not.toHaveBeenCalled();
   expect(tx.auditLog.create).not.toHaveBeenCalled();
   expect(mockPublish).not.toHaveBeenCalled();
 }
@@ -182,6 +184,23 @@ describe("excludeFromTeam — контрольный набор QA A1", () => {
     expect(tx.notificationPreference.updateMany).toHaveBeenCalledWith({
       where: { userId: "mgr-1" },
       data: { notifyReleases: false },
+    });
+  });
+
+  it("закрывает служебные чаты и группы, но не собственные обращения и личные чаты", async () => {
+    await excludeFromTeam("mgr-1", "sa-1", { via: "exclude" });
+
+    expect(tx.chatParticipant.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.chatParticipant.updateMany).toHaveBeenCalledWith({
+      where: {
+        userId: "mgr-1",
+        leftAt: null,
+        OR: [
+          { role: "ADMIN", chat: { kind: { in: ["SUPPORT", "TOPIC_BOOKINGS", "TOPIC_CONTRACTS"] } } },
+          { chat: { kind: "GROUP" } },
+        ],
+      },
+      data: { leftAt: expect.any(Date) },
     });
   });
 

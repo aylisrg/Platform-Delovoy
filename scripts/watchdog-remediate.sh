@@ -10,7 +10,7 @@
 # через timeweb-manage.yml (action=server-reboot).
 set -uo pipefail
 
-COMPOSE_DIR="/opt/delovoy-park"
+COMPOSE_DIR="${COMPOSE_DIR:-/opt/delovoy-park}"
 PUBLIC_HEALTH="https://delovoy-park.ru/api/health"
 # Blue-green (scripts/deploy-bluegreen.sh): активный слот задаёт порт и имя
 # контейнера приложения. Без файла ACTIVE_SLOT — классический слот a (3000).
@@ -26,6 +26,8 @@ else
 fi
 # Если контейнер app моложе этого порога — вероятно, идёт деплой; рестарты пропускаем.
 DEPLOY_GRACE_SECONDS=300
+# Разовая команда деплоя (migrate deploy) дольше не живёт; старше — брошенная.
+ONEOFF_GRACE_SECONDS=900
 
 SUDO=""
 [ "$(id -u)" != "0" ] && SUDO="sudo"
@@ -82,18 +84,26 @@ echo "=== Kernel OOM events (last 20) ==="
 $SUDO dmesg -T 2>/dev/null | grep -iE "out of memory|oom-kill|killed process" | tail -20 || echo "none"
 
 echo ""
-echo "=== App logs (last 40) ==="
-docker logs --tail 40 "$APP_CONTAINER" 2>&1 | tail -40 || echo "no app container"
+echo "=== App logs (last 40, masked) ==="
+# Отчёт попадает в публичный лог Actions и в Telegram.
+docker logs --tail 40 "$APP_CONTAINER" 2>&1 | sh "$COMPOSE_DIR/scripts/mask-logs.sh"
 
 echo ""
 echo "===== REMEDIATION ====="
 
 # T0: снять зомби-контейнеры от `docker compose run` — полные копии приложения,
 # держащие память (см. инцидент 2026-07-06).
-LEFTOVERS=$(docker ps -a --filter "name=-run-" --format '{{.Names}}' || true)
+# Молодые не трогаем: так же называется контейнер идущей миграции или сида.
+LEFTOVERS=""
+for C in $(docker ps -a --filter "name=-run-" --format '{{.Names}}' || true); do
+  CREATED=$(docker inspect "$C" --format '{{.Created}}' 2>/dev/null) || continue
+  CREATED_EPOCH=$(date -d "$CREATED" +%s 2>/dev/null) || continue
+  [ $(( $(date +%s) - CREATED_EPOCH )) -ge "$ONEOFF_GRACE_SECONDS" ] && LEFTOVERS="$LEFTOVERS$C "
+done
 if [ -n "$LEFTOVERS" ]; then
   echo "T0: removing leftover compose-run containers: $LEFTOVERS"
-  echo "$LEFTOVERS" | xargs -r docker rm -f || true
+  # shellcheck disable=SC2086 — имена контейнеров, разбиение по словам намеренное.
+  docker rm -f $LEFTOVERS || true
 else
   echo "T0: no leftover containers"
 fi

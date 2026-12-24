@@ -3,10 +3,13 @@ import { Badge } from "@/components/ui/badge";
 import { listResources } from "@/modules/gazebos/service";
 import { ResourceEditor } from "@/components/admin/gazebos/resource-editor";
 import { ResourceCreator } from "@/components/admin/gazebos/resource-creator";
+import { requireAdminSectionPage } from "@/lib/require-admin-section-page";
 
 export const dynamic = "force-dynamic";
 
 export default async function GazebosResourcesPage() {
+  await requireAdminSectionPage("gazebos");
+
   // activeOnly=false — админ видит и отключённые ресурсы (бейдж «Отключена»),
   // но не мягко удалённые: listResources() всегда фильтрует deletedAt (#675).
   const resources = await listResources(false);

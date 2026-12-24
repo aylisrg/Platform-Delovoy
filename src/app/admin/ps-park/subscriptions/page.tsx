@@ -1,14 +1,10 @@
-import { redirect } from "next/navigation";
-import { auth } from "@/lib/auth";
-import { hasRole } from "@/lib/permissions";
+import { requireAdminSectionPage } from "@/lib/require-admin-section-page";
 import { SubscriptionsList } from "@/components/admin/subscriptions/subscriptions-list";
 
 export const dynamic = "force-dynamic";
 
 export default async function SubscriptionsPage() {
-  const session = await auth();
-  if (!session?.user?.id) redirect("/auth/signin");
-  if (!hasRole(session.user, "MANAGER")) redirect("/admin/forbidden");
+  await requireAdminSectionPage("ps-park");
 
   return (
     <div className="p-6 space-y-6">

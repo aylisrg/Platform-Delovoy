@@ -1,8 +1,9 @@
 import { redirect } from "next/navigation";
 import { AdminHeader } from "@/components/admin/header";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
-import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
+import { moscowDayRange } from "@/lib/moscow-day-range";
+import { requireAdminSectionPage } from "@/lib/require-admin-section-page";
 
 export const dynamic = "force-dynamic";
 
@@ -19,8 +20,7 @@ type SearchParams = Promise<{
 type Props = { searchParams: SearchParams };
 
 export default async function DeletionsPage({ searchParams }: Props) {
-  const session = await auth();
-  if (!session?.user?.id) redirect("/auth/signin?callbackUrl=/admin/architect/deletions");
+  const session = await requireAdminSectionPage("architect");
   // Only SUPERADMIN and ADMIN can see the journal — ADMIN has read-only visibility
   // for transparency (so ADMIN can see what SUPERADMIN removed). USER/MANAGER are forbidden.
   if (session.user.role !== "SUPERADMIN" && session.user.role !== "ADMIN") {
@@ -40,12 +40,11 @@ export default async function DeletionsPage({ searchParams }: Props) {
   // we deliberately allow filtering by any userId here. The page itself
   // is already gated to ADMIN+SUPERADMIN above.
   if (sp.userId) where.userId = sp.userId;
-  if (sp.dateFrom || sp.dateTo) {
-    where.createdAt = {
-      ...(sp.dateFrom ? { gte: new Date(sp.dateFrom) } : {}),
-      ...(sp.dateTo ? { lte: new Date(sp.dateTo) } : {}),
-    };
-  }
+  // Дату из адреса могли исказить руками — тогда просто не фильтруем.
+  const day = (value?: string) => (value && !Number.isNaN(Date.parse(`${value}T00:00:00Z`)) ? value : undefined);
+  const dateFrom = day(sp.dateFrom);
+  const dateTo = day(sp.dateTo);
+  if (dateFrom || dateTo) where.createdAt = moscowDayRange(dateFrom, dateTo);
 
   let rows: Awaited<ReturnType<typeof prisma.deletionLog.findMany>> = [];
   let total = 0;

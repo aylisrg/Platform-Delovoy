@@ -307,6 +307,7 @@ export default async function CafeManagerPage({
                         <OrderActions
                           orderId={order.id}
                           currentStatus={order.status}
+                          paidOnline={Boolean(order.paidAt)}
                         />
                       </div>
                     </article>

@@ -13,6 +13,12 @@ export function ActiveSessionsPanel({
   initialSessions,
 }: ActiveSessionsPanelProps) {
   const [sessions, setSessions] = useState(initialSessions);
+  // router.refresh() приносит новый список в пропсах — useState его не заметит.
+  const [shownInitial, setShownInitial] = useState(initialSessions);
+  if (shownInitial !== initialSessions) {
+    setShownInitial(initialSessions);
+    setSessions(initialSessions);
+  }
   const alertedRef = useRef<Set<string>>(new Set());
 
   const checkSessionAlerts = useCallback((sessionList: ActiveSession[]) => {

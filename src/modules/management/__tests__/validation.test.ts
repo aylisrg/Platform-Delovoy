@@ -139,6 +139,11 @@ describe("updateRecurringExpenseSchema", () => {
     expect(result.success).toBe(true);
   });
 
+  it("null очищает описание и ссылку", () => {
+    const result = updateRecurringExpenseSchema.safeParse({ description: null, serviceUrl: null });
+    expect(result.data).toEqual({ description: null, serviceUrl: null });
+  });
+
   it("rejects invalid amount", () => {
     const result = updateRecurringExpenseSchema.safeParse({ amount: -1 });
     expect(result.success).toBe(false);

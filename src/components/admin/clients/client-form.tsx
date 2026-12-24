@@ -70,13 +70,25 @@ export function ClientForm({ mode, initial, onSuccess, onCancel }: Props) {
 
     setSubmitting(true);
     try {
-      const body: Record<string, string | null> = {
+      const fields = {
         name: name.trim() || null,
         email: email.trim() || null,
         birthday: birthday || null,
         notes: notes.trim() || null,
       };
-      if (!isEdit) body.phone = phone.trim();
+      const before = {
+        name: initial?.name || null,
+        email: initial?.email || null,
+        birthday: initial?.birthday?.slice(0, 10) || null,
+        notes: initial?.notes || null,
+      };
+      // При правке шлём только изменённое: иначе форма, открытая давно, затирала
+      // поля, которые за это время исправил другой сотрудник.
+      const body: Record<string, string | null> = isEdit
+        ? Object.fromEntries(
+            Object.entries(fields).filter(([k, v]) => v !== before[k as keyof typeof before])
+          )
+        : { ...fields, phone: phone.trim() };
 
       const url = isEdit ? `/api/clients/${initial!.id}` : "/api/clients";
       const method = isEdit ? "PATCH" : "POST";
@@ -91,7 +103,7 @@ export function ClientForm({ mode, initial, onSuccess, onCancel }: Props) {
       if (!json.success) {
         if (json.error?.code === "CLIENT_PHONE_DUPLICATE") {
           setDuplicateId(json.error.metadata?.existingClientId ?? null);
-          setError("Гость с таким телефоном уже существует");
+          setError(json.error.message ?? "Гость с таким телефоном уже существует");
         } else {
           setError(json.error?.message ?? "Не удалось сохранить");
         }

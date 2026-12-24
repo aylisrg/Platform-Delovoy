@@ -23,6 +23,7 @@ export async function GET() {
     const notifications = await prisma.notificationLog.findMany({
       where: {
         userId: null, // admin notifications have no userId
+        recipient: { not: "scheduler" }, // служебные отметки планировщика — не уведомления
         ...(role !== "SUPERADMIN" && {
           moduleSlug: { in: sections },
         }),

@@ -10,11 +10,14 @@ import { RentalTabs } from "@/components/admin/rental/rental-tabs";
 import { TenantList } from "@/components/admin/rental/tenant-list";
 import { OfficeList } from "@/components/admin/rental/office-list";
 import { ContractList } from "@/components/admin/rental/contract-list";
+import { ExpiredContractsCard } from "@/components/admin/rental/expired-contracts-card";
 import { DealKanban } from "@/components/admin/rental/deal-kanban";
 import { auth } from "@/lib/auth";
 import { hasAdminSectionAccess } from "@/lib/permissions";
 import { forbidden } from "next/navigation";
 import { formatDate, formatDateTime } from "@/lib/format";
+import { calendarDaysUntil } from "@/modules/rental/dates";
+import { tenantScopeWhere } from "@/modules/rental/service";
 
 export const dynamic = "force-dynamic";
 
@@ -42,10 +45,11 @@ export default async function NedelovoyManagerPage() {
   if (!session?.user?.id) forbidden();
   const hasAccess = await hasAdminSectionAccess(session.user.id, "nedelovoy");
   if (!hasAccess) forbidden();
+  const isSuperadmin = session.user.role === "SUPERADMIN";
 
   const now = new Date();
   const overdueTasksCount = await prisma.managerTask.count({
-    where: { moduleSlug: "nedelovoy", status: "OPEN", type: "OVERDUE_PAYMENT" },
+    where: { parkSlug: PARK, status: "OPEN", type: "OVERDUE_PAYMENT" },
   });
   const in7Days = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
   const upcomingCount = await prisma.rentalPayment.count({
@@ -60,15 +64,15 @@ export default async function NedelovoyManagerPage() {
   });
   const in30Days = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+  const tenantScope = await tenantScopeWhere(PARK);
 
   const [
     offices,
     tenants,
     contracts,
-    allContracts,
     expiringCount,
     newThisMonth,
-    totalRevenue,
+    activeRates,
     inquiries,
     deals,
   ] = await Promise.all([
@@ -86,11 +90,11 @@ export default async function NedelovoyManagerPage() {
     prisma.tenant.findMany({
       where: {
         isDeleted: false,
-        contracts: { some: { parkSlug: PARK } },
+        ...tenantScope,
       },
       orderBy: { companyName: "asc" },
       include: {
-        _count: { select: { contracts: true } },
+        _count: { select: { contracts: { where: { parkSlug: PARK } } } },
         contracts: {
           where: { parkSlug: PARK },
           include: {
@@ -116,10 +120,6 @@ export default async function NedelovoyManagerPage() {
         office: { select: { number: true, floor: true, building: true } },
       },
       orderBy: { createdAt: "desc" },
-    }),
-    prisma.rentalContract.findMany({
-      where: { parkSlug: PARK, status: { in: ["ACTIVE", "EXPIRING"] } },
-      select: { monthlyRate: true },
     }),
     prisma.rentalContract.count({
       where: {
@@ -160,20 +160,20 @@ export default async function NedelovoyManagerPage() {
   ]);
 
   const newInquiries = inquiries.filter((i) => !i.isRead).length;
-  const monthlyRevenue = totalRevenue.reduce((sum, c) => sum + Number(c.monthlyRate), 0);
-  const activeContracts = allContracts.length;
+  const monthlyRevenue = activeRates.reduce((sum, c) => sum + Number(c.monthlyRate), 0);
+  const activeContracts = activeRates.length;
   const occupiedOffices = offices.filter((o) => o.status === "OCCUPIED").length;
 
   const contractsForUI = contracts.map((c) => {
     let status = c.status;
     if (status === "ACTIVE" || status === "EXPIRING") {
-      const endDate = new Date(c.endDate);
-      if (endDate < now) status = "EXPIRED";
-      else if (endDate < in30Days) status = "EXPIRING";
+      if (calendarDaysUntil(c.endDate, now) < 0) status = "EXPIRED";
+      else if (c.endDate < in30Days) status = "EXPIRING";
     }
     return {
       ...c,
       status,
+      dbStatus: c.status,
       startDate: c.startDate.toISOString(),
       endDate: c.endDate.toISOString(),
       pricePerSqm: c.pricePerSqm ? Number(c.pricePerSqm) : null,
@@ -192,6 +192,10 @@ export default async function NedelovoyManagerPage() {
     s.total++;
     if (o.status === "OCCUPIED") s.occupied++;
   }
+
+  const expiredButOccupied = contractsForUI
+    .filter((c) => c.status === "EXPIRED" && c.dbStatus !== "EXPIRED")
+    .sort((a, b) => a.endDate.localeCompare(b.endDate));
 
   const expiringContracts = contractsForUI
     .filter((c) => c.status === "EXPIRING")
@@ -331,6 +335,12 @@ export default async function NedelovoyManagerPage() {
                   </CardContent>
                 </Card>
 
+                <ExpiredContractsCard
+                  contracts={expiredButOccupied}
+                  apiBase="/api/nedelovoy"
+                  canTerminate={isSuperadmin}
+                />
+
                 {expiringContracts.length > 0 && (
                   <Card className="border-amber-200">
                     <CardHeader className="bg-amber-50/50">
@@ -453,6 +463,7 @@ export default async function NedelovoyManagerPage() {
                                     inquiryId={inq.id}
                                     currentStatus={inq.status}
                                     isRead={inq.isRead}
+                                    apiBase="/api/nedelovoy"
                                   />
                                 </td>
                               </tr>
@@ -508,6 +519,7 @@ export default async function NedelovoyManagerPage() {
 
             pipeline: (
               <DealKanban
+                apiBase="/api/nedelovoy"
                 now={now.getTime()}
                 initialDeals={deals.map((d) => ({
                   ...d,
@@ -548,6 +560,7 @@ export default async function NedelovoyManagerPage() {
                 </CardHeader>
                 <CardContent>
                   <TenantList
+                    apiBase="/api/nedelovoy"
                     tenants={tenants.map((t) => ({
                       ...t,
                       phonesExtra: t.phonesExtra as string[] | null,
@@ -585,6 +598,7 @@ export default async function NedelovoyManagerPage() {
                 </CardHeader>
                 <CardContent>
                   <OfficeList
+                    apiBase="/api/nedelovoy"
                     offices={offices.map((o) => ({
                       ...o,
                       area: Number(o.area),
@@ -606,7 +620,11 @@ export default async function NedelovoyManagerPage() {
                   </div>
                 </CardHeader>
                 <CardContent>
-                  <ContractList contracts={contractsForUI} />
+                  <ContractList
+                    contracts={contractsForUI}
+                    apiBase="/api/nedelovoy"
+                    canTerminate={isSuperadmin}
+                  />
                 </CardContent>
               </Card>
             ),

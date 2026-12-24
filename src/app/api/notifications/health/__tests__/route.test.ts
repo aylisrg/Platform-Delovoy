@@ -93,5 +93,6 @@ describe("GET /api/notifications/health", () => {
     expect(res.status).toBe(503);
     expect(body.success).toBe(false);
     expect(body.data.ok).toBe(false);
+    expect(JSON.stringify(body)).not.toContain("unexpected");
   });
 });

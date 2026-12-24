@@ -293,3 +293,18 @@ export function gazeboBookingRevenue(
   const hours = (booking.endTime.getTime() - booking.startTime.getTime()) / 3_600_000;
   return { kopeks: Math.round(100 * hours * hourlyRate), source: "hourly" as const };
 }
+
+/**
+ * Счёт брони при завершении. У самых старых броней снимка цены нет, и для них
+ * считаем «часы × ставка». Списки, карточка и сервер берут одну функцию: при
+ * разных итогах форма не пропустила бы сумму, которую требует сервер.
+ */
+export function getCheckoutTotal(
+  booking: { startTime: Date; endTime: Date; metadata?: unknown },
+  resourceRate: number | string | { toString(): string } | null | undefined
+): number {
+  const metadata = booking.metadata as { totalPrice?: string | number | null; pricePerHour?: string | number } | null | undefined;
+  if (metadata?.totalPrice !== undefined && metadata.totalPrice !== null) return Number(metadata.totalPrice);
+  const hours = Math.round(((booking.endTime.getTime() - booking.startTime.getTime()) / 3_600_000) * 10) / 10;
+  return Math.round(hours * Number(metadata?.pricePerHour ?? resourceRate ?? 0));
+}

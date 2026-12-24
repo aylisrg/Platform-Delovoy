@@ -1,10 +1,11 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { verifyMagicLinkSchema } from "@/modules/auth/validation";
 import {
   verifyMagicLink,
   generateSignInNonce,
   consumeMagicLinkCallbackUrl,
 } from "@/modules/auth/email-magic-link.service";
+import { MAGIC_LINK_BROWSER_COOKIE } from "@/modules/auth/magic-link-browser";
 import { safeCallbackUrl } from "@/lib/safe-callback-url";
 
 /**
@@ -33,7 +34,10 @@ export async function GET(request: Request) {
   const { token, email } = parsed.data;
 
   try {
-    const { userId } = await verifyMagicLink(token, email);
+    const browserNonce = new NextRequest(request.url, { headers: request.headers }).cookies.get(
+      MAGIC_LINK_BROWSER_COOKIE
+    )?.value;
+    const { userId } = await verifyMagicLink(token, email, browserNonce);
     const nonce = await generateSignInNonce(userId);
     // Адрес возврата лежал в Redis при токене (в письмо он не попадал).
     // Санитайзер прогоняем второй раз: запись в Redis и чтение из неё

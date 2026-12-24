@@ -29,6 +29,34 @@ export async function logEvent(
   }
 }
 
+export const heartbeatId = (source: EventSource): string => `heartbeat:${source}`;
+
+/**
+ * «Крон жив» — одна строка SystemEvent на источник вместо новой на каждый
+ * прогон: поминутный крон добавлял полмиллиона строк в год. `createdAt` — время
+ * последнего прогона, по нему крон ищут health-чек и ops-проверка анонса.
+ */
+export async function logHeartbeat(
+  source: EventSource,
+  message: string,
+  metadata?: Record<string, unknown>
+) {
+  const data = {
+    message,
+    metadata: metadata ? JSON.parse(JSON.stringify(metadata)) : undefined,
+    createdAt: new Date(),
+  };
+  try {
+    await prisma.systemEvent.upsert({
+      where: { id: heartbeatId(source) },
+      create: { id: heartbeatId(source), level: "INFO", source, ...data },
+      update: data,
+    });
+  } catch (error) {
+    console.error(`[INFO] [${source}] ${message}`, metadata, error);
+  }
+}
+
 /**
  * Log an audit trail entry for user actions.
  */

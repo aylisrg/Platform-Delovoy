@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { formatDate } from "@/lib/format";
 
@@ -20,25 +20,32 @@ type AnalyticsData = {
 
 type AnalyticsDashboardProps = {
   moduleSlug: string;
-  resourceLabel: string; // "Беседка" or "Стол"
+  resourcesLabel: string; // "беседки" или "столы"
 };
 
-export function AnalyticsDashboard({ moduleSlug, resourceLabel }: AnalyticsDashboardProps) {
+export function AnalyticsDashboard({ moduleSlug, resourcesLabel }: AnalyticsDashboardProps) {
   const [data, setData] = useState<AnalyticsData | null>(null);
   const [period, setPeriod] = useState<"week" | "month" | "quarter">("month");
   const [loading, setLoading] = useState(true);
-
+  const [loadError, setLoadError] = useState(false);
+  // Обновить цифры вправе только последний запрос: квартал считается дольше
+  // недели, и его поздний ответ подменял бы цифры под кнопкой «Неделя».
+  const requestSeq = useRef(0);
 
   async function loadAnalytics() {
+    const seq = ++requestSeq.current;
     setLoading(true);
+    setLoadError(false);
     try {
       const res = await fetch(`/api/${moduleSlug}/analytics?period=${period}`);
       const json = await res.json();
+      if (seq !== requestSeq.current) return;
       if (json.success) setData(json.data);
+      else setLoadError(true);
     } catch {
-      // keep old data
+      if (seq === requestSeq.current) setLoadError(true);
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) setLoading(false);
     }
   }
 
@@ -51,7 +58,12 @@ export function AnalyticsDashboard({ moduleSlug, resourceLabel }: AnalyticsDashb
   }
 
   if (!data) {
-    return <div className="py-8 text-center text-sm text-zinc-400">Не удалось загрузить данные</div>;
+    return (
+      <div role="alert" className="py-8 text-center text-sm text-zinc-400">
+        <p>Не удалось загрузить данные</p>
+        <button type="button" onClick={loadAnalytics} className="mt-2 underline">Повторить загрузку</button>
+      </div>
+    );
   }
 
   return (
@@ -73,6 +85,13 @@ export function AnalyticsDashboard({ moduleSlug, resourceLabel }: AnalyticsDashb
         ))}
         {loading && <span className="text-xs text-zinc-400 self-center animate-pulse">Обновление...</span>}
       </div>
+
+      {loadError && (
+        <div role="alert" className="mb-6 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+          <p>Не удалось обновить цифры — ниже данные за прошлый выбранный период.</p>
+          <button type="button" onClick={loadAnalytics} className="mt-2 underline">Повторить загрузку</button>
+        </div>
+      )}
 
       {/* KPI Cards */}
       <div
@@ -117,7 +136,7 @@ export function AnalyticsDashboard({ moduleSlug, resourceLabel }: AnalyticsDashb
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
         <Card>
           <CardContent className="pt-6">
-            <h3 className="text-sm font-semibold text-zinc-900 mb-3">Популярные {resourceLabel.toLowerCase()}ы</h3>
+            <h3 className="text-sm font-semibold text-zinc-900 mb-3">Популярные {resourcesLabel}</h3>
             {data.byResource.length === 0 ? (
               <p className="text-sm text-zinc-400">Нет данных</p>
             ) : (

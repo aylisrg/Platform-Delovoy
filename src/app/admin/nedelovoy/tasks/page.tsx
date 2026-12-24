@@ -15,7 +15,7 @@ export default async function NedelovoyTasksPage() {
   if (!ok) forbidden();
 
   const tasks = await prisma.managerTask.findMany({
-    where: { moduleSlug: "nedelovoy" },
+    where: { parkSlug: "nedelovoy" },
     orderBy: [{ status: "asc" }, { createdAt: "desc" }],
     take: 200,
   });
@@ -102,7 +102,7 @@ export default async function NedelovoyTasksPage() {
             </div>
           </CardHeader>
           <CardContent>
-            <ManagerTaskList tasks={enriched} />
+            <ManagerTaskList tasks={enriched} apiBase="/api/nedelovoy" />
           </CardContent>
         </Card>
       </div>

@@ -15,9 +15,6 @@ type Props = {
   onSaved: () => void;
 };
 
-const CLOSE_TIME = "23:00";
-const OPEN_TIME = "08:00";
-
 function durationHours(startHHMM: string, endHHMM: string): number {
   const [sh, sm] = startHHMM.split(":").map(Number);
   const [eh, em] = endHHMM.split(":").map(Number);
@@ -65,16 +62,25 @@ export function GazeboBookingEditForm({
   }, []);
 
   const hours = durationHours(startInput, endInput);
-  const validTime =
-    startInput >= OPEN_TIME &&
-    endInput <= CLOSE_TIME &&
-    startInput < endInput;
+  // Часы работы — в настройках модуля, их проверяет сервер. Свои «08:00–23:00»
+  // не давали сохранить бронь, если беседки открываются раньше.
+  const validTime = startInput !== "" && startInput < endInput;
   const estimate =
     appliedRate && hours > 0 ? Math.round(hours * appliedRate) : null;
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!validTime || submitting) return;
+    // Стереть контакт сервер не умеет — раньше форма молча сохраняла старый.
+    const cleared = [
+      booking.clientName && !clientName.trim() && "имя клиента",
+      booking.clientPhone && !clientPhone.trim() && "телефон",
+      typeof meta?.guestCount === "number" && !guestCount && "количество гостей",
+    ].filter(Boolean);
+    if (cleared.length > 0) {
+      setError(`Нельзя оставить пустым: ${cleared.join(", ")}`);
+      return;
+    }
     setSubmitting(true);
     setError(null);
     try {
@@ -175,8 +181,6 @@ export function GazeboBookingEditForm({
               <input
                 type="time"
                 value={startInput}
-                min={OPEN_TIME}
-                max={CLOSE_TIME}
                 onChange={(e) => setStartInput(e.target.value)}
                 className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm font-semibold focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
               />
@@ -188,8 +192,6 @@ export function GazeboBookingEditForm({
               <input
                 type="time"
                 value={endInput}
-                min={OPEN_TIME}
-                max={CLOSE_TIME}
                 onChange={(e) => setEndInput(e.target.value)}
                 className={`w-full rounded-lg border px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-1 ${
                   validTime
@@ -202,7 +204,7 @@ export function GazeboBookingEditForm({
 
           {!validTime && (
             <p className="text-xs text-red-500">
-              Проверьте время: {OPEN_TIME}–{CLOSE_TIME}, начало раньше конца.
+              Проверьте время: начало должно быть раньше конца.
             </p>
           )}
 

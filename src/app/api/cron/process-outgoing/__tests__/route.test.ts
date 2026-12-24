@@ -6,9 +6,11 @@ vi.mock("@/modules/notifications/dispatch/dispatcher", () => ({
 }));
 vi.mock("@/lib/logger", () => ({
   log: { info: vi.fn(), error: vi.fn() },
+  logHeartbeat: vi.fn(),
 }));
 
 import { processOutgoing } from "@/modules/notifications/dispatch/dispatcher";
+import { log, logHeartbeat } from "@/lib/logger";
 import { GET } from "../route";
 
 const mockedProcess = vi.mocked(processOutgoing);
@@ -61,6 +63,13 @@ describe("GET /api/cron/process-outgoing", () => {
     const body = await res.json();
     expect(mockedProcess).toHaveBeenCalledWith(100);
     expect(body.data).toMatchObject({ sent: 7, failed: 1 });
+  });
+
+  it("прогон отмечается в строке heartbeat, а не новой записью журнала", async () => {
+    await GET(makeReq("test-cron-secret"));
+    expect(logHeartbeat).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(logHeartbeat).mock.calls[0][0]).toBe("cron.processOutgoing");
+    expect(log.info).not.toHaveBeenCalled();
   });
 
   it("returns 500 when processOutgoing throws", async () => {

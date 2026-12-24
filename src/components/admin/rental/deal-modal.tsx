@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import type { DealCardData } from "./deal-card";
 import type { DealStage } from "@/modules/rental/types";
+import type { RentalApiBase } from "@/modules/rental/parks";
 
 type OfficeOption = {
   id: string;
@@ -20,6 +21,7 @@ type Props = {
   deal: DealCardData | null;
   stage?: DealStage;
   offices: OfficeOption[];
+  apiBase: RentalApiBase;
   onClose: () => void;
 };
 
@@ -55,7 +57,7 @@ function toDateInput(val: string | null | undefined): string {
   return val.slice(0, 10);
 }
 
-export function DealModal({ deal, stage, offices, onClose }: Props) {
+export function DealModal({ deal, stage, offices, apiBase, onClose }: Props) {
   const router = useRouter();
   const isEdit = !!deal;
   const [loading, setLoading] = useState(false);
@@ -106,23 +108,30 @@ export function DealModal({ deal, stage, offices, onClose }: Props) {
       source: form.source,
     };
 
-    if (form.email) payload.email = form.email;
-    if (form.companyName) payload.companyName = form.companyName;
-    if (form.desiredArea) payload.desiredArea = form.desiredArea;
-    if (form.budget) payload.budget = form.budget;
-    if (form.moveInDate) payload.moveInDate = form.moveInDate;
-    if (form.requirements) payload.requirements = form.requirements;
-    if (form.officeId) payload.officeId = form.officeId;
-    if (form.dealValue) payload.dealValue = Number(form.dealValue);
-    if (form.nextActionDate) payload.nextActionDate = form.nextActionDate;
-    if (form.nextAction) payload.nextAction = form.nextAction;
-    if (form.lostReason) payload.lostReason = form.lostReason;
-    if (form.adminNotes) payload.adminNotes = form.adminNotes;
+    const optional = {
+      email: form.email,
+      companyName: form.companyName,
+      desiredArea: form.desiredArea,
+      budget: form.budget,
+      moveInDate: form.moveInDate,
+      requirements: form.requirements,
+      officeId: form.officeId,
+      dealValue: form.dealValue && Number(form.dealValue),
+      nextActionDate: form.nextActionDate,
+      nextAction: form.nextAction,
+      lostReason: form.lostReason,
+      adminNotes: form.adminNotes,
+    };
+    for (const [key, value] of Object.entries(optional)) {
+      if (value) payload[key] = value;
+      // При правке пустое поле значит «очистить», иначе вернётся старое значение.
+      else if (isEdit) payload[key] = null;
+    }
 
     try {
       const url = isEdit
-        ? `/api/rental/deals/${deal.id}`
-        : "/api/rental/deals";
+        ? `${apiBase}/deals/${deal.id}`
+        : `${apiBase}/deals`;
       const method = isEdit ? "PATCH" : "POST";
 
       const res = await fetch(url, {
@@ -150,11 +159,12 @@ export function DealModal({ deal, stage, offices, onClose }: Props) {
     if (!deal || !confirm("Удалить сделку?")) return;
     setLoading(true);
 
-    const res = await fetch(`/api/rental/deals/${deal.id}`, { method: "DELETE" });
-    if (res.ok) {
+    try {
+      const res = await fetch(`${apiBase}/deals/${deal.id}`, { method: "DELETE" });
+      if (!res.ok) throw new Error();
       router.refresh();
       onClose();
-    } else {
+    } catch {
       setError("Ошибка удаления");
       setLoading(false);
     }

@@ -6,6 +6,7 @@ import { formatTime } from "@/lib/format";
 import { logAudit } from "@/lib/logger";
 import { cancelBooking as cancelGazeboBooking, BookingError } from "@/modules/gazebos/service";
 import { cancelBooking as cancelPSBooking, PSBookingError } from "@/modules/ps-park/service";
+import { bookingWhere } from "@/modules/profile/dashboard-service";
 
 /**
  * GET /api/webapp/bookings — get current user's bookings.
@@ -18,14 +19,24 @@ export async function GET(request: NextRequest) {
       return apiError("UNAUTHORIZED", "Invalid or expired token", 401);
     }
 
-    const bookings = await prisma.booking.findMany({
-      where: {
-        userId: user.id,
-        date: { gte: new Date(new Date().toISOString().split("T")[0]) },
-      },
-      orderBy: [{ date: "asc" }, { startTime: "asc" }],
-      take: 50,
-    });
+    // Правило «предстоящая или история» — то же, что в веб-кабинете. Двумя
+    // запросами: одна выборка по возрастанию отдала бы вместо свежей истории
+    // самые старые брони.
+    const now = new Date();
+    const [active, history] = await Promise.all([
+      prisma.booking.findMany({
+        where: bookingWhere(user.id, true, now),
+        orderBy: { startTime: "asc" },
+        take: 50,
+      }),
+      prisma.booking.findMany({
+        where: bookingWhere(user.id, false, now),
+        orderBy: { startTime: "desc" },
+        take: 30,
+      }),
+    ]);
+    const activeIds = new Set(active.map((b) => b.id));
+    const bookings = [...active, ...history];
 
     // Enrich with resource names
     const resourceIds = [...new Set(bookings.map((b) => b.resourceId))];
@@ -43,6 +54,7 @@ export async function GET(request: NextRequest) {
       startTime: formatTime(b.startTime),
       endTime: formatTime(b.endTime),
       status: b.status,
+      isActive: activeIds.has(b.id),
     }));
 
     return apiResponse(enriched);

@@ -20,8 +20,14 @@ export type BookingMetadata = {
   guestCount?: number;
   // common
   comment?: string;
+  // E-mail гостя без учётной записи: на него уходят ссылка на бронь и чек
+  // 54-ФЗ — в том числе при повторной оплате, когда формы под рукой уже нет.
+  email?: string;
   bookedByAdmin?: boolean;
   items?: unknown[];
+  // Оплаченные позиции, которых не оказалось на складе в момент оплаты: их не
+  // списывали, поэтому при отмене они не возвращаются на остаток.
+  itemsShort?: unknown[];
   itemsTotal?: string;
 
   // Phase 1A: pricing snapshot
@@ -53,6 +59,14 @@ export type BookingMetadata = {
 
   // Checkout discount
   discount?: BookingDiscount;
+
+  // ps-park: снимок счёта при завершении сессии. Она считается по факту, и
+  // итог расходится с `totalPrice`, посчитанным при бронировании.
+  bill?: {
+    totalBill?: number;
+    finalAmount?: number; // после скидки
+    paidBySubscriptionId?: string; // счёт закрыт часами абонемента, денег нет
+  };
 
   // Online payments (YooKassa): сумма, оплаченная онлайн, и последний платёж.
   onlinePaidAmount?: string; // decimal string

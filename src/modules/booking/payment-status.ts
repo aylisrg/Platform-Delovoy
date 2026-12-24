@@ -86,15 +86,21 @@ export function getBookingPaymentSummary(
     toNumber(meta.prepaidCashAmount) + toNumber(meta.prepaidCardAmount);
   const penalty = toNumber(meta.cancelPenalty?.amount);
 
+  // Завершённую сессию Плей Парка считаем по снимку счёта: гость мог уйти
+  // раньше или докупить товары. У восстановленной брони снимок уже не в силе.
+  const bill = booking.status === "COMPLETED" ? meta.bill : undefined;
+
   // Скидка уже записана в metadata.totalPrice при чекауте, но на брони, где
   // скидку применили, а totalPrice почему-то остался старым, доверяем
   // discount.finalAmount — это посчитанная сервером итоговая сумма.
   const totalDue = meta.discount
     ? toNumber(meta.discount.finalAmount)
-    : toNumber(meta.totalPrice);
+    : toNumber(bill?.finalAmount ?? bill?.totalBill ?? meta.totalPrice);
 
   const paid = cash + card + online + prepaid;
-  const outstanding = Math.max(0, Math.round((totalDue - paid) * 100) / 100);
+  const outstanding = bill?.paidBySubscriptionId
+    ? 0
+    : Math.max(0, Math.round((totalDue - paid) * 100) / 100);
 
   // Отменённая бронь с удержанной предоплатой — не «оплачено»: услуги не было,
   // деньги остались как штраф. Отдельная формулировка, чтобы отчёт по выручке
@@ -132,6 +138,10 @@ export function getBookingPaymentSummary(
   }
 
   if (outstanding <= 0) {
+    // Переплата на ещё не закрытой брони (перенесли на дешёвый слот) — деньги,
+    // которые нужно вернуть гостю; за «ОПЛАЧЕНО» их не видно.
+    const active = ["PENDING", "CONFIRMED", "CHECKED_IN"].includes(booking.status);
+    const overpaid = active ? Math.round((paid - totalDue) * 100) / 100 : 0;
     return {
       state: "PAID",
       totalDue,
@@ -142,7 +152,7 @@ export function getBookingPaymentSummary(
       prepaid,
       outstanding: 0,
       penalty,
-      label: "ОПЛАЧЕНО",
+      label: overpaid > 0 ? `ОПЛАЧЕНО · переплата ${formatMoney(overpaid)}` : "ОПЛАЧЕНО",
       shortLabel: "Оплачено",
     };
   }

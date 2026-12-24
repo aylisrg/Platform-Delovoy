@@ -1,7 +1,6 @@
-import { redirect, notFound } from "next/navigation";
+import { notFound } from "next/navigation";
 import Link from "next/link";
-import { auth } from "@/lib/auth";
-import { hasRole, hasAdminSectionAccess } from "@/lib/permissions";
+import { requireAdminSectionPage } from "@/lib/require-admin-section-page";
 import { prisma } from "@/lib/db";
 import { getBooking } from "@/modules/gazebos/service";
 import { getBookingPaymentDetail } from "@/modules/payments/service";
@@ -40,23 +39,7 @@ export default async function GazeboBookingDetailPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  const session = await auth();
-  if (!session?.user?.id) redirect("/auth/signin");
-
-  // RBAC: SUPERADMIN/ADMIN автодоступ; MANAGER — только при grant на секцию.
-  if (
-    session.user.role !== "SUPERADMIN" &&
-    session.user.role !== "ADMIN" &&
-    !hasRole(session.user, "MANAGER")
-  ) {
-    notFound();
-  }
-  if (
-    session.user.role === "MANAGER" &&
-    !(await hasAdminSectionAccess(session.user.id, "gazebos"))
-  ) {
-    notFound();
-  }
+  await requireAdminSectionPage("gazebos");
 
   const { id } = await params;
   const booking = await getBooking(id);

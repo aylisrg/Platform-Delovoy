@@ -8,6 +8,12 @@ export const chatKindSchema = z.enum([
   "TOPIC_CONTRACTS",
 ]);
 
+// Курсор уходит в new Date(): мусор в нём ронял выборку пятисоткой.
+const cursorSchema = z
+  .string()
+  .refine((v) => !Number.isNaN(Date.parse(v)), "Некорректный курсор")
+  .optional();
+
 export const messageBodySchema = z.string().trim().min(1).max(4000);
 
 export const createChatSchema = z.discriminatedUnion("kind", [
@@ -50,7 +56,7 @@ export const addParticipantSchema = z.object({
 });
 
 export const listChatsQuerySchema = z.object({
-  cursor: z.string().optional(),
+  cursor: cursorSchema,
   search: z.string().trim().max(100).optional(),
   kind: chatKindSchema.optional(),
   hasUnread: z
@@ -60,7 +66,7 @@ export const listChatsQuerySchema = z.object({
 });
 
 export const listAdminChatsQuerySchema = z.object({
-  cursor: z.string().optional(),
+  cursor: cursorSchema,
   search: z.string().trim().max(100).optional(),
   kind: chatKindSchema.optional(),
   hasUnread: z
@@ -71,7 +77,7 @@ export const listAdminChatsQuerySchema = z.object({
 });
 
 export const listMessagesQuerySchema = z.object({
-  cursor: z.string().optional(),
+  cursor: cursorSchema,
   limit: z.coerce.number().int().min(1).max(100).optional().default(50),
 });
 

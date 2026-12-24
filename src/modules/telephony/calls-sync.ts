@@ -70,6 +70,9 @@ export class NovofonApiError extends Error {
   }
 }
 
+/** Отчёт за день большой, поэтому предел мягче, чем у звонка. */
+const REQUEST_TIMEOUT_MS = 30_000;
+
 type Deps = {
   fetchImpl?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
@@ -127,6 +130,7 @@ export async function fetchCallsReportPage(
   for (let attempt = 0; ; attempt++) {
     const res = await fetchImpl(NOVOFON_DATA_API_URL, {
       method: "POST",
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         jsonrpc: "2.0",

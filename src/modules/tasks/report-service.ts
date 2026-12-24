@@ -1,10 +1,10 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
 import type { Office } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { matchOffice, type OfficeRecord } from "./office-matcher";
 import { categorizeByKeywords } from "./routing";
 import { createTask } from "./service";
 import type { ReportTaskPayload } from "./validation";
-import { TaskValidationError } from "./access";
 import { EmailChannel } from "@/modules/notifications/dispatch/channels/email";
 
 export class OfficeAmbiguousError extends Error {
@@ -111,7 +111,7 @@ export async function submitPublicReport(
 
   // AC-013 — fire-and-forget reporter confirmation email
   if (payload.email) {
-    const trackingUrl = `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/track/${result.publicId}`;
+    const trackingUrl = `${process.env.NEXT_PUBLIC_APP_URL ?? ""}${trackingPath(result.publicId)}`;
     const channel = new EmailChannel();
     void channel
       .send(payload.email, {
@@ -166,12 +166,43 @@ export async function suggestOffices(
   return out.slice(0, 10);
 }
 
+/**
+ * Подпись ссылки из письма: кому оно пришло, тот и видит обращение целиком.
+ * Не email в адресе — адрес страницы уходит в Метрику и журналы.
+ */
+function trackingKey(publicId: string): string | null {
+  const secret = process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET;
+  if (!secret) return null;
+  return createHmac("sha256", secret).update(`task-track:${publicId}`, "utf8").digest("base64url");
+}
+
+/** Путь к странице статуса с полным доступом — только для самого отправителя. */
+export function trackingPath(publicId: string): string {
+  const key = trackingKey(publicId);
+  return `/track/${publicId}${key ? `?key=${key}` : ""}`;
+}
+
+function isValidTrackingKey(publicId: string, key: string | undefined): boolean {
+  const expected = trackingKey(publicId);
+  if (!expected || !key) return false;
+  const a = Buffer.from(expected);
+  const b = Buffer.from(key);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/**
+ * Публичный статус обращения. Номер короткий и попадает в переписку, поэтому сам
+ * по себе открывает только статус и даты; тема и ответы — отправителю: по ссылке
+ * из письма, совпавшему email или своему аккаунту.
+ */
 export async function getPublicTask(
   publicId: string,
-  visitor: { email?: string }
+  visitor: { email?: string | null; key?: string; userId?: string }
 ): Promise<{
   publicId: string;
-  title: string;
+  /** Полный вид: посетитель подтвердил, что он отправитель. */
+  isReporter: boolean;
+  title: string | null;
   status: string;
   columnName: string;
   columnIsTerminal: boolean;
@@ -190,26 +221,30 @@ export async function getPublicTask(
       },
     },
   });
-  if (!task || task.deletedAt) return null;
+  // Страница — для обращений с сайта; внутренние задачи по номеру не раскрываем.
+  if (!task || task.deletedAt || task.source !== "WEB") return null;
 
-  // Email gating: if reporter saved an email in externalContact, require match
-  const ext = task.externalContact as { email?: string } | null;
-  if (ext?.email && visitor.email && ext.email.toLowerCase() !== visitor.email.toLowerCase()) {
-    throw new TaskValidationError("EMAIL_MISMATCH", "Email не совпадает с отправителем");
-  }
+  const reporterEmail = (task.externalContact as { email?: string } | null)?.email?.toLowerCase();
+  const isReporter =
+    isValidTrackingKey(publicId, visitor.key) ||
+    (Boolean(reporterEmail) && visitor.email?.trim().toLowerCase() === reporterEmail) ||
+    (Boolean(task.reporterUserId) && visitor.userId === task.reporterUserId);
 
   return {
     publicId: task.publicId,
-    title: task.title,
+    isReporter,
+    title: isReporter ? task.title : null,
     status: task.column.name,
     columnName: task.column.name,
     columnIsTerminal: task.column.isTerminal,
     createdAt: task.createdAt,
     closedAt: task.closedAt,
-    visibleComments: task.comments.map((c) => ({
-      body: c.body,
-      createdAt: c.createdAt,
-      authorName: c.author?.name ?? null,
-    })),
+    visibleComments: isReporter
+      ? task.comments.map((c) => ({
+          body: c.body,
+          createdAt: c.createdAt,
+          authorName: c.author?.name ?? null,
+        }))
+      : [],
   };
 }

@@ -1,7 +1,8 @@
 import { describe, it, expect } from "vitest";
 import {
   buildYandexEmbedUrl,
-  buildYandexOpenUrl,
+  buildYandexOrgUrl,
+  buildYandexRouteUrl,
 } from "@/components/ui/yandex-map";
 
 describe("buildYandexEmbedUrl — без orgId (pin по координатам)", () => {
@@ -34,9 +35,9 @@ describe("buildYandexEmbedUrl — с orgId (карточка организац�
   });
 });
 
-describe("buildYandexOpenUrl", () => {
-  it("без orgId — открывает yandex.ru/maps в режиме построения маршрута", () => {
-    const url = buildYandexOpenUrl(55.516945, 36.978520, 17);
+describe("ссылки под картой", () => {
+  it("маршрут — yandex.ru/maps в режиме построения маршрута до точки", () => {
+    const url = buildYandexRouteUrl(55.516945, 36.978520, 17);
 
     expect(url).toContain("https://yandex.ru/maps/");
     expect(url).not.toContain("/maps/org/");
@@ -45,12 +46,9 @@ describe("buildYandexOpenUrl", () => {
     expect(url).toContain("rtt=auto");
   });
 
-  it("c orgId — открывает страницу организации /maps/org/<id>/", () => {
-    const url = buildYandexOpenUrl(55.516945, 36.978520, 17, "145969813767");
-
-    expect(url).toBe(
+  it("карточка организации — /maps/org/<id>/", () => {
+    expect(buildYandexOrgUrl(55.516945, 36.978520, 17, "145969813767")).toBe(
       "https://yandex.ru/maps/org/145969813767/?ll=36.97852%2C55.516945&z=17",
     );
-    expect(url).not.toContain("mode=routes");
   });
 });

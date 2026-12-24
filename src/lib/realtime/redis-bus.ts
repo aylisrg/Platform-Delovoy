@@ -46,8 +46,16 @@ function getSubscriber(): import("ioredis").Redis {
       enableOfflineQueue: false,
       // Никогда не сдаёмся (см. redisRetryStrategy): подписчик, переставший
       // реконнектиться, молча убивает realtime до рестарта процесса.
-      // После реконнекта ioredis сам восстанавливает активные SUBSCRIBE.
       retryStrategy: redisRetryStrategy,
+      // Подписки восстанавливаем сами по `listeners` (обработчик ready): ioredis
+      // помнит только удавшиеся SUBSCRIBE и вернул бы уже закрытые каналы.
+      autoResubscribe: false,
+    });
+
+    // До ready команда SUBSCRIBE отклоняется, поэтому каналы, открытые раньше
+    // (в том числе самый первый), подписываем здесь.
+    _subscriber!.on("ready", () => {
+      if (listeners.size > 0) sendSubscribe(...listeners.keys());
     });
 
     _subscriber!.on("message", (channel: string, raw: string) => {
@@ -66,8 +74,18 @@ function getSubscriber(): import("ioredis").Redis {
     _subscriber!.on("error", (err: Error) => {
       console.warn("[realtime:subscriber] Redis error:", err.message);
     });
+
+    _subscriber!.connect().catch(() => {
+      // переподключением занимается retryStrategy
+    });
   }
   return _subscriber!;
+}
+
+function sendSubscribe(...channels: string[]): void {
+  getSubscriber().subscribe(...channels).catch((err) => {
+    console.warn("[realtime:subscribe] failed:", err);
+  });
 }
 
 // ── publish ──────────────────────────────────────────────────────────────
@@ -100,10 +118,8 @@ export function subscribe(
   // Register locally.
   if (!listeners.has(channel)) {
     listeners.set(channel, new Set());
-    // Tell Redis to start delivering messages on this channel.
-    getSubscriber().subscribe(channel).catch((err) => {
-      console.warn("[realtime:subscribe] failed:", err);
-    });
+    // Соединения ещё нет — канал подхватит обработчик ready.
+    if (getSubscriber().status === "ready") sendSubscribe(channel);
   }
   listeners.get(channel)!.add(listener);
 
@@ -113,7 +129,8 @@ export function subscribe(
     set.delete(listener);
     if (set.size === 0) {
       listeners.delete(channel);
-      getSubscriber().unsubscribe(channel).catch(() => {});
+      const subscriber = getSubscriber();
+      if (subscriber.status === "ready") subscriber.unsubscribe(channel).catch(() => {});
     }
   };
 }

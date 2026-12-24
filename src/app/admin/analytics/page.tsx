@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import type {
   OverviewData,
   CampaignsData,
@@ -8,6 +8,7 @@ import type {
   CampaignStats,
 } from "@/modules/analytics/types";
 import { formatDate, formatDateTime } from "@/lib/format";
+import { balanceDaysLeft } from "@/modules/analytics/balance-forecast";
 import { DashboardUsage } from "@/components/admin/dashboard-usage";
 
 type Period = "today" | "7d" | "30d";
@@ -22,12 +23,12 @@ function formatCurrency(n: number | null, currency = "RUB") {
   })} ${symbol}`;
 }
 
-function formatPct(n: number) {
-  return `${n.toFixed(2)}%`;
+function formatPct(n: number | null) {
+  return n === null ? "—" : `${n.toFixed(2)}%`;
 }
 
-function formatInt(n: number) {
-  return n.toLocaleString("ru-RU");
+function formatInt(n: number | null) {
+  return n === null ? "—" : n.toLocaleString("ru-RU");
 }
 
 function formatPeriod(dateFrom: string, dateTo: string) {
@@ -86,7 +87,11 @@ export default function AnalyticsPage() {
   const [savingGoal, setSavingGoal] = useState(false);
   const [tgConfigured, setTgConfigured] = useState<boolean | null>(null);
 
+  // Номер последнего запроса: ответ за прежний период не должен затереть новый.
+  const requestRef = useRef(0);
+
   const fetchData = useCallback(async (p: Period, force = false) => {
+    const request = ++requestRef.current;
     setLoading(true);
     setError(null);
     const qs = `period=${p}${force ? "&forceRefresh=true" : ""}`;
@@ -101,6 +106,7 @@ export default function AnalyticsPage() {
       const ovData = await ovRes.json();
       const campData = await campRes.json();
       const convData = await convRes.json();
+      if (request !== requestRef.current) return;
 
       if (ovData.success) setOverview(ovData.data);
       else setError(ovData.error?.message ?? "Ошибка загрузки данных");
@@ -108,9 +114,9 @@ export default function AnalyticsPage() {
       if (campData.success) setCampaigns(campData.data);
       if (convData.success) setConversions(convData.data);
     } catch {
-      setError("Ошибка сети. Проверьте подключение.");
+      if (request === requestRef.current) setError("Ошибка сети. Проверьте подключение.");
     } finally {
-      setLoading(false);
+      if (request === requestRef.current) setLoading(false);
     }
   }, []);
 
@@ -164,11 +170,11 @@ export default function AnalyticsPage() {
   }, [campaigns, sortKey, sortDir]);
 
   const balanceCurrency = overview?.balance.currency ?? "RUB";
-  const totalSpent = overview?.advertising.cost ?? 0;
+  const totalSpent = overview?.advertising?.cost ?? null;
   const balance = overview?.balance.amount ?? null;
 
   const balanceWarn =
-    balance !== null && totalSpent > 0 && balance < totalSpent * 0.2;
+    balance !== null && totalSpent !== null && totalSpent > 0 && balance < totalSpent * 0.2;
 
   return (
     <div className="space-y-6">
@@ -269,7 +275,11 @@ export default function AnalyticsPage() {
             <BigStat
               label="Расход за период"
               value={formatCurrency(totalSpent, balanceCurrency)}
-              hint={`${overview.summary.activeCampaigns} активных кампаний · ${overview.summary.costIncludesVat ? "с НДС" : "без НДС"}`}
+              hint={
+                overview.advertising
+                  ? `${overview.summary.activeCampaigns} активных кампаний · ${overview.summary.costIncludesVat ? "с НДС" : "без НДС"}`
+                  : "Нет данных: Яндекс.Директ не ответил"
+              }
               tone="primary"
             />
             <BigStat
@@ -295,7 +305,9 @@ export default function AnalyticsPage() {
                 balanceCurrency
               )}
               hint={
-                overview.summary.adSourceConversions > 0
+                overview.summary.adSourceConversions === null
+                  ? "Нет данных из Метрики"
+                  : overview.summary.adSourceConversions > 0
                   ? `${overview.summary.adSourceConversions} конверсий из Директа`
                   : "Нет конверсий из рекламы за период"
               }
@@ -303,10 +315,11 @@ export default function AnalyticsPage() {
             />
           </div>
 
-          {balance !== null && totalSpent > 0 && (
+          {balance !== null && totalSpent !== null && totalSpent > 0 && (
             <BalanceBar
               balance={balance}
               spent={totalSpent}
+              daysLeft={balanceDaysLeft(balance, totalSpent, overview.period)}
               currency={balanceCurrency}
             />
           )}
@@ -354,16 +367,16 @@ export default function AnalyticsPage() {
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <Stat
               label="Показы рекламы"
-              value={formatInt(overview.advertising.impressions)}
+              value={formatInt(overview.advertising?.impressions ?? null)}
             />
             <Stat
               label="Клики из Директа"
-              value={formatInt(overview.advertising.clicks)}
-              sub={`CTR ${formatPct(overview.advertising.ctr)} · ${formatInt(overview.adSourceVisits)} визитов`}
+              value={formatInt(overview.advertising?.clicks ?? null)}
+              sub={`CTR ${formatPct(overview.advertising?.ctr ?? null)} · ${formatInt(overview.adSourceVisits)} визитов`}
             />
             <Stat
               label="Средний CPC"
-              value={formatCurrency(overview.advertising.avgCpc, balanceCurrency)}
+              value={formatCurrency(overview.advertising?.avgCpc ?? null, balanceCurrency)}
             />
             <Stat
               label="Лучшая по CTR"
@@ -383,7 +396,7 @@ export default function AnalyticsPage() {
               subtitle="Только трафик из Яндекс.Директа (lastSourceEngine = ya_direct)"
             >
               <Funnel
-                impressions={overview.advertising.impressions}
+                impressions={overview.advertising?.impressions ?? null}
                 clicks={conversions.funnel.adClicks}
                 visits={conversions.funnel.adVisits}
                 conversions={conversions.funnel.adConversions}
@@ -563,16 +576,17 @@ function Section({
 function BalanceBar({
   balance,
   spent,
+  daysLeft,
   currency,
 }: {
   balance: number;
   spent: number;
+  daysLeft: number | null;
   currency: string;
 }) {
   const total = balance + spent;
   const balancePct = total > 0 ? (balance / total) * 100 : 0;
   const spentPct = total > 0 ? (spent / total) * 100 : 0;
-  const burnRate = spent > 0 ? balance / (spent / 30) : null;
 
   return (
     <div className="rounded-xl border border-zinc-200 bg-white p-5">
@@ -580,9 +594,9 @@ function BalanceBar({
         <h3 className="text-sm font-medium text-zinc-700">
           Соотношение «потрачено / на счёте»
         </h3>
-        {burnRate !== null && (
+        {daysLeft !== null && (
           <p className="text-xs text-zinc-500">
-            При текущем темпе хватит на ~{Math.round(burnRate)} дн.
+            При текущем темпе хватит на ~{daysLeft} дн.
           </p>
         )}
       </div>
@@ -617,20 +631,21 @@ function Funnel({
   conversions,
   adConversionRate,
 }: {
-  impressions: number;
-  clicks: number;
-  visits: number;
-  conversions: number;
-  adConversionRate: number;
+  impressions: number | null;
+  clicks: number | null;
+  visits: number | null;
+  conversions: number | null;
+  adConversionRate: number | null;
 }) {
-  const max = Math.max(impressions, clicks, visits, conversions, 1);
+  const max = Math.max(impressions ?? 0, clicks ?? 0, visits ?? 0, conversions ?? 0, 1);
   const rows = [
     { label: "Показы рекламы", value: impressions, color: "bg-zinc-300" },
     { label: "Клики (Директ)", value: clicks, color: "bg-zinc-400" },
     { label: "Визиты с рекламы", value: visits, color: "bg-blue-500" },
     { label: "Конверсии с рекламы", value: conversions, color: "bg-emerald-500" },
   ];
-  const clickToVisit = clicks > 0 ? (visits / clicks) * 100 : 0;
+  const clickToVisit =
+    clicks === null || visits === null ? null : clicks > 0 ? (visits / clicks) * 100 : 0;
 
   return (
     <div className="space-y-3">
@@ -646,7 +661,7 @@ function Funnel({
             <div
               className={`h-full ${r.color} rounded-full transition-all`}
               style={{
-                width: `${Math.max(2, Math.round((r.value / max) * 100))}%`,
+                width: r.value === null ? 0 : `${Math.max(2, Math.round((r.value / max) * 100))}%`,
               }}
             />
           </div>
@@ -663,7 +678,11 @@ function Funnel({
           Конверсия рекламы (визит → цель):{" "}
           <span
             className={`font-semibold ${
-              adConversionRate < 1 ? "text-amber-600" : "text-emerald-600"
+              adConversionRate === null
+                ? "text-zinc-500"
+                : adConversionRate < 1
+                  ? "text-amber-600"
+                  : "text-emerald-600"
             }`}
           >
             {formatPct(adConversionRate)}

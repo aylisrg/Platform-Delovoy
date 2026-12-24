@@ -8,6 +8,7 @@ import type {
   TenantType,
   OfficeType,
 } from "@prisma/client";
+import type { ParkSlug } from "./parks";
 
 // === Tenant Types ===
 
@@ -43,9 +44,20 @@ export type CreateTenantInput = {
   notes?: string;
 };
 
-export type UpdateTenantInput = Partial<CreateTenantInput>;
+/** null очищает поле, undefined оставляет как есть. */
+export type UpdateTenantInput = Partial<
+  Omit<CreateTenantInput, "contactName" | "phone" | "email" | "inn" | "legalAddress" | "notes">
+> & {
+  contactName?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  inn?: string | null;
+  legalAddress?: string | null;
+  notes?: string | null;
+};
 
 export type TenantFilter = {
+  parkSlug?: ParkSlug;
   search?: string;
   type?: TenantType;
   page?: number;
@@ -81,7 +93,7 @@ export type RentalOffice = Pick<
 >;
 
 export type CreateOfficeInput = {
-  parkSlug?: string;
+  parkSlug?: ParkSlug;
   number: string;
   floor: number;
   building: number;
@@ -95,12 +107,13 @@ export type CreateOfficeInput = {
   comment?: string;
 };
 
-export type UpdateOfficeInput = Partial<CreateOfficeInput> & {
+export type UpdateOfficeInput = Partial<Omit<CreateOfficeInput, "comment">> & {
   status?: OfficeStatus;
+  comment?: string | null;
 };
 
 export type OfficeFilter = {
-  parkSlug?: string;
+  parkSlug?: ParkSlug;
   status?: OfficeStatus;
   floor?: number;
   building?: number;
@@ -133,7 +146,7 @@ export type RentalContractWithRelations = Pick<
 };
 
 export type CreateContractInput = {
-  parkSlug?: string;
+  parkSlug?: ParkSlug;
   tenantId: string;
   officeId: string;
   startDate: string;
@@ -150,20 +163,20 @@ export type CreateContractInput = {
 export type UpdateContractInput = Partial<{
   startDate: string;
   endDate: string;
-  pricePerSqm: number;
+  pricePerSqm: number | null;
   monthlyRate: number;
   currency: string;
-  newPricePerSqm: number;
-  priceIncreaseDate: string;
-  deposit: number;
-  contractNumber: string;
+  newPricePerSqm: number | null;
+  priceIncreaseDate: string | null;
+  deposit: number | null;
+  contractNumber: string | null;
   status: ContractStatus;
   documentUrl: string;
-  notes: string;
+  notes: string | null;
 }>;
 
 export type ContractFilter = {
-  parkSlug?: string;
+  parkSlug?: ParkSlug;
   status?: ContractStatus | ContractStatus[];
   tenantId?: string;
   officeId?: string;
@@ -179,7 +192,7 @@ export type RenewContractInput = {
 // === Inquiry Types ===
 
 export type CreateInquiryInput = {
-  parkSlug?: string;
+  parkSlug?: ParkSlug;
   name: string;
   phone: string;
   email?: string;
@@ -197,7 +210,7 @@ export type UpdateInquiryInput = Partial<{
 }>;
 
 export type InquiryFilter = {
-  parkSlug?: string;
+  parkSlug?: ParkSlug;
   status?: InquiryStatus;
   isRead?: boolean;
 };
@@ -205,7 +218,7 @@ export type InquiryFilter = {
 // === Deal Types (Sales Pipeline) ===
 
 export type CreateDealInput = {
-  parkSlug?: string;
+  parkSlug?: ParkSlug;
   contactName: string;
   phone: string;
   email?: string;
@@ -225,15 +238,30 @@ export type CreateDealInput = {
   adminNotes?: string;
 };
 
-export type UpdateDealInput = Partial<CreateDealInput> & {
-  lostReason?: string;
+type ClearableDealField =
+  | "email"
+  | "companyName"
+  | "desiredArea"
+  | "budget"
+  | "moveInDate"
+  | "requirements"
+  | "officeId"
+  | "dealValue"
+  | "nextActionDate"
+  | "nextAction"
+  | "adminNotes";
+
+export type UpdateDealInput = Partial<Omit<CreateDealInput, ClearableDealField>> & {
+  [K in ClearableDealField]?: CreateDealInput[K] | null;
+} & {
+  lostReason?: string | null;
   tenantId?: string;
   contractId?: string;
   sortOrder?: number;
 };
 
 export type DealFilter = {
-  parkSlug?: string;
+  parkSlug?: ParkSlug;
   stage?: DealStage | DealStage[];
   priority?: DealPriority;
   source?: DealSource;

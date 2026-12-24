@@ -5,6 +5,7 @@ import { telegramApi } from "@/lib/telegram/client";
 import { escapeHtml as e } from "@/lib/telegram/escape";
 import { computeBotStatus, getBotContacts, recordBotBlocked, recordDeliveryProof } from "@/modules/telegram-link/bot-contact";
 import { classifyTelegramFailure } from "./dispatch/channels/telegram";
+import { isInQuietHours } from "./dispatch/quiet-hours";
 import { RELEASE_EVENT_TYPE } from "./release-notify";
 import { CLIENT_TIPS, STAFF_APP_TIPS, sectionTips, type SectionTip, type Tip } from "./weekly-tips";
 
@@ -37,6 +38,8 @@ const MSK_OFFSET_MS = 3 * 3_600_000;
 /** Вторник: понедельник занят бизнес-отчётом владельцу. */
 const SEND_WEEKDAY = 1; // 0 = понедельник
 const SEND_HOUR_MSK = 12;
+const DAY_FROM_HOUR_MSK = 9;
+const DAY_TO_HOUR_MSK = 21;
 /** Сообщений за один прогон крона (раз в 5 минут) — бережём лимиты Bot API. */
 export const DIGEST_BATCH_LIMIT = 120;
 const RUN_BUDGET_MS = 90_000;
@@ -60,6 +63,15 @@ export function digestWeekKey(now: Date): string | null {
   if (weekday < SEND_WEEKDAY || (weekday === SEND_WEEKDAY && local.getUTCHours() < SEND_HOUR_MSK)) return null;
   const monday = new Date(local.getTime() - weekday * DAY_MS);
   return monday.toISOString().slice(0, 10);
+}
+
+/**
+ * Рассылка открыта до воскресенья, а бота запускают и ночью: без дневного окна
+ * новый пользователь получал подсказки в ближайшие 5 минут, хоть в три часа.
+ */
+function isDaytime(now: Date): boolean {
+  const hour = new Date(now.getTime() + MSK_OFFSET_MS).getUTCHours();
+  return hour >= DAY_FROM_HOUR_MSK && hour < DAY_TO_HOUR_MSK;
 }
 
 /** Порядковый номер недели — ротация подсказок без хранения состояния. */
@@ -168,7 +180,7 @@ async function loadNews(now: Date): Promise<DigestNews> {
 
 type Candidate = { id: string; role: Role; telegramId: string; grants: string[]; releasesOff: boolean };
 
-async function loadCandidates(weekKey: string): Promise<Candidate[]> {
+async function loadCandidates(weekKey: string, now: Date): Promise<Candidate[]> {
   const users = await prisma.user.findMany({
     where: {
       telegramId: { not: null },
@@ -179,6 +191,7 @@ async function loadCandidates(weekKey: string): Promise<Candidate[]> {
       id: true, role: true, telegramId: true,
       adminPermissions: { select: { section: true } },
       notificationEventPrefs: { where: { eventType: RELEASE_EVENT_TYPE }, select: { enabled: true } },
+      notificationGlobalPref: { select: { timezone: true, quietHoursFrom: true, quietHoursTo: true, dndUntil: true } },
     },
     orderBy: { id: "asc" },
   });
@@ -194,6 +207,11 @@ async function loadCandidates(weekKey: string): Promise<Candidate[]> {
   const claimed = new Set(claims.map((c) => c.id));
   return users
     .filter((u) => !claimed.has(digestClaimId(u.id, weekKey)))
+    // «Не беспокоить» и личные тихие часы: не отменяем, а ждём следующего прогона.
+    .filter(({ notificationGlobalPref: p }) => !p || !(
+      (p.dndUntil && p.dndUntil > now) ||
+      isInQuietHours(now, { from: p.quietHoursFrom, to: p.quietHoursTo, timezone: p.timezone })
+    ))
     // Только те, кто сам запустил бота и не заблокировал его: писать первым
     // Telegram всё равно не даст, а «not started» — не согласие на рассылку.
     .filter((u) => computeBotStatus(u.telegramId, contacts.get(u.telegramId!), null).state === "STARTED")
@@ -214,9 +232,9 @@ export type DigestRunResult = { weekKey: string | null; sent: number; failed: nu
 export async function processWeeklyDigest(now = new Date()): Promise<DigestRunResult> {
   const weekKey = digestWeekKey(now);
   const result: DigestRunResult = { weekKey, sent: 0, failed: 0, skipped: 0, remaining: 0 };
-  if (!weekKey || !process.env.TELEGRAM_BOT_TOKEN) return result;
+  if (!weekKey || !isDaytime(now) || !process.env.TELEGRAM_BOT_TOKEN) return result;
 
-  const candidates = await loadCandidates(weekKey);
+  const candidates = await loadCandidates(weekKey, now);
   if (candidates.length === 0) return result;
   const news = await loadNews(now);
   const index = weekIndex(weekKey);

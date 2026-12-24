@@ -3,7 +3,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { after } from "next/server";
 import { headers } from "next/headers";
-import { listTables, getAvailability, getOnlineBookingOffer } from "@/modules/ps-park/service";
+import { listTables, getAvailability, getMinBookingHours, getOnlineBookingOffer, getOpenCloseHours } from "@/modules/ps-park/service";
 import { getPublicPhone } from "@/modules/telephony/service";
 import { DarkAvailabilityGrid } from "@/components/public/ps-park/dark-availability-grid";
 import { CyberpunkGrid } from "@/components/public/ps-park/cyberpunk-grid";
@@ -24,81 +24,75 @@ import { toISODate } from "@/lib/format";
 import { deriveSessionKeyFromHeaders, isPrefetchOrBot, recordFunnelStep } from "@/modules/analytics/product-events";
 import { PARK_LOCATION } from "@/lib/park-location";
 import { PUBLIC_CONTACTS } from "@/lib/public-contacts";
+import { Faq } from "@/components/seo/faq";
+import { JsonLd } from "@/components/seo/json-ld";
+import {
+  breadcrumbJsonLd,
+  faqJsonLd,
+  formatRub,
+  hourToTime,
+  minPrice,
+  openingHoursJsonLd,
+  pageMetadata,
+  placeJsonLd,
+  priceFromJsonLd,
+  type FaqItem,
+} from "@/lib/seo/site";
 
 export const dynamic = "force-dynamic";
 
-const APP_URL = "https://delovoy-park.ru";
-
-const jsonLd = {
-  "@context": "https://schema.org",
-  "@graph": [
-    {
-      "@type": "BreadcrumbList",
-      itemListElement: [
-        { "@type": "ListItem", position: 1, name: "Главная", item: APP_URL },
-        { "@type": "ListItem", position: 2, name: "Плей Парк", item: `${APP_URL}/ps-park` },
-      ],
-    },
-    {
-      "@type": "EntertainmentBusiness",
-      "@id": `${APP_URL}/ps-park`,
-      name: "Плей Парк — аренда PlayStation 5",
-      description: "Аренда столов с PlayStation 5 по часам. PS5, FIFA, гоночные симуляторы, большие экраны. Онлайн-бронирование.",
-      url: `${APP_URL}/ps-park`,
-      telephone: PUBLIC_CONTACTS["ps-park"].phone,
-      address: {
-        "@type": "PostalAddress",
-        addressLocality: "Селятино",
-        addressRegion: "Московская область",
-        addressCountry: "RU",
-      },
-      geo: {
-        "@type": "GeoCoordinates",
-        latitude: PARK_LOCATION.lat,
-        longitude: PARK_LOCATION.lon,
-      },
-      openingHoursSpecification: [
-        {
-          "@type": "OpeningHoursSpecification",
-          dayOfWeek: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
-          opens: "10:00",
-          closes: "22:00",
-        },
-      ],
-      hasOfferCatalog: {
-        "@type": "OfferCatalog",
-        name: "Аренда PlayStation 5",
-        itemListElement: [
-          {
-            "@type": "Offer",
-            name: "Аренда стола PS5",
-            description: "Аренда стола с PlayStation 5 по часам",
-            priceCurrency: "RUB",
-            priceSpecification: {
-              "@type": "UnitPriceSpecification",
-              unitText: "час",
-            },
-          },
-        ],
-      },
-    },
-  ],
-};
-
-export const metadata: Metadata = {
-  title: "Плей Парк",
+export const metadata: Metadata = pageMetadata({
+  title: "PS5-клуб в Селятино: PlayStation 5 по часам — Плей Парк",
   description:
-    "Плей Парк в бизнес-парке Деловой, Селятино. PS5, FIFA, гоночные симуляторы. Аренда столов с PlayStation по часам. Онлайн-бронирование.",
-  alternates: {
-    canonical: "/ps-park",
-  },
-  openGraph: {
-    title: "Плей Парк — Деловой Парк",
-    description: "Аренда PS5 по часам. Селятино, Московская область. Онлайн-бронирование столов.",
-    url: "/ps-park",
-    images: [{ url: "/og-image.png", width: 1200, height: 630 }],
-  },
-};
+    "Где поиграть в PlayStation 5 рядом с Апрелевкой и Наро-Фоминском: Плей Парк в Селятино. Большие экраны, удобные кресла, игра вдвоём и компанией от 1 часа. Цены, фото, свободное время.",
+  path: "/ps-park",
+});
+
+function buildFaq({
+  tables,
+  minHours,
+  openTime,
+  closeTime,
+  onlineBooking,
+}: {
+  tables: PSTableResource[];
+  minHours: number;
+  openTime: string;
+  closeTime: string;
+  onlineBooking: boolean;
+}): FaqItem[] {
+  const price = minPrice(tables.map((table) => table.pricePerHour));
+  const capacity = Math.max(0, ...tables.map((table) => table.capacity ?? 0));
+
+  return [
+    ...(price !== null
+      ? [{
+          question: "Сколько стоит поиграть в PlayStation 5?",
+          answer: `От ${formatRub(price)} в час за стол, а не с человека. Минимальное время — ${minHours} ч.`,
+        }]
+      : []),
+    ...(capacity > 0
+      ? [{
+          question: "Сколько человек может играть за одним столом?",
+          answer: `До ${capacity} — зависит от стола: вместимость указана в карточке каждого. Для большой компании можно занять несколько столов.`,
+        }]
+      : []),
+    {
+      question: "Когда открыт Плей Парк?",
+      answer: `Каждый день с ${openTime} до ${closeTime}.`,
+    },
+    {
+      question: "Как забронировать стол?",
+      answer: onlineBooking
+        ? "Выберите свободное время на этой странице и оплатите онлайн — бронь подтвердится автоматически."
+        : `Позвоните: ${PUBLIC_CONTACTS["ps-park"].displayPhone}. Свободное время видно на этой странице.`,
+    },
+    {
+      question: "Где находится клуб?",
+      answer: "Селятино, Промышленная ул., 1, бизнес-парк «Деловой». Это 30 км от Москвы по Киевскому шоссе, рядом с Апрелевкой.",
+    },
+  ];
+}
 
 /** Convert Prisma Decimal objects to plain numbers so Client Components can receive them */
 function serializeAvailability(availability: DayAvailability[]): DayAvailability[] {
@@ -180,21 +174,38 @@ export default async function PSParkPage() {
   }
 
   const today = toISODate(new Date());
-  const [tables, rawAvailability, phoneInfo, offer] = await Promise.all([
+  const [tables, rawAvailability, phoneInfo, offer, hours, minHours] = await Promise.all([
     listTables(true),
     getAvailability(today),
     getPublicPhone("ps-park"),
     getOnlineBookingOffer(),
+    getOpenCloseHours(),
+    getMinBookingHours(),
   ]);
+  const opens = hourToTime(hours.openHour);
+  const closes = hourToTime(hours.closeHour);
+  const faq = buildFaq({ tables, minHours, openTime: opens, closeTime: closes, onlineBooking: offer !== null });
 
   // Serialize Decimal → number so the Client Component can receive plain objects
   const initialAvailability = serializeAvailability(rawAvailability);
 
   return (
     <>
-      <script
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+      <JsonLd
+        graph={[
+          breadcrumbJsonLd("PlayStation-клуб", "/ps-park"),
+          placeJsonLd({
+            type: "EntertainmentBusiness",
+            path: "/ps-park",
+            name: "Плей Парк",
+            description: "PlayStation-клуб в Селятино: столы с PS5 и большими экранами по часам.",
+            image: "/media/ps-park/IMG_4364.jpeg",
+            telephone: PUBLIC_CONTACTS["ps-park"].phone,
+            openingHoursSpecification: openingHoursJsonLd(opens, closes),
+            ...priceFromJsonLd("Аренда стола с PlayStation 5", minPrice(tables.map((table) => table.pricePerHour)), "час"),
+          }),
+          faqJsonLd(faq),
+        ]}
       />
       <div className="min-h-screen bg-zinc-950 text-white">
         <Navbar dark />
@@ -262,10 +273,13 @@ export default async function PSParkPage() {
               >
                 Парк
               </span>
+              <span className="mt-5 block font-semibold text-zinc-100 text-2xl md:text-3xl leading-tight tracking-tight">
+                PlayStation-клуб в Селятино
+              </span>
             </h1>
 
-            <p className="mt-6 text-zinc-400 font-[family-name:var(--font-inter)] text-lg max-w-lg leading-relaxed">
-              PS5, большие экраны, комфортные кресла. Аренда по часам — забронируйте стол прямо сейчас.
+            <p className="mt-6 text-zinc-300 font-[family-name:var(--font-inter)] text-lg max-w-lg leading-relaxed">
+              PS5 на больших экранах и удобные кресла. Играйте вдвоём или компанией, оплата по часам.
             </p>
 
             {/* CTAs */}
@@ -299,7 +313,7 @@ export default async function PSParkPage() {
             <div className="mt-12 pt-8 border-t border-zinc-800 grid grid-cols-3 gap-6 max-w-sm">
               {[
                 { value: `${tables.length}`, label: "стола" },
-                { value: "60 мин", label: "минимум" },
+                { value: `${minHours * 60} мин`, label: "минимум" },
                 { value: "PS5", label: "консоли" },
               ].map((stat) => (
                 <div key={stat.label}>
@@ -389,8 +403,8 @@ export default async function PSParkPage() {
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
                     </svg>
                   ),
-                  title: "Аренда от 1 часа",
-                  desc: "Минимальная аренда — 60 минут. Оплата онлайн.",
+                  title: `Аренда от ${minHours} ч`,
+                  desc: `Минимальная аренда — ${minHours * 60} минут, дальше по часам.`,
                 },
                 {
                   icon: (
@@ -466,10 +480,13 @@ export default async function PSParkPage() {
             lon={PARK_LOCATION.lon}
             zoom={PARK_LOCATION.zoom}
             title="Плей Парк — Бизнес-парк «Деловой», Селятино"
+            address="Плей Парк — Селятино, Промышленная ул., 1"
             theme="dark"
             className="aspect-[16/9] min-h-[420px]"
           />
         </section>
+
+        <Faq items={faq} tone="dark" />
 
         {/* ── FOOTER BAR ── */}
         <footer className="border-t border-zinc-800 bg-zinc-900/40">

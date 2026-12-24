@@ -63,6 +63,10 @@ services:
       - "autoheal=true"  # рестарт по unhealthy — см. сервис autoheal ниже
     ports:
       - "127.0.0.1:3000:3000"  # Only localhost — nginx handles external traffic
+    volumes:
+      # Каталог создаёт deploy.yml с владельцем 1001 (пользователь приложения).
+      # Без тома загрузки живут до ближайшего пересоздания контейнера.
+      - /var/www/delovoy/uploads:/data/uploads
     env_file:
       - .env
     environment:
@@ -116,6 +120,8 @@ services:
       - "autoheal=true"
     ports:
       - "127.0.0.1:3001:3000"  # only localhost — nginx flips upstream to 3001
+    volumes:
+      - /var/www/delovoy/uploads:/data/uploads  # тот же каталог, что у слота a
     env_file:
       - .env
     environment:
@@ -211,6 +217,8 @@ services:
       redis:
         condition: service_healthy
     entrypoint: []
+    # entrypoint снят вместе с su-exec — без user бот работал бы от root.
+    user: "1001"
     command: ["npx", "tsx", "bot/index.ts"]
     # У long-polling процесса нет порта — здоровье проверяем по свежести
     # heartbeat-файла (bot/index.ts пишет его каждые 60с; -mmin -3 = не старше

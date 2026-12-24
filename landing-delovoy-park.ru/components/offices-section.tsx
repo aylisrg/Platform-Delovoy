@@ -1,5 +1,4 @@
-"use client";
-
+import Image from "next/image";
 import { WaitlistForm } from "./waitlist-form";
 
 const offices = [
@@ -72,14 +71,12 @@ export function OfficesSection({ availableCount }: { availableCount: number | nu
             >
               {/* Photo */}
               <div className="relative w-full h-36 overflow-hidden bg-[#e5e5e7]">
-                <img
+                <Image
                   src={office.photo}
-                  alt={office.title}
-                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                  onError={(e) => {
-                    e.currentTarget.parentElement!.style.background = "#e5e5e7";
-                    e.currentTarget.style.display = "none";
-                  }}
+                  alt={`${office.title} ${office.area} в бизнес-парке «Деловой», Селятино`}
+                  fill
+                  sizes="(min-width: 1024px) 288px, (min-width: 640px) 50vw, 100vw"
+                  className="object-cover group-hover:scale-105 transition-transform duration-500"
                 />
               </div>
 

@@ -109,14 +109,14 @@ export function DashboardGrid({ storageKey, cards, className }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storageKey]);
 
-  // Reconcile: drop missing, append new
+  // Reconcile: append new. Пропавшие карточки остаются в порядке и просто не
+  // рисуются: карточек нет и когда база не ответила, и сохранённый в этот
+  // момент укороченный порядок терял раскладку навсегда.
   useEffect(() => {
     if (!mounted) return;
-    const known = new Set(defaultOrder);
-    const filtered = order.filter((id) => known.has(id));
     const missing = defaultOrder.filter((id) => !order.includes(id));
-    const next = [...filtered, ...missing];
-    if (next.length !== order.length || next.some((id, i) => id !== order[i])) {
+    if (missing.length > 0) {
+      const next = [...order, ...missing];
       setOrder(next);
       saveOrder(storageKey, next);
     }
@@ -192,7 +192,7 @@ export function DashboardGrid({ storageKey, cards, className }: Props) {
         onDragStart={handleDragStart}
         onDragEnd={handleDragEnd}
       >
-        <SortableContext items={order} strategy={rectSortingStrategy}>
+        <SortableContext items={order.filter((id) => byId[id])} strategy={rectSortingStrategy}>
           <div className={className} style={{ visibility: mounted ? "visible" : "hidden" }}>
             {order.map((id) => {
               const node = byId[id];

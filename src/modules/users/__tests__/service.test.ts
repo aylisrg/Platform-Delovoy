@@ -5,6 +5,7 @@ vi.mock("@/lib/db", () => ({
     $transaction: vi.fn(),
     user: {
       findUnique: vi.fn(),
+      findFirst: vi.fn(),
       findMany: vi.fn(),
       count: vi.fn(),
       create: vi.fn(),
@@ -32,9 +33,14 @@ vi.mock("@/modules/users/deletion-blockers", async (importOriginal) => ({
 }));
 
 const mockPublishAuthState = vi.fn();
+const mockBumpSessionVersion = vi.fn();
 vi.mock("@/lib/session-revocation", () => ({
+  bumpSessionVersion: (...args: unknown[]) => mockBumpSessionVersion(...args),
   publishAuthState: (...args: unknown[]) => mockPublishAuthState(...args),
 }));
+
+const mockLogAudit = vi.fn();
+vi.mock("@/lib/logger", () => ({ logAudit: (...args: unknown[]) => mockLogAudit(...args) }));
 
 vi.mock("bcryptjs", () => ({
   default: {
@@ -54,7 +60,14 @@ vi.mock("@/modules/notifications/release-notify", () => ({
     mockEnsureManagerNotifyDefaults(...args),
 }));
 
-import { createUser, listUsers, getUser, updateUser, deleteUser } from "@/modules/users/service";
+import {
+  createUser,
+  listUsers,
+  getUser,
+  updateUser,
+  deleteUser,
+  resetUserPassword,
+} from "@/modules/users/service";
 import { DomainError } from "@/modules/users/errors";
 import { prisma } from "@/lib/db";
 
@@ -107,7 +120,7 @@ describe("createUser", () => {
       password: "password123",
       name: "Test User",
       role: "USER",
-    });
+    }, "admin-1");
 
     expect(prisma.user.findUnique).toHaveBeenCalledWith({
       where: { email: "test@example.com" },
@@ -118,6 +131,7 @@ describe("createUser", () => {
         name: "Test User",
         role: "USER",
         phone: null,
+        phoneNormalized: null,
         passwordHash: "$2a$10$hashedpassword",
       },
       select: USER_SELECT,
@@ -135,7 +149,7 @@ describe("createUser", () => {
       password: "password123",
       name: "Manager",
       role: "MANAGER",
-    });
+    }, "admin-1");
 
     expect(mockSetUserAdminSections).toHaveBeenCalledWith("mgr-1", ["dashboard"]);
   });
@@ -150,7 +164,7 @@ describe("createUser", () => {
       password: "password123",
       name: "Manager",
       role: "MANAGER",
-    });
+    }, "admin-1");
 
     expect(mockEnsureManagerNotifyDefaults).toHaveBeenCalledWith("mgr-1");
   });
@@ -165,7 +179,7 @@ describe("createUser", () => {
       password: "password123",
       name: "Admin",
       role: "SUPERADMIN",
-    });
+    }, "admin-1");
 
     expect(mockEnsureManagerNotifyDefaults).toHaveBeenCalledWith("adm-1");
   });
@@ -179,7 +193,7 @@ describe("createUser", () => {
       password: "password123",
       name: "Test User",
       role: "USER",
-    });
+    }, "admin-1");
 
     expect(mockSetUserAdminSections).not.toHaveBeenCalled();
     expect(mockEnsureManagerNotifyDefaults).not.toHaveBeenCalled();
@@ -194,8 +208,51 @@ describe("createUser", () => {
         password: "password123",
         name: "Test",
         role: "USER",
-      })
+      }, "admin-1")
     ).rejects.toThrow("USER_EXISTS");
+  });
+
+  it("пишет телефон вместе с нормализованным и оставляет след в журнале", async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValue(null);
+    vi.mocked(prisma.user.create).mockResolvedValue(mockUser() as never);
+
+    await createUser(
+      { email: "a@b.com", password: "password123", name: "А", role: "USER", phone: "8 (900) 123-45-67" },
+      "admin-1",
+    );
+
+    expect(vi.mocked(prisma.user.create).mock.calls[0][0].data).toMatchObject({
+      phone: "8 (900) 123-45-67",
+      phoneNormalized: "+79001234567",
+    });
+    expect(mockLogAudit).toHaveBeenCalledWith("admin-1", "user.create", "User", "user-1", { role: "USER" });
+  });
+
+  it("занятый телефон → 409 PHONE_IN_USE, аккаунт не создаётся", async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValue(null);
+    vi.mocked(prisma.user.findFirst).mockResolvedValueOnce({ id: "other" } as never);
+
+    const error = await domainRejection(
+      createUser(
+        { email: "a@b.com", password: "password123", name: "А", role: "USER", phone: "+79001234567" },
+        "admin-1",
+      ),
+    );
+
+    expect(error).toMatchObject({ code: "PHONE_IN_USE", status: 409 });
+    expect(prisma.user.create).not.toHaveBeenCalled();
+  });
+
+  it("гонка за уникальное поле → 409, а не 500", async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValue(null);
+    vi.mocked(prisma.user.create).mockRejectedValueOnce(
+      Object.assign(new Error("Unique constraint failed"), { code: "P2002" }),
+    );
+
+    const error = await domainRejection(
+      createUser({ email: "a@b.com", password: "password123", name: "А", role: "USER" }, "admin-1"),
+    );
+    expect(error).toMatchObject({ code: "CONTACT_IN_USE", status: 409 });
   });
 });
 
@@ -361,7 +418,7 @@ describe("updateUser", () => {
     });
     expect(prisma.user.update).toHaveBeenNthCalledWith(2, {
       where: { id: "user-1" },
-      data: { phone: null },
+      data: { phone: null, phoneNormalized: null },
       select: USER_SELECT,
     });
   });
@@ -381,6 +438,43 @@ describe("updateUser", () => {
     expect(mockChangeUserRole.mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(prisma.user.update).mock.invocationCallOrder[0],
     );
+  });
+
+  it("новый телефон обновляет и phoneNormalized: прежний владелец номера не войдёт", async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({ id: "user-1", role: "USER", phone: "+79007654321" } as never);
+    vi.mocked(prisma.user.update).mockResolvedValue(mockUser() as never);
+
+    await updateUser("user-1", { phone: "8 900 123 45 67" }, "admin-1");
+
+    expect(vi.mocked(prisma.user.update).mock.calls[0][0].data).toEqual({
+      phone: "8 900 123 45 67",
+      phoneNormalized: "+79001234567",
+    });
+    // В журнале — какие поля меняли, без самих контактов.
+    expect(mockLogAudit).toHaveBeenCalledWith("admin-1", "user.update", "User", "user-1", { fields: ["phone"] });
+  });
+
+  it("нетронутый телефон из формы не пересохраняется", async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({ id: "user-1", role: "USER", phone: "+79001234567" } as never);
+    vi.mocked(prisma.user.update).mockResolvedValue(mockUser() as never);
+
+    await updateUser("user-1", { name: "Новое", phone: "+79001234567" }, "admin-1");
+
+    expect(vi.mocked(prisma.user.update).mock.calls[0][0].data).toEqual({ name: "Новое" });
+  });
+
+  it.each([
+    ["PHONE_IN_USE", { phone: "+79001234567" }],
+    ["TELEGRAM_IN_USE", { telegramId: "777" }],
+  ])("%s → 409 ещё до смены роли", async (code, fields) => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({ id: "user-1", role: "USER", phone: null } as never);
+    vi.mocked(prisma.user.findFirst).mockResolvedValueOnce({ id: "other" } as never);
+
+    const error = await domainRejection(updateUser("user-1", { role: "MANAGER", ...fields }, "admin-1"));
+
+    expect(error).toMatchObject({ code, status: 409 });
+    expect(mockChangeUserRole).not.toHaveBeenCalled();
+    expect(prisma.user.update).not.toHaveBeenCalled();
   });
 
   it("a guard from changeUserRole propagates and no field is written", async () => {
@@ -516,5 +610,37 @@ describe("deleteUser (US-A3)", () => {
     const error = await domainRejection(deleteUser("nonexistent", "admin-1"));
     expect(error.code).toBe("USER_NOT_FOUND");
     expect(error.status).toBe(404);
+  });
+});
+
+describe("resetUserPassword", () => {
+  const tx = { user: { update: vi.fn() }, auditLog: { create: vi.fn() } };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(prisma.$transaction).mockImplementation((async (fn: (t: unknown) => unknown) => fn(tx)) as never);
+  });
+
+  it("меняет пароль, закрывает сессии и пишет журнал одной транзакцией", async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({ id: "user-1" } as never);
+
+    await resetUserPassword("user-1", "new-password", "admin-1");
+
+    expect(tx.user.update).toHaveBeenCalledWith({
+      where: { id: "user-1" },
+      data: { passwordHash: "$2a$10$hashedpassword" },
+    });
+    expect(mockBumpSessionVersion).toHaveBeenCalledWith(tx, "user-1");
+    expect(tx.auditLog.create).toHaveBeenCalledWith({
+      data: { userId: "admin-1", action: "user.password_reset", entity: "User", entityId: "user-1" },
+    });
+    expect(mockPublishAuthState).toHaveBeenCalledWith("user-1");
+  });
+
+  it("нет такого пользователя → USER_NOT_FOUND, ничего не пишется", async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValue(null);
+    await expect(resetUserPassword("nope", "new-password", "admin-1")).rejects.toThrow("USER_NOT_FOUND");
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(mockPublishAuthState).not.toHaveBeenCalled();
   });
 });

@@ -41,6 +41,7 @@ export function SkuMergeDialog({ group }: Props) {
         return;
       }
       setOpen(false);
+      setLoading(false);
       router.refresh();
     } catch {
       setError("Сеть недоступна");

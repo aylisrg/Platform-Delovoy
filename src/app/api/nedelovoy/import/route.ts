@@ -24,7 +24,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const result = await importFromJson(body);
+    const result = await importFromJson(body, "nedelovoy");
 
     await logAudit(session!.user.id, "rental.import", "RentalContract", undefined, {
       parkSlug: "nedelovoy",

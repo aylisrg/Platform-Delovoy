@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useMemo } from "react";
+import { useState, useCallback, useMemo, useRef } from "react";
 import {
   DndContext,
   DragOverlay,
@@ -24,6 +24,7 @@ import { DealCard, DealCardOverlay, type DealCardData } from "./deal-card";
 import { DealModal } from "./deal-modal";
 import { Button } from "@/components/ui/button";
 import type { DealStage } from "@/modules/rental/types";
+import type { RentalApiBase } from "@/modules/rental/parks";
 
 type OfficeOption = {
   id: string;
@@ -39,6 +40,7 @@ type Props = {
   initialDeals: DealCardData[];
   offices: OfficeOption[];
   now: number;
+  apiBase: RentalApiBase;
 };
 
 type StageConfig = {
@@ -59,9 +61,18 @@ const STAGES: StageConfig[] = [
   { id: "LOST", label: "Проиграно", color: "bg-red-500", bgColor: "bg-red-50/30" },
 ];
 
-export function DealKanban({ initialDeals, offices, now }: Props) {
+export function DealKanban({ initialDeals, offices, now, apiBase }: Props) {
   const router = useRouter();
   const [deals, setDeals] = useState<DealCardData[]>(initialDeals);
+  // router.refresh() приносит новый список: без сверки созданная или изменённая
+  // сделка не появлялась на доске до перезагрузки страницы.
+  const [syncedDeals, setSyncedDeals] = useState(initialDeals);
+  if (syncedDeals !== initialDeals) {
+    setSyncedDeals(initialDeals);
+    setDeals(initialDeals);
+  }
+  const [error, setError] = useState<string | null>(null);
+  const dealsBeforeDrag = useRef<DealCardData[]>(initialDeals);
   const [activeDeal, setActiveDeal] = useState<DealCardData | null>(null);
   const [editDeal, setEditDeal] = useState<DealCardData | null>(null);
   const [createStage, setCreateStage] = useState<DealStage | null>(null);
@@ -96,6 +107,14 @@ export function DealKanban({ initialDeals, offices, now }: Props) {
   function handleDragStart(event: DragStartEvent) {
     const deal = deals.find((d) => d.id === event.active.id);
     setActiveDeal(deal ?? null);
+    setError(null);
+    dealsBeforeDrag.current = deals;
+  }
+
+  /** Во время переноса карточка уже переехала на экране — возвращаем как было. */
+  function revertDrag() {
+    setActiveDeal(null);
+    setDeals(dealsBeforeDrag.current);
   }
 
   function handleDragOver(event: DragOverEvent) {
@@ -119,9 +138,11 @@ export function DealKanban({ initialDeals, offices, now }: Props) {
 
   async function handleDragEnd(event: DragEndEvent) {
     const { active, over } = event;
+    if (!over) {
+      revertDrag();
+      return;
+    }
     setActiveDeal(null);
-
-    if (!over) return;
 
     const activeId = String(active.id);
     const overId = String(over.id);
@@ -161,13 +182,15 @@ export function DealKanban({ initialDeals, offices, now }: Props) {
 
     // Persist
     try {
-      await fetch("/api/rental/deals/reorder", {
+      const res = await fetch(`${apiBase}/deals/reorder`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ updates }),
       });
+      if (!res.ok) throw new Error();
     } catch {
-      // Revert on failure
+      setError("Не удалось сохранить перенос сделки. Обновили доску — попробуйте ещё раз.");
+      revertDrag();
       router.refresh();
     }
   }
@@ -228,6 +251,12 @@ export function DealKanban({ initialDeals, offices, now }: Props) {
         </div>
       </div>
 
+      {error && (
+        <p role="alert" className="mb-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
+          {error}
+        </p>
+      )}
+
       {/* Kanban Board */}
       <DndContext
         sensors={sensors}
@@ -235,6 +264,7 @@ export function DealKanban({ initialDeals, offices, now }: Props) {
         onDragStart={handleDragStart}
         onDragOver={handleDragOver}
         onDragEnd={handleDragEnd}
+        onDragCancel={revertDrag}
       >
         <div className="flex gap-3 overflow-x-auto pb-4 -mx-2 px-2">
           {STAGES.map((stage) => (
@@ -260,6 +290,7 @@ export function DealKanban({ initialDeals, offices, now }: Props) {
           deal={editDeal}
           stage={createStage ?? undefined}
           offices={offices}
+          apiBase={apiBase}
           onClose={closeModal}
         />
       )}

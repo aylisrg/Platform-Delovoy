@@ -20,7 +20,7 @@ export async function GET() {
     if (sections.includes("gazebos")) {
       queries.push(
         prisma.booking
-          .count({ where: { moduleSlug: "gazebos", status: "PENDING" } })
+          .count({ where: { moduleSlug: "gazebos", status: "PENDING", deletedAt: null } })
           .then((n) => { counts.gazebos = n; })
       );
     }
@@ -28,7 +28,11 @@ export async function GET() {
     if (sections.includes("ps-park")) {
       queries.push(
         prisma.booking
-          .count({ where: { moduleSlug: "ps-park", status: "PENDING" } })
+          // Публичные брони с акцептом ждут ЮKassa, а не сотрудника — тот же
+          // фильтр, что у очереди «Ожидают подтверждения» на странице модуля.
+          .count({
+            where: { moduleSlug: "ps-park", status: "PENDING", acceptedOfferAt: null, deletedAt: null },
+          })
           .then((n) => { counts["ps-park"] = n; })
       );
     }
@@ -36,7 +40,7 @@ export async function GET() {
     if (sections.includes("cafe")) {
       queries.push(
         prisma.order
-          .count({ where: { moduleSlug: "cafe", status: "NEW" } })
+          .count({ where: { moduleSlug: "cafe", status: "NEW", deletedAt: null } })
           .then((n) => { counts.cafe = n; })
       );
     }

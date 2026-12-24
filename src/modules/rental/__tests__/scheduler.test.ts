@@ -63,6 +63,7 @@ const mockedSendTelegram = sendTelegramAlert as ReturnType<typeof vi.fn>;
 
 const DEFAULT_SETTINGS = {
   id: "singleton",
+  parkSlug: "delovoy",
   preReminderDays: 5,
   escalationDaysAfter: 5,
   autoSendEnabled: true,
@@ -179,7 +180,7 @@ describe("sendPreReminders", () => {
   it("sends email and marks firstReminderSentAt for each payment in window", async () => {
     mockedPrisma.rentalPayment.findMany.mockResolvedValue([makePayment()]);
     mockedPrisma.rentalPayment.update.mockResolvedValue({});
-    const stats = await sendPreReminders(5, new Date("2026-04-26"));
+    const stats = await sendPreReminders(DEFAULT_SETTINGS, new Date("2026-04-26"));
     expect(stats.sent).toBe(1);
     expect(mockedSendEmail).toHaveBeenCalledTimes(1);
     expect(mockedPrisma.rentalPayment.update).toHaveBeenCalledWith(
@@ -191,7 +192,7 @@ describe("sendPreReminders", () => {
 
   it("does not re-send when firstReminderSentAt is already set (findMany filter excludes them)", async () => {
     mockedPrisma.rentalPayment.findMany.mockResolvedValue([]);
-    const stats = await sendPreReminders(5, new Date("2026-04-26"));
+    const stats = await sendPreReminders(DEFAULT_SETTINGS, new Date("2026-04-26"));
     expect(stats.scanned).toBe(0);
     expect(mockedSendEmail).not.toHaveBeenCalled();
   });
@@ -200,7 +201,7 @@ describe("sendPreReminders", () => {
     mockedPrisma.rentalPayment.findMany.mockResolvedValue([makePayment()]);
     mockedSendEmail.mockResolvedValue({ success: false, error: "smtp down" });
     mockedPrisma.rentalPayment.update.mockResolvedValue({});
-    const stats = await sendPreReminders(5, new Date("2026-04-26"));
+    const stats = await sendPreReminders(DEFAULT_SETTINGS, new Date("2026-04-26"));
     expect(stats.sent).toBe(0);
     expect(mockedPrisma.rentalPayment.update).not.toHaveBeenCalled();
   });
@@ -214,7 +215,7 @@ describe("sendPreReminders", () => {
       bodyText: null,
       key: "rental.payment_reminder_pre",
     });
-    const stats = await sendPreReminders(5, new Date("2026-04-26"));
+    const stats = await sendPreReminders(DEFAULT_SETTINGS, new Date("2026-04-26"));
     expect(stats.sent).toBe(0);
     expect(mockedSendEmail).not.toHaveBeenCalled();
   });
@@ -223,7 +224,7 @@ describe("sendPreReminders", () => {
 describe("sendDueReminders", () => {
   it("queries with today-only window", async () => {
     mockedPrisma.rentalPayment.findMany.mockResolvedValue([]);
-    await sendDueReminders(new Date("2026-05-01T12:00:00Z"));
+    await sendDueReminders(DEFAULT_SETTINGS, new Date("2026-05-01T12:00:00Z"));
     const call = mockedPrisma.rentalPayment.findMany.mock.calls[0][0];
     expect(call.where.dueDateReminderSentAt).toBe(null);
     expect(call.where.contract.status.in).toEqual(["ACTIVE", "EXPIRING"]);
@@ -237,7 +238,7 @@ describe("escalateOverdue", () => {
     mockedPrisma.managerTask.create.mockResolvedValue({ id: "task1" });
     mockedPrisma.rentalPayment.update.mockResolvedValue({});
 
-    const stats = await escalateOverdue(5, new Date("2026-04-10T12:00:00Z"));
+    const stats = await escalateOverdue(DEFAULT_SETTINGS, new Date("2026-04-10T12:00:00Z"));
     expect(stats.tasksCreated).toBe(1);
     expect(stats.telegramSent).toBe(1);
     expect(mockedPrisma.managerTask.create).toHaveBeenCalledWith(
@@ -260,33 +261,52 @@ describe("escalateOverdue", () => {
     mockedPrisma.rentalPayment.findMany.mockResolvedValue([payment]);
     mockedPrisma.managerTask.create.mockRejectedValue({ code: "P2002" });
     mockedPrisma.rentalPayment.update.mockResolvedValue({});
-    const stats = await escalateOverdue(5, new Date("2026-04-10"));
+    const stats = await escalateOverdue(DEFAULT_SETTINGS, new Date("2026-04-10"));
     // tasksCreated stays 0 but escalatedAt still set to avoid infinite retries
     expect(stats.tasksCreated).toBe(0);
     expect(mockedPrisma.rentalPayment.update).toHaveBeenCalled();
   });
 
   it("does not telegram when disabled", async () => {
-    mockedPrisma.rentalNotificationSettings.findUnique.mockResolvedValue({
-      ...DEFAULT_SETTINGS,
-      escalationTelegramEnabled: false,
-    });
-    mockedPrisma.rentalNotificationSettings.upsert.mockResolvedValue({
-      ...DEFAULT_SETTINGS,
-      escalationTelegramEnabled: false,
-    });
     const payment = makePayment({ dueDate: new Date("2026-04-01") });
     mockedPrisma.rentalPayment.findMany.mockResolvedValue([payment]);
     mockedPrisma.managerTask.create.mockResolvedValue({ id: "task1" });
     mockedPrisma.rentalPayment.update.mockResolvedValue({});
-    const stats = await escalateOverdue(5, new Date("2026-04-10"));
+    const stats = await escalateOverdue(
+      { ...DEFAULT_SETTINGS, escalationTelegramEnabled: false },
+      new Date("2026-04-10")
+    );
     expect(stats.telegramSent).toBe(0);
     expect(mockedSendTelegram).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { parkSlug: "delovoy", chatId: null, expected: "common-chat" },
+    { parkSlug: "nedelovoy", chatId: null, expected: null },
+    { parkSlug: "nedelovoy", chatId: "own-chat", expected: "own-chat" },
+  ])("$parkSlug, свой чат $chatId → $expected: чужому чату долг не показываем", async (c) => {
+    vi.stubEnv("TELEGRAM_ADMIN_CHAT_ID", "common-chat");
+    mockedPrisma.rentalPayment.findMany.mockResolvedValue([makePayment({ dueDate: new Date("2026-04-01") })]);
+    mockedPrisma.managerTask.create.mockResolvedValue({ id: "task1" });
+    mockedPrisma.rentalPayment.update.mockResolvedValue({});
+
+    const stats = await escalateOverdue(
+      { ...DEFAULT_SETTINGS, parkSlug: c.parkSlug, escalationTelegramChatId: c.chatId },
+      new Date("2026-04-10"),
+    );
+    vi.unstubAllEnvs();
+
+    expect(stats.tasksCreated).toBe(1);
+    if (c.expected) {
+      expect(mockedSendTelegram).toHaveBeenCalledWith(expect.any(String), { chatId: c.expected });
+    } else {
+      expect(mockedSendTelegram).not.toHaveBeenCalled();
+    }
+  });
+
   it("skips TERMINATED / EXPIRED via prisma filter", async () => {
     mockedPrisma.rentalPayment.findMany.mockResolvedValue([]);
-    await escalateOverdue(5, new Date());
+    await escalateOverdue(DEFAULT_SETTINGS, new Date());
     const call = mockedPrisma.rentalPayment.findMany.mock.calls[0][0];
     expect(call.where.contract.status.in).toEqual(["ACTIVE", "EXPIRING"]);
   });
@@ -303,7 +323,106 @@ describe("runRentalPaymentReminders", () => {
       autoSendEnabled: false,
     });
     const r = await runRentalPaymentReminders();
-    expect(r.skipped).toBeTruthy();
+    expect(r.delovoy.skipped).toBeTruthy();
+    expect(r.nedelovoy.skipped).toBeTruthy();
     expect(mockedPrisma.rentalPayment.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe("разделение парков", () => {
+  const NEDELOVOY_SETTINGS = {
+    ...DEFAULT_SETTINGS,
+    id: "s2",
+    parkSlug: "nedelovoy",
+    fromEmail: "buh@nedelovoy.example",
+    bankDetails: "реквизиты НеДеловой",
+  };
+
+  function mockParks(enabled: { delovoy: boolean; nedelovoy: boolean }) {
+    mockedPrisma.rentalNotificationSettings.findUnique.mockImplementation(
+      async ({ where }: { where: { parkSlug: "delovoy" | "nedelovoy" } }) => ({
+        ...(where.parkSlug === "nedelovoy" ? NEDELOVOY_SETTINGS : DEFAULT_SETTINGS),
+        autoSendEnabled: enabled[where.parkSlug],
+      })
+    );
+  }
+
+  it("включённая автоотправка Делового не трогает платежи НеДеловой", async () => {
+    mockParks({ delovoy: true, nedelovoy: false });
+    mockedPrisma.rentalPayment.findMany.mockResolvedValue([]);
+
+    const r = await runRentalPaymentReminders();
+
+    expect(r.nedelovoy.skipped).toBeTruthy();
+    const parks = mockedPrisma.rentalPayment.findMany.mock.calls.map(
+      ([args]) => args.where.contract.parkSlug
+    );
+    expect(parks).toEqual(["delovoy", "delovoy", "delovoy"]);
+  });
+
+  it("каждый парк идёт со своими настройками", async () => {
+    mockParks({ delovoy: true, nedelovoy: true });
+    mockedPrisma.rentalPayment.findMany.mockResolvedValue([]);
+
+    await runRentalPaymentReminders();
+
+    const parks = mockedPrisma.rentalPayment.findMany.mock.calls.map(
+      ([args]) => args.where.contract.parkSlug
+    );
+    expect(parks.filter((p) => p === "nedelovoy")).toHaveLength(3);
+  });
+
+  it("у НеДеловой без своего шаблона письмо не уходит", async () => {
+    const payment = makePayment();
+    payment.contract = { ...payment.contract, parkSlug: "nedelovoy" } as never;
+    mockedPrisma.rentalPayment.findMany.mockResolvedValue([payment]);
+    // Шаблон есть только у Делового.
+    mockedPrisma.emailTemplate.findUnique.mockImplementation(
+      async ({ where }: { where: { parkSlug_key: { parkSlug: string } } }) =>
+        where.parkSlug_key.parkSlug === "delovoy"
+          ? { isActive: true, subject: "s", bodyHtml: "{{bankDetails}}", bodyText: null, key: "k" }
+          : null
+    );
+
+    const stats = await sendDueReminders(NEDELOVOY_SETTINGS, new Date("2026-05-01T12:00:00Z"));
+
+    expect(stats.sent).toBe(0);
+    expect(mockedSendEmail).not.toHaveBeenCalled();
+  });
+
+  it("письмо НеДеловой уходит с её реквизитами и адресом и попадает в её журнал", async () => {
+    const payment = makePayment();
+    payment.contract = { ...payment.contract, parkSlug: "nedelovoy" } as never;
+    mockedPrisma.rentalPayment.findMany.mockResolvedValue([payment]);
+    mockedPrisma.rentalPayment.update.mockResolvedValue({});
+    mockedPrisma.emailTemplate.findUnique.mockResolvedValue({
+      isActive: true,
+      subject: "Оплата",
+      bodyHtml: "<p>{{bankDetails}} {{parkAddress}}</p>",
+      bodyText: null,
+      key: "k",
+    });
+
+    await sendDueReminders(NEDELOVOY_SETTINGS, new Date("2026-05-01T12:00:00Z"));
+
+    const mail = mockedSendEmail.mock.calls[0][0];
+    expect(mail.from).toBe("buh@nedelovoy.example");
+    expect(mail.html).toContain("реквизиты НеДеловой");
+    expect(mail.html).toContain("«НеДеловой»");
+    expect(mail.html).not.toContain("«Деловой»");
+    expect(mockedPrisma.emailLog.create.mock.calls[0][0].data.parkSlug).toBe("nedelovoy");
+  });
+
+  it("задача по просрочке попадает в раздел своего парка", async () => {
+    mockedPrisma.rentalPayment.update.mockResolvedValue({});
+    mockedPrisma.managerTask.create.mockResolvedValue({ id: "task1" });
+    mockedPrisma.rentalPayment.findMany.mockResolvedValue([makePayment()]);
+
+    await escalateOverdue(DEFAULT_SETTINGS, new Date("2026-05-10"));
+    await escalateOverdue(NEDELOVOY_SETTINGS, new Date("2026-05-10"));
+
+    const created = mockedPrisma.managerTask.create.mock.calls.map(([args]) => args.data);
+    expect(created[0]).toMatchObject({ moduleSlug: "rental", parkSlug: "delovoy" });
+    expect(created[1]).toMatchObject({ moduleSlug: "nedelovoy", parkSlug: "nedelovoy" });
   });
 });

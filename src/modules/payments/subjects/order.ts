@@ -2,6 +2,7 @@ import type { Payment, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { enqueueNotification } from "@/modules/notifications/queue";
 import { EVENT_SOURCES } from "@/lib/event-sources";
+import { log } from "@/lib/logger";
 
 /**
  * Доменные эффекты платежей с subjectType=ORDER (заказы кафе).
@@ -30,6 +31,9 @@ export function orderNumber(orderId: string): string {
 }
 
 export async function onOrderPaymentSucceeded(tx: Tx, payment: Payment): Promise<void> {
+  // Статус решает, выдавать ли заказ: без блокировки отмена, прошедшая между
+  // чтением и записью, превратилась бы в «выдан».
+  await tx.$executeRaw`SELECT 1 FROM "Order" WHERE id = ${payment.subjectId} FOR UPDATE`;
   const order = await tx.order.findUnique({ where: { id: payment.subjectId } });
   if (!order) {
     // eslint-disable-next-line no-restricted-syntax -- атомарная запись внутри $transaction, logger.ts вне её недопустим
@@ -82,6 +86,17 @@ export async function afterOrderPaymentSucceeded(payment: Payment): Promise<void
     include: { items: true },
   });
   if (!order) return;
+
+  if (order.status === "CANCELLED") {
+    // «Оплачен — можно готовить» здесь неправда: деньги пришли за отменённый
+    // заказ, и вернуть их должен человек.
+    await log.critical(
+      EVENT_SOURCES.PAYMENTS,
+      `Кафе: оплачен уже отменённый заказ №${orderNumber(order.id)} на ${formatAmount(payment.amount)} ₽ — верните деньги или выдайте заказ. Платёж ${payment.id}`,
+      { orderId: order.id, paymentId: payment.id }
+    );
+    return;
+  }
 
   const itemsSummary = order.items
     .map((i) => `${i.name ?? "Позиция"} ×${i.quantity}`)

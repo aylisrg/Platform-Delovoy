@@ -6,11 +6,11 @@ import {
   apiForbidden,
   apiServerError,
   apiNotFound,
+  requireAdminSection,
 } from "@/lib/api-response";
 import { auth } from "@/lib/auth";
 import { logAudit } from "@/lib/logger";
-import { canConfirmReceipt } from "@/lib/permissions";
-import { confirmReceipt, getReceipt, InventoryError } from "@/modules/inventory/service-v2";
+import { confirmReceipt, InventoryError } from "@/modules/inventory/service-v2";
 
 export async function POST(
   _request: NextRequest,
@@ -19,21 +19,12 @@ export async function POST(
   try {
     const session = await auth();
     if (!session?.user?.id) return apiUnauthorized();
-
     const { role } = session.user;
+    const denied = await requireAdminSection(session, "inventory");
+    if (denied) return denied;
     if (role !== "SUPERADMIN" && role !== "ADMIN") return apiForbidden();
 
     const { id } = await params;
-
-    // Load receipt to check module access
-    const receipt = await getReceipt(id).catch(() => null);
-    if (!receipt) return apiNotFound("Приход не найден");
-
-    const allowed = await canConfirmReceipt(
-      { id: session.user.id, role },
-      receipt.moduleSlug ?? "cafe"
-    );
-    if (!allowed) return apiForbidden();
 
     const result = await confirmReceipt(id, session.user.id);
 

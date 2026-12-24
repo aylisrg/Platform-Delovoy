@@ -4,6 +4,7 @@ import { logAudit } from "@/lib/logger";
 import { createOnlinePayment } from "@/modules/payments/service";
 import { PaymentError } from "@/modules/payments/types";
 import { isYooKassaConfigured } from "@/lib/yookassa/client";
+import { closeStaleSubscriptions } from "./stale";
 import type {
   AdjustHoursInput,
   CancelSubscriptionInput,
@@ -106,6 +107,8 @@ export async function createSubscription(
   const validFrom = new Date(input.validFrom);
   const validTo = new Date(input.validTo);
   const isOnline = input.paymentMethod === "online";
+
+  await closeStaleSubscriptions(prisma, input.userId);
 
   if (isOnline) {
     if (!isYooKassaConfigured()) {
@@ -311,6 +314,9 @@ export async function adjustSubscriptionHours(
   const delta = new Prisma.Decimal(input.hours);
 
   return prisma.$transaction(async (tx) => {
+    // Новый баланс считается от прочитанного: списание сессии, прошедшее между
+    // чтением и записью, иначе вернулось бы гостю.
+    await tx.$executeRaw`SELECT 1 FROM "Subscription" WHERE id = ${id} FOR UPDATE`;
     const sub = await tx.subscription.findUnique({
       where: { id },
       select: {

@@ -7,6 +7,7 @@ import { hashManageToken, bookingNumber } from "./offer";
 import { PREPAID_CANCELLATION_POLICY } from "./types";
 import { computeCancellationPenalty } from "./cancellation";
 import { RESCHEDULE_WINDOW_DAYS } from "./cancellation-summary";
+import type { BookingItemSnapshot } from "@/modules/inventory/types";
 import type { BookingMetadata } from "./types";
 
 /**
@@ -173,19 +174,23 @@ export async function buildBookingView(booking: Booking): Promise<ManagedBooking
     prisma.payment.findFirst({
       where: { subjectType: "BOOKING", subjectId: booking.id, status: "PENDING" },
       orderBy: { createdAt: "desc" },
-      select: { confirmationUrl: true, expiresAt: true },
+      select: { confirmationUrl: true, expiresAt: true, amount: true },
     }),
   ]);
 
-  const items = ((metadata.items ?? []) as { name?: string; quantity?: number; price?: string | number }[])
-    .map((item) => ({
-      name: String(item.name ?? "Позиция"),
-      quantity: Number(item.quantity ?? 0),
-      price: Number(item.price ?? 0),
-    }));
+  const items = ((metadata.items ?? []) as BookingItemSnapshot[]).map((item) => ({
+    name: item.skuName,
+    quantity: Number(item.quantity),
+    price: Number(item.priceAtBooking),
+  }));
 
+  const totalPrice = Number(metadata.totalPrice ?? 0);
+  // Ссылка на прежнюю сумму (бронь с тех пор перенесли) увела бы клиента
+  // платить не то, что написано на странице.
   const paymentLive =
-    payment?.confirmationUrl && (!payment.expiresAt || payment.expiresAt > new Date())
+    payment?.confirmationUrl &&
+    (!payment.expiresAt || payment.expiresAt > new Date()) &&
+    Math.abs(Number(payment.amount) - totalPrice) < 0.01
       ? payment.confirmationUrl
       : null;
 
@@ -197,7 +202,7 @@ export async function buildBookingView(booking: Booking): Promise<ManagedBooking
     endTime: formatTime(booking.endTime),
     status: booking.status,
     guestName: booking.clientName,
-    totalPrice: Number(metadata.totalPrice ?? 0),
+    totalPrice,
     paidAmount: Number(metadata.onlinePaidAmount ?? 0),
     items,
     offer: offerVersion,

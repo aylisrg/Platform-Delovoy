@@ -200,3 +200,22 @@ export const shiftHandoverSchema = z.object({
 });
 
 export type ShiftHandoverInput = z.infer<typeof shiftHandoverSchema>;
+
+/** Дата смены: формат и существование дня («2026-02-31» дала бы пустой отчёт). */
+export const shiftDateSchema = z
+  .string("Укажите дату смены")
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "Дата смены должна быть в формате ГГГГ-ММ-ДД")
+  .refine((v) => {
+    const d = new Date(`${v}T00:00:00.000Z`);
+    return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(v);
+  }, "Такой даты не существует");
+
+export const shiftActionSchema = z.object({
+  action: z.enum(["open", "close", "handover"], "Неизвестное действие"),
+  date: shiftDateSchema,
+  notes: z
+    .string()
+    .max(500, "Максимальная длина примечания — 500 символов")
+    .nullish()
+    .transform((v) => v ?? undefined),
+});

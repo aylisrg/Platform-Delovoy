@@ -6,6 +6,7 @@ import {
   apiForbidden,
   apiServerError,
   apiValidationError,
+  requireAdminSection,
 } from "@/lib/api-response";
 import { auth } from "@/lib/auth";
 import { logAudit } from "@/lib/logger";
@@ -22,6 +23,8 @@ export async function DELETE(
   try {
     const session = await auth();
     if (!session?.user?.id) return apiUnauthorized();
+    const denied = await requireAdminSection(session, "inventory");
+    if (denied) return denied;
     if (session.user.role !== "SUPERADMIN") return apiForbidden();
 
     const { id } = await params;

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import type { RentalApiBase } from "@/modules/rental/parks";
 
 type FormState = {
   preReminderDays: number;
@@ -16,7 +17,13 @@ type FormState = {
   escalationTelegramChatId: string;
 };
 
-export function RentalNotificationSettingsForm({ initial }: { initial: FormState }) {
+export function RentalNotificationSettingsForm({
+  initial,
+  apiBase,
+}: {
+  initial: FormState;
+  apiBase: RentalApiBase;
+}) {
   const [state, setState] = useState<FormState>(initial);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -32,7 +39,7 @@ export function RentalNotificationSettingsForm({ initial }: { initial: FormState
     setMessage(null);
     setError(null);
     try {
-      const res = await fetch("/api/rental/notification-settings", {
+      const res = await fetch(`${apiBase}/notification-settings`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

@@ -3,11 +3,13 @@
 import { useState, useEffect, useCallback } from "react";
 import { signOut } from "next-auth/react";
 import type { DayReport, ShiftHandoverData } from "@/modules/ps-park/types";
-import { formatTime as formatTimeUnified } from "@/lib/format";
+import { formatDate, formatTime as formatTimeUnified } from "@/lib/format";
 
 type ShiftData = {
   shift: ShiftHandoverData | null;
   report: DayReport;
+  /** Недоделанная смена одного из прошлых дней. */
+  previous?: ShiftHandoverData | null;
 };
 
 function formatTime(iso: string) {
@@ -18,9 +20,46 @@ function formatMoney(amount: number) {
   return amount.toLocaleString("ru-RU") + " ₽";
 }
 
+/**
+ * Сегодняшняя смена и, если есть, забытая прошлая — её закрывают и передают
+ * тем же окном и с теми же правами.
+ */
 export function ShiftPanel({ date }: { date: string }) {
+  const [previousDate, setPreviousDate] = useState<string | null>(null);
+  const [revision, setRevision] = useState(0);
+
+  return (
+    <>
+      {previousDate && (
+        <ShiftDay
+          key={previousDate}
+          date={previousDate}
+          isPrevious
+          onChanged={() => setRevision((r) => r + 1)}
+        />
+      )}
+      <ShiftDay key={date} date={date} revision={revision} onPrevious={setPreviousDate} />
+    </>
+  );
+}
+
+function ShiftDay({
+  date,
+  isPrevious = false,
+  revision = 0,
+  onPrevious,
+  onChanged,
+}: {
+  date: string;
+  isPrevious?: boolean;
+  /** Растёт, когда поменялась прошлая смена: пора спросить, не осталось ли других. */
+  revision?: number;
+  onPrevious?: (date: string | null) => void;
+  onChanged?: () => void;
+}) {
   const [data, setData] = useState<ShiftData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [acting, setActing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showCloseConfirm, setShowCloseConfirm] = useState(false);
@@ -35,21 +74,39 @@ export function ShiftPanel({ date }: { date: string }) {
   /** true — исправляем уже записанную передачу, а не создаём первую. */
   const [handoverCorrection, setHandoverCorrection] = useState(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (): Promise<ShiftData | null> => {
     try {
       const res = await fetch(`/api/ps-park/shift?date=${date}`);
       const json = await res.json();
-      if (json.success) setData(json.data);
+      if (!json.success) throw new Error("Shift unavailable");
+      setData(json.data);
+      setLoadFailed(false);
+      onPrevious?.(json.data.previous?.date ?? null);
+      return json.data;
     } catch {
-      // keep old data
+      setLoadFailed(true);
+      return null;
     } finally {
       setLoading(false);
     }
-  }, [date]);
+  }, [date, onPrevious]);
 
   useEffect(() => {
     load();
-  }, [load]);
+  }, [load, revision]);
+
+  /** Выручка растёт с каждой закрытой бронью — сдают по свежей сумме, а не по той, что была при открытии страницы. */
+  async function openCloseConfirm() {
+    setActing(true);
+    setError(null);
+    const fresh = await load();
+    setActing(false);
+    if (!fresh) {
+      setError("Не удалось обновить итоги смены — попробуйте ещё раз");
+    } else if (fresh.shift?.status === "OPEN") {
+      setShowCloseConfirm(true);
+    }
+  }
 
   async function handleOpen() {
     setActing(true);
@@ -87,7 +144,9 @@ export function ShiftPanel({ date }: { date: string }) {
         setShowCloseConfirm(false);
         setNotes("");
         await load();
-        setShowLogoutPrompt(true);
+        // Прошлую смену закрывают, чтобы начать сегодняшнюю, а не чтобы уйти.
+        if (isPrevious) onChanged?.();
+        else setShowLogoutPrompt(true);
       } else {
         setError(json.error?.message ?? "Ошибка");
       }
@@ -137,6 +196,7 @@ export function ShiftPanel({ date }: { date: string }) {
       if (json.success) {
         setHandoverOpen(false);
         await load();
+        onChanged?.();
       } else {
         setError(json.error?.message ?? "Ошибка");
       }
@@ -150,6 +210,15 @@ export function ShiftPanel({ date }: { date: string }) {
   if (loading) {
     return (
       <div className="rounded-2xl border border-zinc-200 bg-white p-5 mb-6 animate-pulse h-32" />
+    );
+  }
+
+  if (!data) {
+    return (
+      <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-5 mb-6 text-sm text-red-700">
+        <p>Не удалось загрузить смену{isPrevious ? ` за ${formatDate(date)}` : ""}.</p>
+        <button onClick={() => load()} className="mt-2 underline">Повторить загрузку</button>
+      </div>
     );
   }
 
@@ -182,6 +251,7 @@ export function ShiftPanel({ date }: { date: string }) {
               }`}
             />
             <span className="text-sm font-semibold text-zinc-800">
+              {isPrevious && `${formatDate(date)} · `}
               {isOpen
                 ? `Смена открыта · ${formatTime(shift.openedAt)} · ${shift.openedByName}`
                 : isClosed
@@ -202,7 +272,7 @@ export function ShiftPanel({ date }: { date: string }) {
             )}
             {isOpen && (
               <button
-                onClick={() => setShowCloseConfirm(true)}
+                onClick={openCloseConfirm}
                 disabled={acting}
                 className="rounded-lg bg-zinc-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-zinc-700 transition-colors disabled:opacity-50"
               >
@@ -217,7 +287,7 @@ export function ShiftPanel({ date }: { date: string }) {
           <div className="px-5 py-4">
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-sm font-semibold text-zinc-700">
-                Итоги дня
+                {isPrevious ? "Осталось с прошлой смены" : "Итоги дня"}
               </h3>
               <span className="text-xs text-zinc-400">{date}</span>
             </div>
@@ -336,9 +406,9 @@ export function ShiftPanel({ date }: { date: string }) {
           </div>
         )}
 
-        {error && (
-          <div className="mx-5 mb-4 rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-600">
-            {error}
+        {(error || loadFailed) && (
+          <div role="alert" className="mx-5 mb-4 rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-600">
+            {error ?? "Не удалось обновить смену — на экране прежние данные"}
           </div>
         )}
       </div>
@@ -508,7 +578,9 @@ export function ShiftPanel({ date }: { date: string }) {
             onClick={() => setShowCloseConfirm(false)}
           />
           <div className="relative z-10 w-full max-w-sm rounded-2xl bg-white shadow-2xl mx-4 p-6">
-            <h2 className="text-base font-semibold text-zinc-900 mb-1">Сдать смену</h2>
+            <h2 className="text-base font-semibold text-zinc-900 mb-1">
+              Сдать смену{isPrevious ? ` за ${formatDate(date)}` : ""}
+            </h2>
             <p className="text-sm text-zinc-500 mb-4">
               Итого за смену:{" "}
               <span className="font-bold text-zinc-800">

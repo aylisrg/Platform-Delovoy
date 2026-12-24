@@ -137,6 +137,8 @@ describe("planRestore — PARTIAL backup (S3 upload failed)", () => {
     expect(result.warning).toBeDefined();
     expect(result.warning).toMatch(/PARTIAL/);
     expect(result.warning).toMatch(/локально|VPS/);
+    expect(result.message).toMatch(/не проверялись/);
+    expect(result.message).not.toMatch(/пройдена/);
     expect(result.message).toMatch(/PARTIAL/);
   });
 
@@ -161,6 +163,7 @@ describe("planRestore — PARTIAL backup (S3 upload failed)", () => {
     expect(result.status).toBe("IN_PROGRESS");
     expect(result.warning).toBeDefined();
     expect(result.warning).toMatch(/PARTIAL/);
+    expect(result.message).toMatch(/данные не восстановлены/);
     expect(result.message).toMatch(/PARTIAL/);
   });
 

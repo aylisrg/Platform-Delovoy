@@ -17,6 +17,7 @@ import { NextRequest } from "next/server";
 import { apiResponse } from "@/lib/api-response";
 import { redis, redisAvailable } from "@/lib/redis";
 import { logEvent } from "@/lib/logger";
+import { getClientIp } from "@/lib/client-ip";
 import type { EventSource } from "@/lib/event-sources";
 import {
   AvitoCallWebhookSchema,
@@ -31,17 +32,20 @@ const RATE_LIMIT_MAX = 10;
 const RATE_LIMIT_WINDOW_MS = 1000;
 
 export async function POST(request: NextRequest) {
-  const ip = clientIp(request);
+  const ip = getClientIp(request);
 
   // 1. Rate limit. Failures here MUST NOT propagate — webhook always 200 OK.
-  const limited = await isRateLimited(ip).catch(() => false);
-  if (limited) {
-    await safeLogSystemEvent({
-      level: "WARNING",
-      source: "avito.webhook.calls",
-      message: "Rate limit hit on calls webhook",
-      metadata: { ip },
-    });
+  const hits = await countIpHits(ip);
+  if (hits > RATE_LIMIT_MAX) {
+    // Одно событие на всплеск, а не на каждый запрос.
+    if (hits === RATE_LIMIT_MAX + 1) {
+      await safeLogSystemEvent({
+        level: "WARNING",
+        source: "avito.webhook.calls",
+        message: "Rate limit hit on calls webhook",
+        metadata: { ip },
+      });
+    }
     return apiResponse({ accepted: false, reason: "rate_limited" });
   }
 
@@ -115,23 +119,14 @@ export async function POST(request: NextRequest) {
 
 // === helpers =========================================================
 
-function clientIp(request: NextRequest): string {
-  return (
-    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
-    request.headers.get("x-real-ip") ??
-    "unknown"
-  );
-}
-
 /**
- * Sliding-window limiter: at most RATE_LIMIT_MAX requests per
- * RATE_LIMIT_WINDOW_MS milliseconds per source IP.
+ * Requests from the IP within the last RATE_LIMIT_WINDOW_MS, current one included.
  *
- * Returns false (i.e. allow) if Redis is unavailable — webhooks must
+ * Returns 0 (i.e. allow) if Redis is unavailable — webhooks must
  * still flow if our cache is down.
  */
-async function isRateLimited(ip: string): Promise<boolean> {
-  if (!redisAvailable) return false;
+async function countIpHits(ip: string): Promise<number> {
+  if (!redisAvailable) return 0;
   const key = `avito:webhook:calls:${ip}`;
   const now = Date.now();
   const windowStart = now - RATE_LIMIT_WINDOW_MS;
@@ -143,10 +138,9 @@ async function isRateLimited(ip: string): Promise<boolean> {
     pipeline.zcard(key);
     pipeline.pexpire(key, RATE_LIMIT_WINDOW_MS * 5);
     const results = await pipeline.exec();
-    const count = (results?.[2]?.[1] as number) ?? 0;
-    return count > RATE_LIMIT_MAX;
+    return (results?.[2]?.[1] as number) ?? 0;
   } catch {
-    return false;
+    return 0;
   }
 }
 

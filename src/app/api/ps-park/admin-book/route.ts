@@ -3,6 +3,7 @@ import { apiResponse, apiUnauthorized, apiValidationError, apiServerError, apiEr
 import { auth } from "@/lib/auth";
 import { hasRole } from "@/lib/permissions";
 import { logAudit } from "@/lib/logger";
+import { ClientError } from "@/modules/clients/service";
 import { createAdminBooking, PSBookingError } from "@/modules/ps-park/service";
 import { adminCreatePSBookingSchema } from "@/modules/ps-park/validation";
 
@@ -41,6 +42,10 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     if (error instanceof PSBookingError) {
       return apiError(error.code, error.message);
+    }
+    // Карточка гостя заводится по телефону — номер мог не пройти разбор.
+    if (error instanceof ClientError) {
+      return apiError(error.code, error.message, error.code === "INVALID_PHONE" ? 422 : 400);
     }
     return apiServerError();
   }

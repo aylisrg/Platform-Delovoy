@@ -63,6 +63,11 @@ export function ResourceEditor({ resource }: { resource: Resource }) {
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
+    // Пустую вместимость сервер не принимает — раньше её молча не сохраняли.
+    if (capacity === "" && resource.capacity != null) {
+      setError("Укажите вместимость");
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
@@ -82,7 +87,7 @@ export function ResourceEditor({ resource }: { resource: Resource }) {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          description: description.trim() || undefined,
+          description: description.trim(),
           ...(capacity !== "" && { capacity: parseInt(capacity, 10) }),
           pricePerHour: priceList.weekdayHour,
           metadata: { ...existingMeta, priceList },
@@ -158,19 +163,19 @@ export function ResourceEditor({ resource }: { resource: Resource }) {
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs text-zinc-500 mb-1">Пн–Чт, час</label>
-                    <input type="number" min="0" step="50" value={weekdayHour} onChange={(e) => setWeekdayHour(e.target.value)} className={field} />
+                    <input type="number" min="0" step="1" value={weekdayHour} onChange={(e) => setWeekdayHour(e.target.value)} className={field} />
                   </div>
                   <div>
                     <label className="block text-xs text-zinc-500 mb-1">Пн–Чт, день</label>
-                    <input type="number" min="0" step="500" value={weekdayDay} onChange={(e) => setWeekdayDay(e.target.value)} className={field} />
+                    <input type="number" min="0" step="1" value={weekdayDay} onChange={(e) => setWeekdayDay(e.target.value)} className={field} />
                   </div>
                   <div>
                     <label className="block text-xs text-zinc-500 mb-1">Пт–Вс, час</label>
-                    <input type="number" min="0" step="50" value={weekendHour} onChange={(e) => setWeekendHour(e.target.value)} className={field} />
+                    <input type="number" min="0" step="1" value={weekendHour} onChange={(e) => setWeekendHour(e.target.value)} className={field} />
                   </div>
                   <div>
                     <label className="block text-xs text-zinc-500 mb-1">Пт–Вс, день</label>
-                    <input type="number" min="0" step="500" value={weekendDay} onChange={(e) => setWeekendDay(e.target.value)} className={field} />
+                    <input type="number" min="0" step="1" value={weekendDay} onChange={(e) => setWeekendDay(e.target.value)} className={field} />
                   </div>
                 </div>
                 <p className="text-xs text-zinc-400 mt-2">

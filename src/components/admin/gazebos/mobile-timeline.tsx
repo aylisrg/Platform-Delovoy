@@ -1,6 +1,6 @@
 "use client";
 import { useScheduleUrl } from "@/hooks/use-schedule-url";
-import { updateUrlState } from "@/hooks/use-url-state";
+import { useTimelineData } from "@/hooks/use-timeline-data";
 
 import { useCallback, useMemo, useState } from "react";
 import { DateNavigator } from "@/components/admin/shared/date-navigator";
@@ -10,6 +10,7 @@ import {
   generateHalfHourSlots,
   getMaxEndFromBookings,
   isSlotFree,
+  layoutBlocks,
   parseHHMM,
 } from "@/lib/booking-time";
 import type { TimelineData, TimelineBooking } from "@/modules/gazebos/types";
@@ -45,15 +46,16 @@ type Props = {
 };
 
 export function GazeboMobileTimeline({ initialData, initialDate }: Props) {
-  const [date, setDate] = useState(initialDate);
-  const [data, setData] = useState(initialData);
-  const [loading, setLoading] = useState(false);
+  const { date, data, loading, loadError, ready, load } =
+    useTimelineData("/api/gazebos/timeline", initialData, initialDate);
   const [slot, setSlot] = useState<SlotState>(null);
   const [selectedBooking, setSelectedBooking] =
     useState<TimelineBooking | null>(null);
-  const [selectedResourceId, setSelectedResourceId] = useState<string | null>(
-    initialData.resources[0]?.id ?? null,
-  );
+  const [chosenResourceId, setSelectedResourceId] = useState<string | null>(null);
+  // Выбранной беседки может не быть в другом дне — тогда показываем первую.
+  const selectedResourceId = data.resources.some((r) => r.id === chosenResourceId)
+    ? chosenResourceId
+    : (data.resources[0]?.id ?? null);
 
   // Границы ленты — из data.hours (бэкенд считает их из Module.config), а не
   // из дефолтов booking-time (08:00–23:00, они от Плей Парка). Раньше мобильная
@@ -65,30 +67,11 @@ export function GazeboMobileTimeline({ initialData, initialDate }: Props) {
     : FALLBACK_CLOSE_HHMM;
   const slots = generateHalfHourSlots(openHHMM, closeHHMM);
 
-  const loadTimeline = useCallback(async (newDate: string) => {
-    updateUrlState({ date: newDate });
-    setDate(newDate);
-    setLoading(true);
-    try {
-      const res = await fetch(`/api/gazebos/timeline?date=${newDate}`);
-      const json = await res.json();
-      if (json.success) {
-        setData(json.data);
-        // Держим выбранную беседку валидной для новой даты.
-        setSelectedResourceId((prev) =>
-          json.data.resources.some(
-            (r: { id: string }) => r.id === prev,
-          )
-            ? prev
-            : (json.data.resources[0]?.id ?? null),
-        );
-      }
-    } catch {
-      // keep old data
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const loadTimeline = useCallback((newDate: string) => {
+    setSelectedBooking(null);
+    setSlot(null);
+    return load(newDate);
+  }, [load]);
   useScheduleUrl(date, initialDate, loadTimeline);
 
   function getResourceBookings(resourceId: string) {
@@ -152,7 +135,14 @@ export function GazeboMobileTimeline({ initialData, initialDate }: Props) {
         )}
       </div>
 
-      {data.resources.length === 0 ? (
+      {loadError && (
+        <div role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+          <p>Не удалось загрузить расписание на выбранную дату.</p>
+          <button onClick={() => loadTimeline(date)} className="mt-2 underline">Повторить загрузку</button>
+        </div>
+      )}
+
+      {ready && (data.resources.length === 0 ? (
         <div className="rounded-xl border border-dashed border-zinc-200 p-6 text-center text-sm text-zinc-400">
           Нет активных беседок
         </div>
@@ -220,14 +210,22 @@ export function GazeboMobileTimeline({ initialData, initialDate }: Props) {
                     startHHMM: b.startHHMM,
                     endHHMM: b.endHHMM,
                   }));
+                  const resourceCleaning = cleaningBlocks
+                    .filter((c) => c.resourceId === selectedResource.id)
+                    .map((c) => ({
+                      ...c,
+                      startHHMM: toHHMM(c.startTime),
+                      endHHMM: toHHMM(c.endTime),
+                    }));
+                  // Бронь важнее уборки: слот, который задевают обе, — её.
+                  const bookingSlots = layoutBlocks(slots, resourceBookings);
+                  const cleaningSlots = layoutBlocks(
+                    slots.filter((s) => !bookingSlots.has(s)),
+                    resourceCleaning,
+                  );
                   return slots.map((s) => {
-                    const activeBooking = resourceBookings.find(
-                      (b) => b.startHHMM <= s && s < b.endHHMM,
-                    );
-                    if (activeBooking) {
-                      // Рисуем блок только на его стартовом слоте, остальные
-                      // покрытые слоты пропускаем.
-                      if (activeBooking.startHHMM !== s) return null;
+                    const startingBookings = bookingSlots.get(s);
+                    if (startingBookings) return startingBookings.map((activeBooking) => {
                       const isPending =
                         activeBooking.booking.status === "PENDING";
                       const spanSlots = Math.max(
@@ -239,7 +237,7 @@ export function GazeboMobileTimeline({ initialData, initialDate }: Props) {
                         ),
                       );
                       return (
-                        <li key={s}>
+                        <li key={activeBooking.id}>
                           <button
                             type="button"
                             onClick={() =>
@@ -278,18 +276,10 @@ export function GazeboMobileTimeline({ initialData, initialDate }: Props) {
                           </button>
                         </li>
                       );
-                    }
+                    });
 
-                    const clean = cleaningBlocks
-                      .filter((c) => c.resourceId === selectedResource.id)
-                      .map((c) => ({
-                        ...c,
-                        startHHMM: toHHMM(c.startTime),
-                        endHHMM: toHHMM(c.endTime),
-                      }))
-                      .find((c) => c.startHHMM <= s && s < c.endHHMM);
-                    if (clean) {
-                      if (clean.startHHMM !== s) return null;
+                    const startingCleaning = cleaningSlots.get(s);
+                    if (startingCleaning) return startingCleaning.map((clean) => {
                       const parent = resourceBookings.find(
                         (b) => b.id === clean.bookingId,
                       );
@@ -300,7 +290,7 @@ export function GazeboMobileTimeline({ initialData, initialDate }: Props) {
                         ),
                       );
                       return (
-                        <li key={s}>
+                        <li key={`cleaning-${clean.bookingId}`}>
                           <button
                             type="button"
                             data-testid={`mobile-cleaning-${clean.bookingId}`}
@@ -324,7 +314,7 @@ export function GazeboMobileTimeline({ initialData, initialDate }: Props) {
                           </button>
                         </li>
                       );
-                    }
+                    });
 
                     const free = isSlotFree(s, bookingsHHMM);
                     return (
@@ -356,7 +346,7 @@ export function GazeboMobileTimeline({ initialData, initialDate }: Props) {
             </div>
           )}
         </>
-      )}
+      ))}
 
       {slot && (
         <GazeboMobileBookingSheet
@@ -378,6 +368,7 @@ export function GazeboMobileTimeline({ initialData, initialDate }: Props) {
 
       {selectedBooking && (
         <GazeboBookingDetailCard
+          key={selectedBooking.id}
           booking={selectedBooking}
           resourceName={
             data.resources.find((r) => r.id === selectedBooking.resourceId)

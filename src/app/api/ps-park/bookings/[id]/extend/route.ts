@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { apiResponse, apiError, apiUnauthorized, apiServerError, requireAdminSection } from "@/lib/api-response";
+import { BOOKING_CHANGED } from "@/modules/booking/write-guard";
 import { auth } from "@/lib/auth";
 import { hasRole } from "@/lib/permissions";
 import { logAudit } from "@/lib/logger";
@@ -33,7 +34,7 @@ export async function POST(
     return apiResponse(updated);
   } catch (error) {
     if (error instanceof PSBookingError) {
-      return apiError(error.code, error.message);
+      return apiError(error.code, error.message, error.code === BOOKING_CHANGED ? 409 : 400);
     }
     return apiServerError();
   }

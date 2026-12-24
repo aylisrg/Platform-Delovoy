@@ -39,22 +39,38 @@ export function formatAutoExpenseName(
   return `${templateName} — ${month} ${year}`;
 }
 
+const FREQUENCY_MONTHS: Record<ExpenseFrequency, number> = {
+  MONTHLY: 1,
+  QUARTERLY: 3,
+  YEARLY: 12,
+};
+
+function lastDayOfMonth(year: number, month: number): number {
+  return new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+}
+
+/**
+ * 31-е число в коротком месяце — это его последний день, а не начало
+ * следующего: перескок через месяц терял бы списание. Чтобы после февраля
+ * вернуться к 31-му, исходное число берём из `startDate`, но только когда дата
+ * стоит на последнем дне месяца, то есть могла быть урезана.
+ */
 export function advanceNextBillingDate(
   current: Date,
-  frequency: ExpenseFrequency
+  frequency: ExpenseFrequency,
+  startDate?: Date
 ): Date {
+  const year = current.getUTCFullYear();
+  const month = current.getUTCMonth();
+  const currentDay = current.getUTCDate();
+  const day =
+    startDate && currentDay === lastDayOfMonth(year, month)
+      ? Math.max(currentDay, startDate.getUTCDate())
+      : currentDay;
+
+  const targetMonth = month + FREQUENCY_MONTHS[frequency];
   const next = new Date(current);
-  switch (frequency) {
-    case "MONTHLY":
-      next.setMonth(next.getMonth() + 1);
-      break;
-    case "QUARTERLY":
-      next.setMonth(next.getMonth() + 3);
-      break;
-    case "YEARLY":
-      next.setFullYear(next.getFullYear() + 1);
-      break;
-  }
+  next.setUTCFullYear(year, targetMonth, Math.min(day, lastDayOfMonth(year, targetMonth)));
   return next;
 }
 
@@ -508,11 +524,25 @@ export async function processRecurring(): Promise<ProcessRecurringResult> {
       );
       const nextDate = advanceNextBillingDate(
         template.nextBillingDate,
-        template.frequency
+        template.frequency,
+        template.startDate
       );
 
-      const [expense] = await prisma.$transaction([
-        prisma.expense.create({
+      const expense = await prisma.$transaction(async (tx) => {
+        // Два запуска крона подряд (повтор, ручной запуск) читают один и тот же
+        // шаблон: расход создаёт тот, кто первым сдвинул дату.
+        const claimed = await tx.recurringExpense.updateMany({
+          where: {
+            id: template.id,
+            nextBillingDate: template.nextBillingDate,
+            isActive: true,
+            deletedAt: null,
+          },
+          data: { nextBillingDate: nextDate },
+        });
+        if (claimed.count === 0) return null;
+
+        return tx.expense.create({
           data: {
             name: expenseName,
             category: template.category,
@@ -523,12 +553,9 @@ export async function processRecurring(): Promise<ProcessRecurringResult> {
             recurringExpenseId: template.id,
             createdById: "system",
           },
-        }),
-        prisma.recurringExpense.update({
-          where: { id: template.id },
-          data: { nextBillingDate: nextDate },
-        }),
-      ]);
+        });
+      });
+      if (!expense) continue;
 
       result.created++;
       result.details.push({

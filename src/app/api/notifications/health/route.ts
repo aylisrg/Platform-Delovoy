@@ -29,11 +29,13 @@ export async function GET() {
       { status: health.ok ? 200 : 503 }
     );
   } catch (error) {
+    // Проба публичная: текст ошибки называет адрес базы, поэтому он только в журнале.
+    console.error("[notifications/health]", error);
     return NextResponse.json(
       {
         success: false,
         data: { ok: false },
-        error: error instanceof Error ? error.message : "health check failed",
+        error: "health check failed",
       },
       { status: 503 }
     );

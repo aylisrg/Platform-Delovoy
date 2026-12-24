@@ -27,40 +27,41 @@ type ImportData = Parameters<typeof rentalService.importFromJson>[0];
 export const listOffices = (filter?: OfficeFilter) =>
   rentalService.listOffices({ ...filter, parkSlug: PARK });
 
-export const getOffice = (id: string) => rentalService.getOffice(id);
+export const getOffice = (id: string) => rentalService.getOffice(id, PARK);
 
 export const createOffice = (input: CreateOfficeInput) =>
   rentalService.createOffice({ ...input, parkSlug: PARK });
 
 export const updateOffice = (id: string, input: UpdateOfficeInput) =>
-  rentalService.updateOffice(id, input);
+  rentalService.updateOffice(id, input, PARK);
 
-export const deleteOffice = (id: string) => rentalService.deleteOffice(id);
+export const deleteOffice = (id: string) => rentalService.deleteOffice(id, PARK);
 
 // === TENANTS ===
 
-export const listTenants = (filter?: TenantFilter) => rentalService.listTenants(filter);
-export const getTenant = (id: string) => rentalService.getTenant(id);
+export const listTenants = (filter?: TenantFilter) =>
+  rentalService.listTenants({ ...filter, parkSlug: PARK });
+export const getTenant = (id: string) => rentalService.getTenant(id, PARK);
 export const createTenant = (input: CreateTenantInput) => rentalService.createTenant(input);
 export const updateTenant = (id: string, input: UpdateTenantInput) =>
-  rentalService.updateTenant(id, input);
-export const deleteTenant = (id: string) => rentalService.deleteTenant(id);
+  rentalService.updateTenant(id, input, PARK);
+export const deleteTenant = (id: string) => rentalService.deleteTenant(id, PARK);
 
 // === CONTRACTS ===
 
 export const listContracts = (filter?: ContractFilter) =>
   rentalService.listContracts({ ...filter, parkSlug: PARK });
 
-export const getContract = (id: string) => rentalService.getContract(id);
+export const getContract = (id: string) => rentalService.getContract(id, PARK);
 
 export const createContract = (input: CreateContractInput) =>
   rentalService.createContract({ ...input, parkSlug: PARK });
 
 export const updateContract = (id: string, input: UpdateContractInput) =>
-  rentalService.updateContract(id, input);
+  rentalService.updateContract(id, input, PARK);
 
 export const terminateContract = (id: string, reason?: string) =>
-  rentalService.terminateContract(id, reason);
+  rentalService.terminateContract(id, PARK, reason);
 
 export const getExpiringContracts = (daysAhead = 30) =>
   rentalService.getExpiringContracts(daysAhead, PARK);
@@ -74,25 +75,25 @@ export const createInquiry = (input: CreateInquiryInput) =>
   rentalService.createInquiry({ ...input, parkSlug: PARK });
 
 export const updateInquiry = (id: string, input: UpdateInquiryInput) =>
-  rentalService.updateInquiry(id, input);
+  rentalService.updateInquiry(id, input, PARK);
 
 // === DEALS ===
 
 export const listDeals = (filter?: DealFilter) =>
   rentalService.listDeals({ ...filter, parkSlug: PARK });
 
-export const getDeal = (id: string) => rentalService.getDeal(id);
+export const getDeal = (id: string) => rentalService.getDeal(id, PARK);
 
 export const createDeal = (input: CreateDealInput) =>
   rentalService.createDeal({ ...input, parkSlug: PARK });
 
 export const updateDeal = (id: string, input: UpdateDealInput) =>
-  rentalService.updateDeal(id, input);
+  rentalService.updateDeal(id, input, PARK);
 
-export const deleteDeal = (id: string) => rentalService.deleteDeal(id);
+export const deleteDeal = (id: string) => rentalService.deleteDeal(id, PARK);
 
 export const reorderDeals = (updates: ReorderDealInput[]) =>
-  rentalService.reorderDeals(updates);
+  rentalService.reorderDeals(updates, PARK);
 
 // === REPORTS ===
 
@@ -106,4 +107,4 @@ export const getOccupancyReport = () => rentalService.getOccupancyReport(PARK);
 
 // === IMPORT ===
 
-export const importFromJson = (data: ImportData) => rentalService.importFromJson(data);
+export const importFromJson = (data: ImportData) => rentalService.importFromJson(data, PARK);

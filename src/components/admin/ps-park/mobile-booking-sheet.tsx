@@ -25,6 +25,8 @@ export type MobileBookingSheetProps = {
   startTime: string; // "HH:MM"
   maxEndTime: string; // "HH:MM"
   pricePerHour: number | null;
+  /** Из настроек модуля (Module.config.minBookingHours): короче сервер не примет. */
+  minBookingHours: number;
 };
 
 export function MobileBookingSheet({
@@ -37,17 +39,19 @@ export function MobileBookingSheet({
   startTime,
   maxEndTime,
   pricePerHour,
+  minBookingHours,
 }: MobileBookingSheetProps) {
   const router = useRouter();
 
+  const minMinutes = minBookingHours * 60;
   const availableChips = useMemo(() => {
     const cap = maxDurationMin(startTime, maxEndTime);
-    return DURATION_CHIPS_MIN.filter((d) => d <= cap);
-  }, [startTime, maxEndTime]);
+    // Минимум из настроек может быть длиннее самого длинного готового чипа.
+    const chips = [...new Set([minMinutes, ...DURATION_CHIPS_MIN])].sort((a, b) => a - b);
+    return chips.filter((d) => d >= minMinutes && d <= cap);
+  }, [startTime, maxEndTime, minMinutes]);
 
-  const defaultChip = availableChips.includes(60)
-    ? 60
-    : availableChips[0] ?? 30;
+  const defaultChip = availableChips[0] ?? minMinutes;
 
   const [durationMin, setDurationMin] = useState<number>(defaultChip);
   const [clientName, setClientName] = useState("");
@@ -104,13 +108,13 @@ export function MobileBookingSheet({
   }
 
   const endTime = endTimeFromDuration(startTime, durationMin, maxEndTime);
-  const actualChip = selectedChip(startTime, endTime);
+  const actualChip = selectedChip(startTime, endTime, availableChips);
   const actualDuration = parseHHMM(endTime) - parseHHMM(startTime);
   const billed = billedHours(startTime, endTime);
   const totalPrice = pricePerHour && billed > 0 ? billed * pricePerHour : null;
 
   const isValid =
-    actualDuration > 0 &&
+    actualDuration >= minMinutes &&
     parseHHMM(endTime) <= parseHHMM(maxEndTime) &&
     clientName.trim().length > 0;
 
@@ -189,6 +193,12 @@ export function MobileBookingSheet({
               </button>
             ))}
           </div>
+          {availableChips.length === 0 && (
+            <p role="alert" className="text-sm text-amber-700">
+              До следующей брони или закрытия меньше минимальной длительности ({minBookingHours} ч).
+              Выберите более раннее время.
+            </p>
+          )}
         </div>
 
         <div className="rounded-xl bg-zinc-50 border border-zinc-100 px-4 py-3 text-sm">

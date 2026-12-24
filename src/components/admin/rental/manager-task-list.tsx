@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useRouter } from "next/navigation";
 import { formatDate, formatDateTime } from "@/lib/format";
+import type { RentalApiBase } from "@/modules/rental/parks";
 
 type Task = {
   id: string;
@@ -41,7 +42,13 @@ const STATUS_VARIANT: Record<Task["status"], "warning" | "success" | "default"> 
   DEFERRED: "default",
 };
 
-export function ManagerTaskList({ tasks }: { tasks: Task[] }) {
+export function ManagerTaskList({
+  tasks,
+  apiBase,
+}: {
+  tasks: Task[];
+  apiBase: RentalApiBase;
+}) {
   const [filter, setFilter] = useState<"ALL" | "OPEN" | "RESOLVED" | "DEFERRED">("OPEN");
   const filtered = tasks.filter((t) => (filter === "ALL" ? true : t.status === filter));
 
@@ -64,7 +71,7 @@ export function ManagerTaskList({ tasks }: { tasks: Task[] }) {
 
       <div className="space-y-3">
         {filtered.map((t) => (
-          <TaskCard key={t.id} task={t} />
+          <TaskCard key={t.id} task={t} apiBase={apiBase} />
         ))}
         {filtered.length === 0 && (
           <p className="text-sm text-zinc-400 text-center py-8">Нет задач</p>
@@ -74,7 +81,7 @@ export function ManagerTaskList({ tasks }: { tasks: Task[] }) {
   );
 }
 
-function TaskCard({ task }: { task: Task }) {
+function TaskCard({ task, apiBase }: { task: Task; apiBase: RentalApiBase }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [showResolve, setShowResolve] = useState(false);
@@ -88,7 +95,7 @@ function TaskCard({ task }: { task: Task }) {
   async function submitResolve(markPaid: boolean) {
     setError(null);
     try {
-      const res = await fetch(`/api/rental/tasks/${task.id}`, {
+      const res = await fetch(`${apiBase}/tasks/${task.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -113,7 +120,7 @@ function TaskCard({ task }: { task: Task }) {
       return;
     }
     try {
-      const res = await fetch(`/api/rental/tasks/${task.id}`, {
+      const res = await fetch(`${apiBase}/tasks/${task.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -130,6 +137,8 @@ function TaskCard({ task }: { task: Task }) {
     }
   }
 
+  // Отложенная задача сама не вернётся: её закрывают или переносят здесь же.
+  const canResolve = task.status !== "RESOLVED";
   const tenant = task.contract?.tenant;
   const office = task.contract?.office;
 
@@ -171,7 +180,7 @@ function TaskCard({ task }: { task: Task }) {
             </div>
           )}
         </div>
-        {task.status === "OPEN" && !showResolve && (
+        {canResolve && !showResolve && (
           <div className="flex flex-col gap-2">
             <Button size="sm" onClick={() => setShowResolve(true)} disabled={pending}>
               Закрыть
@@ -180,7 +189,7 @@ function TaskCard({ task }: { task: Task }) {
         )}
       </div>
 
-      {task.status === "OPEN" && showResolve && (
+      {canResolve && showResolve && (
         <div className="mt-4 border-t border-zinc-100 pt-4 space-y-3">
           <div className="grid grid-cols-2 gap-3">
             <label className="block">

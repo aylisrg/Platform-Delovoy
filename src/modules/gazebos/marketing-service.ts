@@ -61,8 +61,8 @@ export async function getGazebosMarketingStats(
     cachedAt: new Date().toISOString(),
   };
 
-  // Cache the result
-  if (redisAvailable) {
+  // Сбой источника не кэшируем: иначе десять минут показывали бы нули вместо цифр.
+  if (redisAvailable && !avito.failed && !yandex.direct.failed && !yandex.metrika.failed) {
     try {
       await redis.setex(cacheKey, CACHE_TTL, JSON.stringify(result));
     } catch {

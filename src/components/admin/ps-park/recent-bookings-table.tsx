@@ -69,18 +69,22 @@ type Props = {
 export function RecentBookingsTable({ bookings, resourceMap }: Props) {
   const [bill, setBill] = useState<BookingBill | null>(null);
   const [loadingId, setLoadingId] = useState<string | null>(null);
+  const [billError, setBillError] = useState<string | null>(null);
 
   async function handleRowClick(b: RecentBooking) {
     if (b.status !== "COMPLETED") return;
     setLoadingId(b.id);
+    setBillError(null);
     try {
       const res = await fetch(`/api/ps-park/bookings/${b.id}/bill`);
       const json = await res.json();
       if (json.success && json.data) {
         setBill(json.data);
+      } else {
+        setBillError(json.error?.message ?? "Не удалось загрузить чек");
       }
     } catch {
-      // ignore
+      setBillError("Не удалось загрузить чек: нет связи с сервером");
     } finally {
       setLoadingId(null);
     }
@@ -94,6 +98,11 @@ export function RecentBookingsTable({ bookings, resourceMap }: Props) {
 
   return (
     <>
+      {billError && (
+        <p role="alert" className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+          {billError}
+        </p>
+      )}
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b border-zinc-100 text-left text-zinc-500">

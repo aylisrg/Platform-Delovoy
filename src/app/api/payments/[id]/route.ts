@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { apiResponse, apiNotFound, apiServerError } from "@/lib/api-response";
+import { rateLimit } from "@/lib/rate-limit";
 import { pollPayment } from "@/modules/payments/service";
 
 /**
@@ -10,10 +11,14 @@ import { pollPayment } from "@/modules/payments/service";
  * случай недоставленного вебхука).
  */
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    // Каждый запрос по незавершённому платежу уходит в API ЮKassa.
+    const limited = await rateLimit(request, "public");
+    if (limited) return limited;
+
     const { id } = await params;
     const status = await pollPayment(id);
     if (!status) return apiNotFound("Платёж не найден");

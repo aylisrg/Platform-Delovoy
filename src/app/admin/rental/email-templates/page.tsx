@@ -13,7 +13,7 @@ export default async function RentalEmailTemplatesPage() {
   if (!session?.user?.id || session.user.role !== "SUPERADMIN") forbidden();
 
   const templates = await prisma.emailTemplate.findMany({
-    where: { moduleSlug: "rental" },
+    where: { parkSlug: "delovoy" },
     orderBy: [{ isSystem: "desc" }, { name: "asc" }],
   });
 

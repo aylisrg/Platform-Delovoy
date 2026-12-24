@@ -73,10 +73,9 @@ export async function GET() {
     await prisma.$queryRaw`SELECT 1`;
     checks.database = { status: "healthy", latencyMs: Date.now() - dbStart };
   } catch (error) {
-    checks.database = {
-      status: "unhealthy",
-      error: error instanceof Error ? error.message : "Unknown error",
-    };
+    // Проба публичная: текст ошибки называет адрес базы, поэтому он только в журнале.
+    console.error("[health] database", error);
+    checks.database = { status: "unhealthy", error: "Database not available" };
   }
 
   // Check Redis
@@ -88,10 +87,8 @@ export async function GET() {
       await redis.ping();
       checks.redis = { status: "healthy", latencyMs: Date.now() - redisStart };
     } catch (error) {
-      checks.redis = {
-        status: "unhealthy",
-        error: error instanceof Error ? error.message : "Unknown error",
-      };
+      console.error("[health] redis", error);
+      checks.redis = { status: "unhealthy", error: "Redis not available" };
     }
   }
 

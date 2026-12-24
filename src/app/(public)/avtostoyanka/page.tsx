@@ -2,68 +2,65 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { getGuardedParkingInfo, getParkingPricing } from "@/modules/parking/service";
 import { getPublicPhone } from "@/modules/telephony/service";
-import { YandexMap, buildYandexOpenUrl } from "@/components/ui/yandex-map";
+import { YandexMap, buildYandexRouteUrl } from "@/components/ui/yandex-map";
 import { CallWidget } from "@/components/public/call-widget";
 import { Navbar } from "@landing/components/navbar";
 import { Footer } from "@landing/components/footer";
 import { PARK_LOCATION } from "@/lib/park-location";
+import { Faq } from "@/components/seo/faq";
+import { JsonLd } from "@/components/seo/json-ld";
+import {
+  breadcrumbJsonLd,
+  faqJsonLd,
+  formatRub,
+  minPrice,
+  openingHoursJsonLd,
+  pageMetadata,
+  placeJsonLd,
+  priceFromJsonLd,
+  type FaqItem,
+} from "@/lib/seo/site";
+import type { ParkingPricing } from "@/modules/parking/types";
 
 // Телефон берётся из конфигурации в БД (getPublicPhone) — рендерим по запросу,
 // как на странице /gazebos, чтобы сборка не пыталась пререндерить без БД.
 export const dynamic = "force-dynamic";
 
-const APP_URL = "https://delovoy-park.ru";
 const ACCENT = "#16A34A";
 
-const fmt = (n: number) => n.toLocaleString("ru-RU") + " ₽";
-
-const jsonLd = {
-  "@context": "https://schema.org",
-  "@graph": [
-    {
-      "@type": "BreadcrumbList",
-      itemListElement: [
-        { "@type": "ListItem", position: 1, name: "Главная", item: APP_URL },
-        { "@type": "ListItem", position: 2, name: "Автостоянка", item: `${APP_URL}/avtostoyanka` },
-      ],
-    },
-    {
-      "@type": "ParkingFacility",
-      "@id": `${APP_URL}/avtostoyanka`,
-      name: "Охраняемая автостоянка — Деловой Парк",
-      description:
-        "Охраняемая автостоянка в Селятино: круглосуточно, видеонаблюдение, освещение. Ночной и суточный тариф для легкового и грузового транспорта.",
-      url: `${APP_URL}/avtostoyanka`,
-      address: {
-        "@type": "PostalAddress",
-        addressLocality: "Селятино",
-        addressRegion: "Московская область",
-        addressCountry: "RU",
-      },
-      geo: { "@type": "GeoCoordinates", latitude: PARK_LOCATION.lat, longitude: PARK_LOCATION.lon },
-      openingHoursSpecification: {
-        "@type": "OpeningHoursSpecification",
-        dayOfWeek: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
-        opens: "00:00",
-        closes: "23:59",
-      },
-    },
-  ],
-};
-
-export const metadata: Metadata = {
-  title: "Автостоянка",
+export const metadata: Metadata = pageMetadata({
+  title: "Охраняемая стоянка в Селятино для грузовых и легковых авто",
   description:
-    "Охраняемая автостоянка в бизнес-парке Деловой, Селятино. Круглосуточно, видеонаблюдение, освещение. Ночной и суточный тариф для легкового и грузового транспорта.",
-  alternates: { canonical: "/avtostoyanka" },
-  openGraph: {
-    title: "Охраняемая автостоянка — Деловой Парк",
-    description:
-      "Оставьте авто под охраной: круглосуточно, видеонаблюдение, освещение. Селятино, 30 км от Москвы по Киевскому шоссе.",
-    url: "/avtostoyanka",
-    images: [{ url: "/og-image.png", width: 1200, height: 630 }],
-  },
-};
+    "Платная стоянка на Киевском шоссе, 30 км от Москвы: оставить машину или грузовик на ночь, на сутки и дольше. Охрана и видеонаблюдение круглосуточно, въезд 24/7. Цены и маршрут.",
+  path: "/avtostoyanka",
+});
+
+function buildFaq(pricing: ParkingPricing): FaqItem[] {
+  return [
+    {
+      question: "Сколько стоит стоянка?",
+      answer: `${pricing.tariffs
+        .map((tariff) => `${tariff.vehicle} — ${formatRub(tariff.nightPrice)} за ночь, далее ${formatRub(tariff.dayPrice)} за сутки`)
+        .join(". ")}. Ночь — ${pricing.nightWindow}.`,
+    },
+    {
+      question: "Можно ли оставить грузовик?",
+      answer: "Да, на площадке есть места и для грузовых, и для легковых автомобилей. Охрана на въезде покажет свободное.",
+    },
+    {
+      question: "Можно ли приехать ночью?",
+      answer: "Да, стоянка работает круглосуточно и без выходных: заехать и забрать машину можно в любое время.",
+    },
+    {
+      question: "Как оплатить?",
+      answer: "Наличными или онлайн, по тарифу за ночь или за сутки.",
+    },
+    {
+      question: "Где находится стоянка?",
+      answer: "Селятино, Промышленная ул., 1, территория бизнес-парка «Деловой». Это 30 км от Москвы по Киевскому шоссе.",
+    },
+  ];
+}
 
 // Иконки по порядку карточек преимуществ.
 const FEATURE_ICONS = [
@@ -87,12 +84,25 @@ export default async function AvtostoyankaPage() {
     getPublicPhone("parking"),
   ]);
   const pricing = getParkingPricing();
+  const faq = buildFaq(pricing);
 
   return (
     <>
-      <script
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+      <JsonLd
+        graph={[
+          breadcrumbJsonLd("Охраняемая стоянка", "/avtostoyanka"),
+          placeJsonLd({
+            type: "ParkingFacility",
+            path: "/avtostoyanka",
+            name: "Охраняемая стоянка бизнес-парка «Деловой»",
+            description: "Платная охраняемая стоянка в Селятино для грузовых и легковых автомобилей, круглосуточно.",
+            isAccessibleForFree: false,
+            ...(phoneInfo && { telephone: phoneInfo.phone }),
+            openingHoursSpecification: openingHoursJsonLd("00:00", "23:59"),
+            ...priceFromJsonLd("Стоянка на сутки", minPrice(pricing.tariffs.map((tariff) => tariff.dayPrice)), "сутки"),
+          }),
+          faqJsonLd(faq),
+        ]}
       />
       <div className="bg-white min-h-screen">
         <Navbar action={{ href: "#directions", label: "Как добраться" }} />
@@ -125,11 +135,11 @@ export default async function AvtostoyankaPage() {
                 className="font-[family-name:var(--font-manrope)] font-[500] text-[#1d1d1f] mt-5"
                 style={{ fontSize: "clamp(38px, 6vw, 64px)", letterSpacing: "-2px", lineHeight: 0.98 }}
               >
-                Охраняемая автостоянка
+                Охраняемая стоянка в&nbsp;Селятино
               </h1>
               <p className="text-[#4b4b4f] font-[family-name:var(--font-inter)] text-lg mt-5 leading-relaxed">
-                {info.tagline}. Круглосуточный доступ, видеонаблюдение и освещение —
-                в бизнес-парке «Деловой», Селятино.
+                {info.tagline}. Для легковых и грузовых автомобилей: круглосуточный въезд,
+                видеонаблюдение и освещение, 30 км от Москвы по Киевскому шоссе.
               </p>
 
               <div className="flex flex-wrap items-center gap-3 mt-8">
@@ -144,6 +154,15 @@ export default async function AvtostoyankaPage() {
                     Позвонить {phoneInfo.displayPhone}
                   </a>
                 )}
+                <a
+                  href={buildYandexRouteUrl(PARK_LOCATION.lat, PARK_LOCATION.lon, 16)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-11 items-center gap-2 font-[family-name:var(--font-inter)] font-medium text-sm px-5 py-3 rounded-full text-white transition-opacity hover:opacity-90"
+                  style={{ backgroundColor: "#15803D" }}
+                >
+                  Построить маршрут
+                </a>
                 <a
                   href="#price"
                   className="inline-flex items-center gap-2 font-[family-name:var(--font-inter)] font-medium text-sm px-5 py-3 rounded-full transition-colors"
@@ -236,8 +255,8 @@ export default async function AvtostoyankaPage() {
                   {pricing.tariffs.map((t, i) => (
                     <tr key={t.vehicle} className={i > 0 ? "border-t border-black/[0.04]" : ""}>
                       <td className="px-6 py-4 font-medium">{t.vehicle}</td>
-                      <td className="px-6 py-4 text-right tabular-nums">{fmt(t.nightPrice)}</td>
-                      <td className="px-6 py-4 text-right tabular-nums">{fmt(t.dayPrice)}</td>
+                      <td className="px-6 py-4 text-right tabular-nums">{formatRub(t.nightPrice)}</td>
+                      <td className="px-6 py-4 text-right tabular-nums">{formatRub(t.dayPrice)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -254,11 +273,11 @@ export default async function AvtostoyankaPage() {
                   <div className="grid grid-cols-2 gap-3 text-sm">
                     <div>
                       <div className="text-xs text-[#86868b] mb-1">Ночь</div>
-                      <div className="text-[#1d1d1f] tabular-nums">{fmt(t.nightPrice)}</div>
+                      <div className="text-[#1d1d1f] tabular-nums">{formatRub(t.nightPrice)}</div>
                     </div>
                     <div>
                       <div className="text-xs text-[#86868b] mb-1">Сутки</div>
-                      <div className="text-[#1d1d1f] tabular-nums">{fmt(t.dayPrice)}</div>
+                      <div className="text-[#1d1d1f] tabular-nums">{formatRub(t.dayPrice)}</div>
                     </div>
                   </div>
                 </div>
@@ -316,12 +335,14 @@ export default async function AvtostoyankaPage() {
               lon={PARK_LOCATION.lon}
               zoom={16}
               title="Охраняемая автостоянка — бизнес-парк «Деловой», Селятино"
+              address="Селятино, Промышленная ул., 1 — въезд на территорию бизнес-парка «Деловой»"
               theme="light"
-              className="aspect-[16/9] min-h-[420px]"
-              ctaLabel="Построить маршрут"
+              className="aspect-[4/3] min-h-[300px] sm:aspect-[16/9] sm:min-h-[420px]"
             />
           </div>
         </section>
+
+        <Faq items={faq} />
 
         {/* CTA */}
         <section className="px-6 pb-24">
@@ -348,14 +369,14 @@ export default async function AvtostoyankaPage() {
                     Позвонить {phoneInfo.displayPhone}
                   </a>
                 )}
-                <Link
-                  href={buildYandexOpenUrl(PARK_LOCATION.lat, PARK_LOCATION.lon, 16)}
+                <a
+                  href={buildYandexRouteUrl(PARK_LOCATION.lat, PARK_LOCATION.lon, 16)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-2 font-[family-name:var(--font-inter)] font-medium text-sm px-6 py-3.5 rounded-full bg-white text-[#1d1d1f] hover:bg-[#f5f5f7] transition-colors"
                 >
                   Построить маршрут
-                </Link>
+                </a>
               </div>
             </div>
           </div>

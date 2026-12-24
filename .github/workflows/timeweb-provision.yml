@@ -30,7 +30,7 @@ on:
         description: "Server ID (for setup-server/status — leave empty for auto-detect)"
         required: false
       ssh_public_key:
-        description: "SSH public key (for add-ssh-key action)"
+        description: "Публичный SSH-ключ (обязателен, если ключа в Timeweb ещё нет)"
         required: false
       domain:
         description: "Domain name"
@@ -60,6 +60,8 @@ jobs:
       - name: Add SSH Key
         if: inputs.action == 'add-ssh-key' || inputs.action == 'full-provision'
         id: ssh_key
+        env:
+          PUB_KEY: ${{ inputs.ssh_public_key }}
         run: |
           # Check if key already exists
           EXISTING=$(curl -s -H "Authorization: Bearer ${{ secrets.TIMEWEB_API_TOKEN }}" \
@@ -71,22 +73,19 @@ jobs:
             echo "SSH key already exists: $KEY_ID"
             echo "ssh_key_id=$KEY_ID" >> $GITHUB_OUTPUT
           else
-            if [ -z "${{ inputs.ssh_public_key }}" ]; then
-              # Generate a new key pair for deploy
-              ssh-keygen -t ed25519 -f /tmp/deploy_key -N "" -C "deploy@delovoy-park"
-              PUB_KEY=$(cat /tmp/deploy_key.pub)
-              echo "::warning::Generated new SSH key pair. SAVE THE PRIVATE KEY as VPS_SSH_KEY secret!"
-              echo "--- PRIVATE KEY (save as GitHub Secret VPS_SSH_KEY) ---"
-              cat /tmp/deploy_key
-              echo "--- END PRIVATE KEY ---"
-            else
-              PUB_KEY="${{ inputs.ssh_public_key }}"
-            fi
+            # Пару генерирует владелец у себя: приватный ключ нельзя печатать в лог
+            # Actions — репозиторий публичный.
+            case "$PUB_KEY" in
+              "ssh-ed25519 "*|"ssh-rsa "*|"ecdsa-sha2-"*) ;;
+              *)
+                echo "::error::Передайте ssh_public_key. Пара создаётся локально: ssh-keygen -t ed25519 -f deploy_key; приватный ключ — сразу в секрет VPS_SSH_KEY."
+                exit 1 ;;
+            esac
 
             RESULT=$(curl -s -X POST \
               -H "Authorization: Bearer ${{ secrets.TIMEWEB_API_TOKEN }}" \
               -H "Content-Type: application/json" \
-              -d "{\"name\": \"deploy-delovoy\", \"body\": \"$PUB_KEY\"}" \
+              -d "$(jq -n --arg body "$PUB_KEY" '{name: "deploy-delovoy", body: $body}')" \
               "${{ env.TIMEWEB_API }}/api/v1/ssh-keys")
             KEY_ID=$(echo "$RESULT" | jq '.ssh_key.id')
             echo "SSH key created: $KEY_ID"

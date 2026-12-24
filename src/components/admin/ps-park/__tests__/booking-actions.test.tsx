@@ -115,3 +115,24 @@ describe("BookingActions (ps-park) — Заехал / Не пришёл (#436)",
     expect(screen.queryByText("Не пришёл")).toBeNull();
   });
 });
+
+describe("BookingActions (ps-park) — повторные клики", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    cleanup();
+  });
+
+  it("пока запрос в пути, быстрые кнопки заблокированы", async () => {
+    let respond!: (r: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise((resolve) => { respond = resolve; })));
+
+    render(<BookingActions bookingId="booking-1" currentStatus="CONFIRMED" />);
+    fireEvent.click(screen.getByText("Заехал"));
+    fireEvent.click(screen.getByText("Заехал"));
+    fireEvent.click(screen.getByText("Не пришёл"));
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+    respond({ ok: true, status: 200, json: async () => ({ success: true, data: {} }) } as Response);
+    await waitFor(() => expect((screen.getByText("Заехал") as HTMLButtonElement).disabled).toBe(false));
+  });
+});

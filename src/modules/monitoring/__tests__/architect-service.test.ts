@@ -32,6 +32,11 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 
+const privateHealth = vi.hoisted(() => ({ management: vi.fn(), telephony: vi.fn(), payments: vi.fn() }));
+vi.mock("@/modules/management/service", () => ({ getHealth: privateHealth.management }));
+vi.mock("@/modules/telephony/service", () => ({ getTelephonyHealth: privateHealth.telephony }));
+vi.mock("@/app/api/payments/health/route", () => ({ GET: privateHealth.payments }));
+
 vi.mock("@/lib/logger", () => ({
   logAudit: vi.fn(),
   log: {
@@ -116,6 +121,32 @@ describe("getSystemMap", () => {
 
     const result = await getSystemMap();
     expect(result[0].healthStatus).toBe("degraded");
+  });
+
+  it.each([
+    ["без обёртки data", { module: "cafe", status: "healthy", metrics: { todayOrders: 3 } }, "healthy", { todayOrders: 3 }],
+    ["ok: true", { success: true, data: { ok: true } }, "healthy", {}],
+    ["вложенные проверки", { data: { status: "degraded", checks: { redis: { status: "unhealthy" } } } }, "degraded", { redis: "unhealthy" }],
+    ["неизвестный ответ", {}, "unhealthy", {}],
+  ])("понимает формат пробы: %s", async (_name, body, status, metrics) => {
+    vi.mocked(prisma.module.findMany).mockResolvedValue([mockModule()] as never);
+    vi.mocked(fetch).mockResolvedValue({ ok: true, json: async () => body } as Response);
+
+    expect((await getSystemMap())[0]).toMatchObject({ healthStatus: status, metrics });
+  });
+
+  it("закрытые сессией проверки спрашивает напрямую, а не запросом к себе", async () => {
+    vi.mocked(prisma.module.findMany).mockResolvedValue(
+      ["management", "telephony", "payments", "sauna"].map((slug) => mockModule({ id: slug, slug })) as never
+    );
+    privateHealth.management.mockResolvedValue({ status: "healthy", checks: { database: true } });
+    privateHealth.telephony.mockResolvedValue({ status: "ok" });
+    privateHealth.payments.mockResolvedValue(Response.json({ data: { status: "degraded" } }));
+
+    const result = await getSystemMap();
+
+    expect(result.map((m) => m.healthStatus)).toEqual(["healthy", "healthy", "degraded", "degraded"]);
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("returns unhealthy when health endpoint returns non-ok HTTP", async () => {
@@ -291,6 +322,34 @@ describe("getAggregateAnalytics", () => {
     expect(result.systemEvents).toBeDefined();
   });
 
+  it("считает московские сутки, без будущих броней и удалённых записей", async () => {
+    vi.useFakeTimers({ now: new Date("2026-12-23T22:30:00Z") }); // 24.12, 01:30 МСК
+    try {
+      await getAggregateAnalytics();
+    } finally {
+      vi.useRealTimers();
+    }
+    const rest = { status: { not: "CANCELLED" }, deletedAt: null };
+    expect(prisma.booking.count).toHaveBeenCalledWith({
+      where: { date: { gte: new Date("2026-12-24"), lt: new Date("2026-12-25") }, ...rest },
+    });
+    expect(vi.mocked(prisma.booking.groupBy).mock.calls[0][0].where).toEqual({
+      date: { gte: new Date("2026-12-17"), lt: new Date("2026-12-25") },
+      ...rest,
+    });
+    expect(prisma.order.count).toHaveBeenCalledWith({
+      where: { createdAt: { gte: new Date("2026-12-23T21:00:00Z") }, ...rest },
+    });
+  });
+
+  it("включает последний день выбранного периода", async () => {
+    await getAggregateAnalytics({ dateFrom: "2026-12-01", dateTo: "2026-12-05" });
+    expect(vi.mocked(prisma.booking.groupBy).mock.calls[0][0].where?.date).toEqual({
+      gte: new Date("2026-12-01"),
+      lt: new Date("2026-12-06"),
+    });
+  });
+
   it("aggregates booking groups by module", async () => {
     vi.mocked(prisma.booking.groupBy).mockResolvedValue([
       { moduleSlug: "gazebos", _count: { id: 5 } },
@@ -377,6 +436,13 @@ describe("getPaginatedAuditLogs", () => {
         where: expect.objectContaining({ userId: "user-42" }),
       })
     );
+  });
+
+  it("фильтрует журнал по московским суткам включительно", async () => {
+    await getPaginatedAuditLogs({ dateFrom: "2026-12-01", dateTo: "2026-12-05" });
+    expect(prisma.auditLog.count).toHaveBeenCalledWith({
+      where: { createdAt: { gte: new Date("2026-11-30T21:00:00Z"), lt: new Date("2026-12-05T21:00:00Z") } },
+    });
   });
 
   it("passes entity filter to Prisma", async () => {

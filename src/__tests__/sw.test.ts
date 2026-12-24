@@ -29,6 +29,8 @@ type Testables = {
   ) => Promise<Response>;
 };
 
+const precached: string[] = [];
+
 class FakeCache {
   store = new Map<string, Response>();
   putShouldThrow = false;
@@ -39,6 +41,9 @@ class FakeCache {
   async put(request: string, response: Response): Promise<void> {
     if (this.putShouldThrow) throw new Error("QuotaExceededError");
     this.store.set(request, response);
+  }
+  async addAll(urls: string[]): Promise<void> {
+    precached.push(...urls);
   }
   async delete(request: string): Promise<boolean> {
     return this.store.delete(request);
@@ -192,6 +197,18 @@ describe("trimCache", () => {
     expect(cache.store.size).toBe(1);
   });
 
+  it("офлайн-страница не вытесняется статикой, хотя лежит в кэше дольше всех", async () => {
+    const cache = new FakeCache();
+    cache.store.set("/webapp/offline", ok());
+    for (let i = 0; i < 5; i++) cache.store.set(`/_next/static/${i}.js`, ok());
+    await t.trimCache(cache, 3);
+    expect([...cache.store.keys()]).toEqual([
+      "/webapp/offline",
+      "/_next/static/3.js",
+      "/_next/static/4.js",
+    ]);
+  });
+
   it("static handler applies MAX_CACHE_ENTRIES cap", async () => {
     const storage = new FakeCacheStorage();
     for (let i = 0; i < t.MAX_CACHE_ENTRIES + 5; i++) {
@@ -251,6 +268,19 @@ describe("cache versioning", () => {
   });
 });
 
+describe("install", () => {
+  it("в прекэш попадает только обезличенное, без страниц вошедшего", async () => {
+    let pending: Promise<unknown> = Promise.resolve();
+    listeners.get("install")?.({
+      waitUntil: (p: Promise<unknown>) => {
+        pending = p;
+      },
+    });
+    await pending;
+    expect(precached).toEqual(["/webapp/offline", "/icons/webapp-192.png"]);
+  });
+});
+
 describe("notificationclick (ADR 2026-10-25 §Q4)", () => {
   function client(url: string) {
     const navigated: string[] = [];
@@ -284,6 +314,15 @@ describe("notificationclick (ADR 2026-10-25 §Q4)", () => {
     await click({ url: "https://delovoy-park.ru/r/AAAAAAAAAAAAAAAAAAAAAA", target: "/webapp/bookings" });
     expect(admin.navigated).toEqual([]);
     expect(webapp.navigated).toEqual(["https://delovoy-park.ru/r/AAAAAAAAAAAAAAAAAAAAAA"]);
+  });
+
+  it("если окно не даёт собой управлять, ссылка открывается в новом", async () => {
+    const uncontrolled = client("https://delovoy-park.ru/webapp");
+    uncontrolled.navigate = () => Promise.reject(new TypeError("not controlled"));
+    windowClients = [uncontrolled];
+    openedWindows.length = 0;
+    await click({ url: "https://delovoy-park.ru/webapp/bookings" });
+    expect(openedWindows).toEqual(["https://delovoy-park.ru/webapp/bookings"]);
   });
 
   it("without a matching window opens a new one; a foreign origin falls back to the dashboard", async () => {

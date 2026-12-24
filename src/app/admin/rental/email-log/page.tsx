@@ -25,7 +25,7 @@ export default async function RentalEmailLogPage() {
   }
 
   const logs = await prisma.emailLog.findMany({
-    where: { moduleSlug: "rental" },
+    where: { parkSlug: "delovoy" },
     orderBy: { sentAt: "desc" },
     take: 100,
   });

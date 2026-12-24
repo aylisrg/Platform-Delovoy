@@ -6,14 +6,18 @@ vi.mock("@/lib/db", () => ({
       findUnique: vi.fn(),
     },
     rentalPayment: {
+      findUnique: vi.fn(),
       createMany: vi.fn(),
       deleteMany: vi.fn(),
       update: vi.fn(),
       findMany: vi.fn(),
     },
     managerTask: {
+      findUnique: vi.fn(),
+      update: vi.fn(),
       updateMany: vi.fn(),
     },
+    $transaction: vi.fn(),
   },
 }));
 
@@ -24,17 +28,24 @@ import {
   regeneratePendingPayments,
   autoResolveTasksForContract,
   listUpcomingPayments,
+  resolveManagerTask,
+  updateRentalPayment,
 } from "@/modules/rental/payments";
 
 const mockedPrisma = prisma as unknown as {
   rentalContract: { findUnique: ReturnType<typeof vi.fn> };
   rentalPayment: {
+    findUnique: ReturnType<typeof vi.fn>;
     createMany: ReturnType<typeof vi.fn>;
     deleteMany: ReturnType<typeof vi.fn>;
     update: ReturnType<typeof vi.fn>;
     findMany: ReturnType<typeof vi.fn>;
   };
-  managerTask: { updateMany: ReturnType<typeof vi.fn> };
+  managerTask: {
+    findUnique: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+  };
+  $transaction: ReturnType<typeof vi.fn>;
 };
 
 beforeEach(() => {
@@ -136,10 +147,42 @@ describe("autoResolveTasksForContract", () => {
 describe("listUpcomingPayments", () => {
   it("queries unpaid within range and filters contract status", async () => {
     mockedPrisma.rentalPayment.findMany.mockResolvedValue([]);
-    await listUpcomingPayments(7);
+    await listUpcomingPayments(7, "nedelovoy");
     const args = mockedPrisma.rentalPayment.findMany.mock.calls[0][0];
     expect(args.where.paidAt).toBe(null);
     expect(args.where.contract.status.in).toContain("ACTIVE");
     expect(args.where.contract.status.in).toContain("EXPIRING");
+    expect(args.where.contract.parkSlug).toBe("nedelovoy");
+  });
+});
+
+describe("платёж и задача чужого парка", () => {
+  it("updateRentalPayment не меняет платёж, если договор другого парка", async () => {
+    mockedPrisma.rentalPayment.findUnique.mockResolvedValue(null);
+
+    const result = await updateRentalPayment("p1", { amount: 1 }, "u1", "nedelovoy");
+
+    expect(result).toBeNull();
+    expect(mockedPrisma.rentalPayment.findUnique).toHaveBeenCalledWith({
+      where: { id: "p1", contract: { parkSlug: "nedelovoy" } },
+    });
+    expect(mockedPrisma.rentalPayment.update).not.toHaveBeenCalled();
+  });
+
+  it("resolveManagerTask ищет задачу только в своём парке", async () => {
+    mockedPrisma.managerTask.findUnique.mockResolvedValue(null);
+
+    const result = await resolveManagerTask(
+      "t1",
+      { status: "RESOLVED", markPaymentPaid: true },
+      "u1",
+      "delovoy"
+    );
+
+    expect(result).toBeNull();
+    expect(mockedPrisma.managerTask.findUnique).toHaveBeenCalledWith({
+      where: { id: "t1", parkSlug: "delovoy" },
+    });
+    expect(mockedPrisma.$transaction).not.toHaveBeenCalled();
   });
 });

@@ -25,27 +25,24 @@ describe("GET /api/telephony/calls access regression", () => {
   it("never falls back to an unscoped journal on malformed query parameters", async () => {
     setRole("USER");
     expect((await GET(request("?page=bad"))).status).toBe(403);
-    setRole("MANAGER");
+    setRole("SUPERADMIN");
+    vi.mocked(getUserAdminAccess).mockResolvedValue({ role: "SUPERADMIN", sections: ["telephony"] });
     expect((await GET(request("?page=bad"))).status).toBe(422);
-    expect((await GET(request())).status).toBe(403);
     expect(listCalls).not.toHaveBeenCalled();
   });
 
-  it("requires section access for a manager before reading their module", async () => {
+  it("гейт как у страницы «Звонки»: раздел направления журнал не открывает", async () => {
     setRole("MANAGER");
-    vi.mocked(getUserAdminAccess).mockResolvedValue({ role: "MANAGER", sections: [] });
+    vi.mocked(getUserAdminAccess).mockResolvedValue({ role: "MANAGER", sections: ["gazebos"] });
+    expect((await GET(request())).status).toBe(403);
     expect((await GET(request("?moduleSlug=gazebos"))).status).toBe(403);
     expect(listCalls).not.toHaveBeenCalled();
-    vi.mocked(getUserAdminAccess).mockResolvedValue({ role: "MANAGER", sections: ["gazebos"] });
-    vi.mocked(listCalls).mockResolvedValue({ calls: [], total: 0, page: 1, perPage: 20 });
-    const response = await GET(request("?moduleSlug=gazebos"));
-    expect(response.status).toBe(200);
-    expect(listCalls).toHaveBeenCalledWith(expect.objectContaining({ moduleSlug: "gazebos" }));
   });
 
   it("allows the owner's valid unscoped request and denies guests", async () => {
     expect((await GET(request())).status).toBe(401);
     setRole("SUPERADMIN");
+    vi.mocked(getUserAdminAccess).mockResolvedValue({ role: "SUPERADMIN", sections: ["telephony"] });
     vi.mocked(listCalls).mockResolvedValue({ calls: [], total: 0, page: 1, perPage: 20 });
     expect((await GET(request())).status).toBe(200);
   });

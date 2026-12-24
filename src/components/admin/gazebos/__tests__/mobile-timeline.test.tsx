@@ -59,3 +59,41 @@ describe("GazeboMobileTimeline: уборка (issue #1091)", () => {
     expect(screen.queryByTestId("mobile-cleaning-b-1")).toBeNull();
   });
 });
+
+describe("GazeboMobileTimeline: брони не по сетке", () => {
+  afterEach(() => cleanup());
+
+  const at = (id: string, from: string, to: string, clientName: string) => ({
+    ...makeData().bookings[0],
+    id,
+    startTime: new Date(`${DATE}T${from}:00+03:00`).toISOString(),
+    endTime: new Date(`${DATE}T${to}:00+03:00`).toISOString(),
+    clientName,
+  });
+
+  it("бронь с 12:15 и бронь, начатая до открытия, видны и открываются", () => {
+    render(
+      <GazeboMobileTimeline
+        initialData={makeData({ bookings: [at("b-1", "07:00", "09:00", "Ранний"), at("b-2", "12:15", "14:15", "Четвертной")] })}
+        initialDate={DATE}
+      />,
+    );
+
+    expect(screen.getByText("Ранний")).toBeTruthy();
+    expect(screen.getByText("12:15–14:15")).toBeTruthy();
+    // Слот 12:00 задет бронью — его не предлагают как свободный.
+    expect(screen.queryByText("12:00")).toBeNull();
+    expect(screen.getByText("14:30")).toBeTruthy();
+  });
+
+  it("уборка после брони, закончившейся не по сетке, не пропадает", () => {
+    render(
+      <GazeboMobileTimeline
+        initialData={makeData({ bookings: [at("b-1", "10:00", "12:15", "Иван")], cleaningBufferMinutes: 60 })}
+        initialDate={DATE}
+      />,
+    );
+
+    expect(screen.getByTestId("mobile-cleaning-b-1").textContent).toContain("12:15–13:15");
+  });
+});

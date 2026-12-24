@@ -9,13 +9,35 @@
  *
  * Идемпотентность: все upsert по уникальным ключам из ADR-0001 §"Идемпотентность".
  *   - update-блоки НЕ перезаписывают `isActive`, `createdAt`, `config`.
+ *   - Resource, MenuItem, Office и RecurringExpense создаются только в пустую
+ *     таблицу модуля (seedIfEmpty): дальше ими распоряжается админка.
  *   - Никаких `prisma.$connect/$disconnect`, никаких `process.exit`.
  *
  * НЕ содержит PII.
  */
-import type { PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
 import { CAFE_MENU } from "../lib/cafe-menu";
 import { getSeededSuperadminTelegramId } from "../../src/lib/seeded-superadmin";
+
+/**
+ * Начальные записи справочника — только если в нём ещё ничего нет. Сверка по
+ * имени на каждом деплое возвращала то, что в админке переименовали или удалили:
+ * дубль беседки, офис «101» после переименования, удалённый расход.
+ * `count` обязан учитывать и выключенные, и удалённые записи. Одна транзакция:
+ * половина справочника после сбоя уже не дозаполнилась бы.
+ */
+async function seedIfEmpty<T>(
+  prisma: PrismaClient,
+  count: number,
+  rows: T[],
+  create: (tx: Prisma.TransactionClient, row: T) => Promise<unknown>,
+): Promise<number> {
+  if (count > 0) return 0;
+  await prisma.$transaction(async (tx) => {
+    for (const row of rows) await create(tx, row);
+  });
+  return rows.length;
+}
 
 export async function seedCore(prisma: PrismaClient): Promise<void> {
   const startedAt = new Date().toISOString();
@@ -225,15 +247,13 @@ export async function seedCore(prisma: PrismaClient): Promise<void> {
     },
   ];
 
-  for (const g of gazebos) {
-    const existing = await prisma.resource.findFirst({
-      where: { moduleSlug: g.moduleSlug, name: g.name },
-    });
-    if (!existing) {
-      await prisma.resource.create({ data: g });
-    }
-  }
-  console.log(`  ✓ Gazebo resources: ${gazebos.length}`);
+  const gazebosCreated = await seedIfEmpty(
+    prisma,
+    await prisma.resource.count({ where: { moduleSlug: "gazebos" } }),
+    gazebos,
+    (tx, data) => tx.resource.create({ data }),
+  );
+  console.log(`  ✓ Gazebo resources: ${gazebosCreated} new`);
 
   // === RESOURCES: PlayStation столы (4 шт) ===
   const psTables = [
@@ -267,38 +287,25 @@ export async function seedCore(prisma: PrismaClient): Promise<void> {
     },
   ];
 
-  for (const t of psTables) {
-    const existing = await prisma.resource.findFirst({
-      where: { moduleSlug: t.moduleSlug, name: t.name },
-    });
-    if (!existing) {
-      await prisma.resource.create({ data: t });
-    }
-  }
-  console.log(`  ✓ Плей Парк tables: ${psTables.length}`);
+  const psTablesCreated = await seedIfEmpty(
+    prisma,
+    await prisma.resource.count({ where: { moduleSlug: "ps-park" } }),
+    psTables,
+    (tx, data) => tx.resource.create({ data }),
+  );
+  console.log(`  ✓ Плей Парк tables: ${psTablesCreated} new`);
 
   // === MENU ITEMS: Кафе ===
   // Прайс с настенных лайтбоксов — scripts/lib/cafe-menu.ts.
-  // У MenuItem нет уникального ограничения. Создаём только если name+moduleSlug
-  // ещё не существует. Существующие записи НЕ обновляем — менеджер кафе мог
-  // подкрутить цены и описания через UI.
-  let menuCreated = 0;
-  for (const item of CAFE_MENU) {
-    const existing = await prisma.menuItem.findFirst({
-      where: { name: item.name, moduleSlug: "cafe" },
-    });
-    if (!existing) {
-      await prisma.menuItem.create({
-        data: { ...item, moduleSlug: "cafe" },
-      });
-      menuCreated += 1;
-    }
-  }
-  console.log(`  ✓ Menu items: ${CAFE_MENU.length} total, ${menuCreated} new`);
+  const menuCreated = await seedIfEmpty(
+    prisma,
+    await prisma.menuItem.count({ where: { moduleSlug: "cafe" } }),
+    CAFE_MENU,
+    (tx, item) => tx.menuItem.create({ data: { ...item, moduleSlug: "cafe" } }),
+  );
+  console.log(`  ✓ Menu items: ${menuCreated} new`);
 
   // === OFFICES (демо) ===
-  // Office имеет составной unique (building, floor, number). Цена/площадь
-  // могут быть скорректированы менеджером — не перезаписываем.
   const offices = [
     { number: "101", floor: 1, building: 1, area: 25, pricePerMonth: 35000 },
     { number: "102", floor: 1, building: 1, area: 40, pricePerMonth: 55000 },
@@ -307,25 +314,16 @@ export async function seedCore(prisma: PrismaClient): Promise<void> {
     { number: "301", floor: 3, building: 1, area: 35, pricePerMonth: 48000 },
   ];
 
-  for (const office of offices) {
-    await prisma.office.upsert({
-      where: {
-        parkSlug_building_floor_number: {
-          parkSlug: "delovoy",
-          building: office.building,
-          floor: office.floor,
-          number: office.number,
-        },
-      },
-      // Не перезаписываем area/pricePerMonth/status — это бизнес-данные.
-      update: {},
-      create: { ...office, parkSlug: "delovoy" },
-    });
-  }
-  console.log(`  ✓ Offices: ${offices.length}`);
+  const officesCreated = await seedIfEmpty(
+    prisma,
+    await prisma.office.count({ where: { parkSlug: "delovoy" } }),
+    offices,
+    (tx, office) => tx.office.create({ data: { ...office, parkSlug: "delovoy" } }),
+  );
+  console.log(`  ✓ Offices: ${officesCreated} new`);
 
   // === RECURRING EXPENSES (заглушки для IT-инфраструктуры) ===
-  // Создаются только если ещё нет — суммы менеджер обновляет вручную.
+  // Суммы менеджер обновляет вручную.
   const admin = await prisma.user.findFirst({
     where: { role: "SUPERADMIN" },
   });
@@ -362,21 +360,13 @@ export async function seedCore(prisma: PrismaClient): Promise<void> {
     },
   ];
 
-  let recurringCreated = 0;
-  for (const r of initialRecurring) {
-    const existing = await prisma.recurringExpense.findFirst({
-      where: { name: r.name, deletedAt: null },
-    });
-    if (!existing) {
-      await prisma.recurringExpense.create({
-        data: { ...r, createdById: adminId },
-      });
-      recurringCreated += 1;
-    }
-  }
-  console.log(
-    `  ✓ Recurring expenses: ${initialRecurring.length} total, ${recurringCreated} new`,
+  const recurringCreated = await seedIfEmpty(
+    prisma,
+    await prisma.recurringExpense.count(),
+    initialRecurring,
+    (tx, expense) => tx.recurringExpense.create({ data: { ...expense, createdById: adminId } }),
   );
+  console.log(`  ✓ Recurring expenses: ${recurringCreated} new`);
 
   console.log(`[${new Date().toISOString()}] ✅ seedCore: done`);
 }

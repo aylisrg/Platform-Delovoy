@@ -21,7 +21,9 @@ export async function GET(
     if (denied) return denied;
 
     const { id } = await params;
-    const contract = await prisma.rentalContract.findUnique({ where: { id } });
+    const contract = await prisma.rentalContract.findUnique({
+      where: { id, parkSlug: "delovoy" },
+    });
     if (!contract) return apiNotFound("Договор не найден");
 
     const queryParams = Object.fromEntries(request.nextUrl.searchParams.entries());

@@ -1,12 +1,14 @@
 import { prisma } from "@/lib/db";
 import { randomUUID } from "node:crypto";
-import type { Payment, Prisma } from "@prisma/client";
+import type { Payment, PaymentRefund, Prisma } from "@prisma/client";
 import { log, logAudit } from "@/lib/logger";
 import { EVENT_SOURCES } from "@/lib/event-sources";
 import {
   createPayment as yooCreatePayment,
   getPayment as yooGetPayment,
   createRefund as yooCreateRefund,
+  getRefund as yooGetRefund,
+  listPaymentRefunds as yooListPaymentRefunds,
   isYooKassaConfigured,
   newIdempotenceKey,
   toAmountValue,
@@ -21,7 +23,12 @@ import {
   LEGACY_VAT_CODE,
   type ReceiptItemInput,
 } from "@/lib/yookassa/receipts";
-import type { CreatePaymentRequest, YooPayment } from "@/lib/yookassa/types";
+import type {
+  CreatePaymentRequest,
+  CreateRefundRequest,
+  YooPayment,
+  YooRefund,
+} from "@/lib/yookassa/types";
 import { isPSParkReservation } from "@/modules/booking/payment-flow";
 import { enqueueNotification } from "@/modules/notifications/queue";
 import { recordPaidStep } from "@/modules/analytics/product-events";
@@ -369,12 +376,11 @@ async function applyProviderState(paymentId: string, remote: YooPayment, payment
 async function applySubjectEffectsOnSuccess(
   tx: Prisma.TransactionClient,
   payment: Payment
-): Promise<void> {
+): Promise<{ bookingGone: boolean } | void> {
   switch (payment.subjectType) {
     case "BOOKING": {
       const { onBookingPaymentSucceeded } = await import("./subjects/booking");
-      await onBookingPaymentSucceeded(tx, payment);
-      return;
+      return onBookingPaymentSucceeded(tx, payment);
     }
     case "SUBSCRIPTION": {
       const { onSubscriptionPaymentSucceeded } = await import("./subjects/subscription");
@@ -402,12 +408,11 @@ async function applySubjectEffectsOnSuccess(
 async function applySubjectEffectsOnCancel(
   tx: Prisma.TransactionClient,
   payment: Payment
-): Promise<void> {
+): Promise<{ keptAlive: boolean } | void> {
   switch (payment.subjectType) {
     case "BOOKING": {
       const { onBookingPaymentCanceled } = await import("./subjects/booking");
-      await onBookingPaymentCanceled(tx, payment);
-      return;
+      return onBookingPaymentCanceled(tx, payment);
     }
     case "SUBSCRIPTION": {
       const { onSubscriptionPaymentCanceled } = await import("./subjects/subscription");
@@ -425,7 +430,7 @@ async function applySubjectEffectsOnCancel(
 }
 
 async function markSucceeded(paymentId: string, remote: YooPayment, reservation = false): Promise<void> {
-  const applied = await prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     // CAS: только из нефинального статуса. Повторный вебхук = count 0 = no-op.
     const res = await tx.payment.updateMany({
       where: { id: paymentId, status: { in: [...NON_FINAL_STATUSES, ...(reservation ? ["CANCELED" as const] : [])] } },
@@ -439,7 +444,7 @@ async function markSucceeded(paymentId: string, remote: YooPayment, reservation 
     if (res.count === 0) return null;
 
     const payment = await tx.payment.findUniqueOrThrow({ where: { id: paymentId } });
-    await applySubjectEffectsOnSuccess(tx, payment);
+    const effects = await applySubjectEffectsOnSuccess(tx, payment);
 
     await tx.auditLog.create({
       data: {
@@ -456,10 +461,11 @@ async function markSucceeded(paymentId: string, remote: YooPayment, reservation 
       },
     });
 
-    return payment;
+    return { payment, bookingGone: effects?.bookingGone ?? false };
   });
 
-  if (!applied) return;
+  if (!result) return;
+  const applied = result.payment;
 
   enqueueNotification({
     type: "payment.succeeded",
@@ -474,6 +480,8 @@ async function markSucceeded(paymentId: string, remote: YooPayment, reservation 
       subjectType: applied.subjectType,
       subjectId: applied.subjectId,
       ...(isPSParkReservation(applied) && { paymentPurpose: "reservation" }),
+      // Иначе по удалённой брони смена прочла бы «подтверждена, делать нечего».
+      ...(result.bookingGone && { bookingStatus: "CANCELLED" }),
     },
   });
 
@@ -492,10 +500,14 @@ async function markSucceeded(paymentId: string, remote: YooPayment, reservation 
     const { afterOrderPaymentSucceeded } = await import("./subjects/order");
     await afterOrderPaymentSucceeded(applied);
   }
+  if (applied.subjectType === "SUBSCRIPTION") {
+    const { afterSubscriptionPaymentSucceeded } = await import("./subjects/subscription");
+    await afterSubscriptionPaymentSucceeded(applied);
+  }
 }
 
 async function markCanceled(paymentId: string, reason: string): Promise<void> {
-  const applied = await prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const res = await tx.payment.updateMany({
       where: { id: paymentId, status: { in: [...NON_FINAL_STATUSES] } },
       data: { status: "CANCELED", cancellationReason: reason },
@@ -503,11 +515,13 @@ async function markCanceled(paymentId: string, reason: string): Promise<void> {
     if (res.count === 0) return null;
 
     const payment = await tx.payment.findUniqueOrThrow({ where: { id: paymentId } });
-    await applySubjectEffectsOnCancel(tx, payment);
-    return payment;
+    const effects = await applySubjectEffectsOnCancel(tx, payment);
+    return { payment, keptAlive: effects?.keptAlive ?? false };
   });
 
-  if (!applied) return;
+  // Бронь ждёт другого платежа — «оформите бронь заново» было бы неправдой.
+  if (!result || result.keptAlive) return;
+  const applied = result.payment;
 
   enqueueNotification({
     type: "payment.canceled",
@@ -533,120 +547,196 @@ async function markCanceled(paymentId: string, reason: string): Promise<void> {
 
 // === Возвраты ===
 
+/** ЮKassa гарантирует идемпотентность ключа 24 часа — дальше POST повторять нельзя. */
+const REFUND_RETRY_WINDOW_MS = 24 * 3_600_000;
+
 /**
- * Полный возврат остатка платежа (решение владельца: возвраты всегда полные;
- * частичные суммы доступны только на уровне сервиса, в UI не выносятся).
+ * Полный возврат остатка платежа (решение владельца: возвраты всегда полные).
+ * Возвращает id локального возврата.
+ *
+ * Обрыв связи или 5xx НЕ доказывают отказ: деньги могли уйти. Такой возврат
+ * остаётся `pending` с тем же ключом идемпотентности, исход досверяют вебхук
+ * и reconciliation-cron. `canceled` ставим только при определённом отказе.
+ * Повторный вызов при живом `pending` возвращает его же, а не создаёт второй.
  */
 export async function refundPayment(paymentId: string, input: RefundInput): Promise<string> {
-  const payment = await prisma.payment.findUnique({ where: { id: paymentId } });
-  if (!payment) {
-    throw new PaymentError("PAYMENT_NOT_FOUND", "Платёж не найден");
-  }
-  if (payment.status !== "SUCCEEDED" && payment.status !== "PARTIALLY_REFUNDED") {
-    throw new PaymentError(
-      "REFUND_NOT_ALLOWED",
-      "Возврат возможен только для успешно оплаченного платежа"
-    );
-  }
-  if (!payment.providerPaymentId) {
-    throw new PaymentError("REFUND_NOT_ALLOWED", "У платежа нет идентификатора провайдера");
+  const { payment, refund, request } = await reserveRefund(paymentId, input);
+  if (!request) return refund.id;
+
+  const audit = (providerRefundId: string | null) =>
+    logAudit(input.performedById, "payment.refund", "Payment", payment.id, {
+      refundId: refund.id,
+      providerRefundId,
+      amount: request.amount.value,
+      reason: input.reason,
+      performedByName: input.performedByName,
+    });
+
+  let remote: YooRefund;
+  try {
+    remote = await yooCreateRefund(request, refund.idempotenceKey);
+  } catch (err) {
+    if (!isDefiniteRefundFailure(err)) {
+      await log.warn(MODULE_SLUG, "Исход возврата неизвестен; будет сверен с ЮKassa", {
+        paymentId: payment.id,
+        refundId: refund.id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      await audit(null);
+      return refund.id;
+    }
+    await cancelRefund(refund.id);
+    throw await refundRejected(payment.id, err.code, err.message);
   }
 
-  const remaining = decimalToNumber(payment.amount) - decimalToNumber(payment.refundedAmount);
-  if (remaining <= 0) {
-    throw new PaymentError("ALREADY_REFUNDED", "Платёж уже полностью возвращён");
+  await prisma.paymentRefund.update({
+    where: { id: refund.id },
+    data: { providerRefundId: remote.id },
+  });
+
+  if (remote.status === "canceled") {
+    await cancelRefund(refund.id);
+    const reason = remote.cancellation_details?.reason ?? "canceled";
+    throw await refundRejected(payment.id, reason, `Возврат отклонён: ${reason}`);
   }
 
+  await audit(remote.id);
+
+  if (remote.status === "succeeded") {
+    await finalizeRefund(refund.id);
+  }
+
+  return refund.id;
+}
+
+/**
+ * Проверка и резерв возврата под блокировкой платежа: два одновременных
+ * запроса не создадут два возврата. `request: null` — возврат уже в обработке.
+ */
+async function reserveRefund(
+  paymentId: string,
+  input: RefundInput
+): Promise<{ payment: Payment; refund: PaymentRefund; request: CreateRefundRequest | null }> {
+  return prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT 1 FROM "Payment" WHERE id = ${paymentId} FOR UPDATE`;
+    const payment = await tx.payment.findUnique({ where: { id: paymentId } });
+    if (!payment) {
+      throw new PaymentError("PAYMENT_NOT_FOUND", "Платёж не найден");
+    }
+    if (payment.status !== "SUCCEEDED" && payment.status !== "PARTIALLY_REFUNDED") {
+      throw new PaymentError(
+        "REFUND_NOT_ALLOWED",
+        "Возврат возможен только для успешно оплаченного платежа"
+      );
+    }
+    if (!payment.providerPaymentId) {
+      throw new PaymentError("REFUND_NOT_ALLOWED", "У платежа нет идентификатора провайдера");
+    }
+
+    const inProgress = await tx.paymentRefund.findFirst({
+      where: { paymentId: payment.id, status: "pending" },
+      orderBy: { createdAt: "desc" },
+    });
+    if (inProgress) return { payment, refund: inProgress, request: null };
+
+    const remaining = decimalToNumber(payment.amount) - decimalToNumber(payment.refundedAmount);
+    if (remaining <= 0) {
+      throw new PaymentError("ALREADY_REFUNDED", "Платёж уже полностью возвращён");
+    }
+
+    const request = buildRefundRequest(payment, { amount: remaining, reason: input.reason });
+    const refund = await tx.paymentRefund.create({
+      data: {
+        paymentId: payment.id,
+        idempotenceKey: newIdempotenceKey(),
+        amount: remaining,
+        reason: input.reason,
+        createdById: input.performedById,
+      },
+    });
+    return { payment, refund, request };
+  });
+}
+
+/**
+ * Тело возврата целиком выводится из платежа и строки возврата: повтор с тем
+ * же ключом идемпотентности обязан нести те же данные.
+ */
+function buildRefundRequest(
+  payment: Payment,
+  refund: { amount: Prisma.Decimal | number; reason: string }
+): CreateRefundRequest {
   // Чек возврата — из снапшота позиций, сохранённого при создании платежа.
   const meta = (payment.metadata as Record<string, unknown> | null) ?? {};
   const snapshotItems = (meta.receiptItems ?? []) as Array<{
     description: string;
     amount: string;
     quantity: number;
-    paymentSubject?: "service" | "commodity";
+    paymentMode?: ReceiptItemInput["paymentMode"];
+    paymentSubject?: ReceiptItemInput["paymentSubject"];
   }>;
   // Ставка НДС — из снапшота продажи. У платежей, созданных до перехода на
   // 5 %, её в metadata нет: они пробивались «без НДС» (LEGACY_VAT_CODE).
   const saleVatCode = typeof meta.vatCode === "number" ? meta.vatCode : LEGACY_VAT_CODE;
+  const amount = decimalToNumber(refund.amount);
   const receiptItems: ReceiptItemInput[] =
     snapshotItems.length > 0
       ? snapshotItems.map((item) => ({
           description: item.description,
           amount: item.amount,
           quantity: item.quantity,
+          paymentMode: item.paymentMode,
           paymentSubject: item.paymentSubject,
           vatCode: saleVatCode,
         }))
-      : [{ description: payment.description, amount: remaining, vatCode: saleVatCode }];
+      : [{ description: payment.description, amount, vatCode: saleVatCode }];
   const receipt = buildReceipt(
     { email: payment.customerEmail, phone: payment.customerPhone },
     receiptItems
   );
+  return {
+    payment_id: payment.providerPaymentId!,
+    amount: { value: toAmountValue(amount), currency: "RUB" },
+    description: refund.reason.slice(0, 250),
+    ...(receipt && { receipt }),
+  };
+}
 
-  const idempotenceKey = newIdempotenceKey();
-  const refundRow = await prisma.paymentRefund.create({
-    data: {
-      paymentId: payment.id,
-      idempotenceKey,
-      amount: remaining,
-      reason: input.reason,
-      createdById: input.performedById,
-    },
+/**
+ * Возврат точно не состоялся: провайдер ответил 4xx либо запрос не уходил
+ * вовсе (клиент не настроен). 429, 5xx, сеть и нечитаемый ответ — неизвестность.
+ */
+function isDefiniteRefundFailure(err: unknown): err is YooKassaError {
+  if (!(err instanceof YooKassaError)) return false;
+  if (err.code === "not_configured") return true;
+  return err.httpStatus >= 400 && err.httpStatus < 500 && err.httpStatus !== 429;
+}
+
+/** CAS: возврат, который вебхук успел подтвердить, отменить нельзя. */
+async function cancelRefund(refundId: string): Promise<boolean> {
+  const res = await prisma.paymentRefund.updateMany({
+    where: { id: refundId, status: "pending" },
+    data: { status: "canceled" },
   });
+  return res.count > 0;
+}
 
-  let remoteStatus: string;
-  let providerRefundId: string;
-  try {
-    const remote = await yooCreateRefund(
-      {
-        payment_id: payment.providerPaymentId,
-        amount: { value: toAmountValue(remaining), currency: "RUB" },
-        description: input.reason.slice(0, 250),
-        ...(receipt && { receipt }),
-      },
-      idempotenceKey
+async function refundRejected(
+  paymentId: string,
+  code: string,
+  message: string
+): Promise<PaymentError> {
+  if (code === "insufficient_funds") {
+    await log.warn(MODULE_SLUG, "Возврат отклонён: недостаточно средств на балансе магазина", {
+      paymentId,
+    });
+    return new PaymentError(
+      "REFUND_INSUFFICIENT_FUNDS",
+      "На балансе магазина ЮKassa недостаточно средств для возврата. Попробуйте позже."
     );
-    remoteStatus = remote.status;
-    providerRefundId = remote.id;
-  } catch (err) {
-    await prisma.paymentRefund.update({
-      where: { id: refundRow.id },
-      data: { status: "canceled" },
-    });
-    if (err instanceof YooKassaError && err.code === "insufficient_funds") {
-      await log.warn(MODULE_SLUG, "Возврат отклонён: недостаточно средств на балансе магазина", {
-        paymentId: payment.id,
-      });
-      throw new PaymentError(
-        "REFUND_INSUFFICIENT_FUNDS",
-        "На балансе магазина ЮKassa недостаточно средств для возврата. Попробуйте позже."
-      );
-    }
-    await log.error(MODULE_SLUG, "Возврат не создан", {
-      paymentId: payment.id,
-      error: err instanceof Error ? err.message : String(err),
-    });
-    throw new PaymentError("REFUND_FAILED", "Не удалось оформить возврат. Попробуйте позже.");
   }
-
-  await prisma.paymentRefund.update({
-    where: { id: refundRow.id },
-    data: { providerRefundId },
-  });
-
-  await logAudit(input.performedById, "payment.refund", "Payment", payment.id, {
-    refundId: refundRow.id,
-    providerRefundId,
-    amount: toAmountValue(remaining),
-    reason: input.reason,
-    performedByName: input.performedByName,
-  });
-
-  if (remoteStatus === "succeeded") {
-    await finalizeRefund(refundRow.id);
-  }
-
-  return refundRow.id;
+  await log.error(MODULE_SLUG, "Возврат не создан", { paymentId, error: message });
+  return new PaymentError("REFUND_FAILED", "Не удалось оформить возврат. Попробуйте позже.");
 }
 
 /**
@@ -674,9 +764,9 @@ export async function finalizeRefund(refundId: string): Promise<void> {
         status: fullyRefunded ? "REFUNDED" : "PARTIALLY_REFUNDED",
       },
     });
-    if (payment.subjectType === "BOOKING" && isPSParkReservation(payment)) {
-      const { onPSParkReservationRefunded } = await import("./subjects/booking");
-      await onPSParkReservationRefunded(tx, payment.subjectId, decimalToNumber(refund.amount));
+    if (payment.subjectType === "BOOKING") {
+      const { onBookingPaymentRefunded } = await import("./subjects/booking");
+      await onBookingPaymentRefunded(tx, payment.subjectId, decimalToNumber(refund.amount));
     }
 
     // Леджер: возвраты со знаком минус — SUM(totalAmount) остаётся честной выручкой.
@@ -717,14 +807,120 @@ export async function finalizeRefund(refundId: string): Promise<void> {
   });
 }
 
-/** Вебхук refund.succeeded: находим локальный возврат и финализируем. */
+/**
+ * Вебхук refund.succeeded: re-fetch возврата и применение актуального статуса.
+ * Возврат, ответ на создание которого потерян, providerRefundId ещё не знает —
+ * такой находим по платежу и сумме.
+ */
 export async function syncRefundByProviderId(providerRefundId: string): Promise<void> {
-  const refund = await prisma.paymentRefund.findUnique({ where: { providerRefundId } });
+  let remote: YooRefund;
+  try {
+    remote = await yooGetRefund(providerRefundId);
+  } catch (err) {
+    if (err instanceof YooKassaError && err.httpStatus === 404) {
+      await log.warn(MODULE_SLUG, "Вебхук по неизвестному возврату", { providerRefundId });
+      return;
+    }
+    throw err;
+  }
+
+  const refund =
+    (await prisma.paymentRefund.findUnique({ where: { providerRefundId } })) ??
+    (await findUnboundRefund(remote));
   if (!refund) {
-    await log.warn(MODULE_SLUG, "Вебхук по неизвестному возврату", { providerRefundId });
+    // Деньги ушли, а в леджере возврата нет (например, оформлен в ЛК ЮKassa).
+    await log.error(MODULE_SLUG, "Возврат проведён в ЮKassa, но не найден в системе — нужна сверка", {
+      providerRefundId,
+      providerPaymentId: remote.payment_id,
+    });
     return;
   }
-  await finalizeRefund(refund.id);
+  await applyRefundState(refund, remote);
+}
+
+async function findUnboundRefund(remote: YooRefund): Promise<PaymentRefund | null> {
+  const candidates = await prisma.paymentRefund.findMany({
+    where: {
+      status: "pending",
+      providerRefundId: null,
+      payment: { providerPaymentId: remote.payment_id },
+    },
+    orderBy: { createdAt: "asc" },
+  });
+  return (
+    candidates.find((r) => decimalToNumber(r.amount) === Number(remote.amount.value)) ?? null
+  );
+}
+
+/** Привязывает возврат к провайдеру и применяет его статус. Идемпотентна. */
+async function applyRefundState(refund: PaymentRefund, remote: YooRefund): Promise<void> {
+  if (!refund.providerRefundId) {
+    await prisma.paymentRefund.updateMany({
+      where: { id: refund.id, providerRefundId: null },
+      data: { providerRefundId: remote.id },
+    });
+  }
+  if (remote.status === "succeeded") {
+    await finalizeRefund(refund.id);
+  } else if (remote.status === "canceled") {
+    await giveUpRefund(refund, remote.cancellation_details?.reason ?? "canceled");
+  }
+}
+
+/** Персоналу обещали «возврат обрабатывается» — об отказе он должен узнать. */
+async function giveUpRefund(refund: PaymentRefund, reason: string): Promise<void> {
+  if (!(await cancelRefund(refund.id))) return;
+  const why = reason === "insufficient_funds" ? "недостаточно средств на балансе ЮKassa" : reason;
+  await log.critical(
+    MODULE_SLUG,
+    `Возврат не выполнен (${why}) — оформите его повторно. Платёж ${refund.paymentId}`,
+    { paymentId: refund.paymentId, refundId: refund.id }
+  );
+}
+
+/** Досверка одного зависшего возврата (reconciliation-cron). */
+async function settlePendingRefund(refund: PaymentRefund & { payment: Payment }): Promise<void> {
+  const { payment } = refund;
+  let remote = refund.providerRefundId
+    ? await yooGetRefund(refund.providerRefundId)
+    : await findRemoteRefund(refund, payment);
+
+  if (!remote) {
+    // У провайдера возврата нет — значит, деньги не уходили.
+    if (Date.now() - refund.createdAt.getTime() >= REFUND_RETRY_WINDOW_MS) {
+      await giveUpRefund(refund, "не дошёл до ЮKassa за 24 часа");
+      return;
+    }
+    try {
+      remote = await yooCreateRefund(buildRefundRequest(payment, refund), refund.idempotenceKey);
+    } catch (err) {
+      if (!isDefiniteRefundFailure(err)) throw err;
+      await giveUpRefund(refund, err.code);
+      return;
+    }
+  }
+  await applyRefundState(refund, remote);
+}
+
+/** Возврат провайдера, который создал наш потерянный запрос. */
+async function findRemoteRefund(
+  refund: PaymentRefund,
+  payment: Payment
+): Promise<YooRefund | null> {
+  if (!payment.providerPaymentId) return null;
+  const sameAmount = (await yooListPaymentRefunds(payment.providerPaymentId)).filter(
+    (r) => Number(r.amount.value) === decimalToNumber(refund.amount)
+  );
+  if (sameAmount.length === 0) return null;
+
+  // Прежние попытки по этому же платежу уже привязаны к своим строкам.
+  const bound = await prisma.paymentRefund.findMany({
+    where: { providerRefundId: { in: sameAmount.map((r) => r.id) } },
+    select: { providerRefundId: true },
+  });
+  const taken = new Set(bound.map((r) => r.providerRefundId));
+  const free = sameAmount.filter((r) => !taken.has(r.id));
+  return free.find((r) => r.status !== "canceled") ?? free[0] ?? null;
 }
 
 /**
@@ -785,12 +981,20 @@ export async function autoRefundOnCancellation(params: {
 // === Reconciliation (страховка от потери вебхука) ===
 
 export async function reconcilePayments(): Promise<ReconcileReport> {
-  const report: ReconcileReport = { checked: 0, transitioned: 0, expired: 0, errors: 0 };
+  const report: ReconcileReport = {
+    checked: 0,
+    transitioned: 0,
+    expired: 0,
+    errors: 0,
+    refundsChecked: 0,
+  };
+  // Свежие строки не трогаем: их ещё ведёт запрос, который их создал.
+  const staleBefore = new Date(Date.now() - 5 * 60_000);
 
   const stale = await prisma.payment.findMany({
     where: {
       status: { in: [...NON_FINAL_STATUSES] },
-      updatedAt: { lt: new Date(Date.now() - 5 * 60_000) },
+      updatedAt: { lt: staleBefore },
     },
     orderBy: { createdAt: "asc" },
     take: 100,
@@ -835,6 +1039,26 @@ export async function reconcilePayments(): Promise<ReconcileReport> {
       report.errors += 1;
       await log.warn(MODULE_SLUG, "Reconciliation: платёж не сверён", {
         paymentId: payment.id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  const staleRefunds = await prisma.paymentRefund.findMany({
+    where: { status: "pending", updatedAt: { lt: staleBefore } },
+    include: { payment: true },
+    orderBy: { createdAt: "asc" },
+    take: 100,
+  });
+  for (const refund of staleRefunds) {
+    report.refundsChecked += 1;
+    try {
+      await settlePendingRefund(refund);
+    } catch (err) {
+      report.errors += 1;
+      await log.warn(MODULE_SLUG, "Reconciliation: возврат не сверён", {
+        paymentId: refund.paymentId,
+        refundId: refund.id,
         error: err instanceof Error ? err.message : String(err),
       });
     }
@@ -1003,20 +1227,25 @@ export async function getPublicPaymentStatus(id: string): Promise<PublicPaymentS
   if (payment.subjectType === "ORDER") {
     const orderRow = await prisma.order.findUnique({
       where: { id: payment.subjectId },
-      select: { id: true, deliveryTo: true, items: { select: { name: true, quantity: true } } },
+      select: { id: true, status: true, deliveryTo: true, items: { select: { name: true, quantity: true } } },
     });
     if (orderRow) {
       order = {
         orderNumber: orderRow.id.slice(-6).toUpperCase(),
         deliveryTo: orderRow.deliveryTo,
         items: orderRow.items.map((i) => ({ name: i.name ?? "Позиция", quantity: i.quantity })),
+        ...(orderRow.status === "CANCELLED" && { cancelled: true as const }),
       };
     }
   }
 
-  const reservation = isPSParkReservation(payment);
+  // Предоплата брони: «оплачено» ещё не значит «забронировано» — слот могли
+  // отменить раньше. Счёт сессии Плей Парка бронь не подтверждает.
+  const reservation =
+    payment.subjectType === "BOOKING" &&
+    (payment.moduleSlug === "gazebos" || isPSParkReservation(payment));
   const booking = reservation ? await prisma.booking.findUnique({
-    where: { id: payment.subjectId }, select: { status: true },
+    where: { id: payment.subjectId }, select: { status: true, deletedAt: true },
   }) : null;
 
   return {
@@ -1025,7 +1254,9 @@ export async function getPublicPaymentStatus(id: string): Promise<PublicPaymentS
     confirmationUrl: payment.status === "PENDING" ? payment.confirmationUrl : null,
     moduleSlug: payment.moduleSlug,
     order,
-    ...(reservation && { reservationStatus: booking?.status ?? "CANCELLED" }),
+    ...(reservation && {
+      reservationStatus: booking && !booking.deletedAt ? booking.status : "CANCELLED",
+    }),
   };
 }
 

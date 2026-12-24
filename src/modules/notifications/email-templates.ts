@@ -4,7 +4,7 @@
  * Uses emailLayout() wrapper for consistent header/footer.
  */
 
-import { formatEventDate } from "./text-format";
+import { formatEventDate, formatOldSlot } from "./text-format";
 import { getPublicContact } from "@/lib/public-contacts";
 
 type TemplateData = Record<string, unknown>;
@@ -407,7 +407,7 @@ export function bookingReminderHtml(data: TemplateData): string {
       </tbody>
     </table>
     <p style="margin:20px 0 0;font-size:13px;color:#86868b;line-height:1.6;">
-      Адрес: Московская область, Наро-Фоминский район, п. Селятино, ул. Центральная, д. 4
+      Адрес: ${escapeEmailHtml(PARK_ADDRESS)}
     </p>
   `;
   return emailLayout(content, { moduleSlug: String(data.moduleSlug ?? "rental"), accentColor: accent, title: "Напоминание о бронировании" });
@@ -630,16 +630,17 @@ export function renderEmailTemplate(
     case "booking.rescheduled": {
       const title = "Бронирование перенесено";
       const resource = String(data.resourceName ?? "");
-      const oldSlot = `${formatEventDate(data.oldDate)} · ${data.oldStartTime}–${data.oldEndTime} МСК`;
+      const was = formatOldSlot(data);
+      const oldSlot = was && `${was} МСК`;
       const newSlot = `${formatEventDate(data.date)} · ${data.startTime}–${data.endTime} МСК`;
       const phone = getPublicContact(moduleSlug);
       return {
         subject: title,
-        text: `${title}\n\n${resource}\nБыло: ${oldSlot}\nСтало: ${newSlot}\nТелефон: ${phone.displayPhone}`,
+        text: `${title}\n\n${resource}\n${oldSlot ? `Было: ${oldSlot}\nСтало` : "Новое время"}: ${newSlot}\nТелефон: ${phone.displayPhone}`,
         html: emailLayout(`
           <h2>${title}</h2>
           <p>${escapeEmailHtml(resource)}</p>
-          <p>Было: ${escapeEmailHtml(oldSlot)}<br>Стало: ${escapeEmailHtml(newSlot)}</p>
+          <p>${oldSlot ? `Было: ${escapeEmailHtml(oldSlot)}<br>Стало` : "Новое время"}: ${escapeEmailHtml(newSlot)}</p>
           <p>Вопросы по брони: <a href="tel:${phone.phone}">${phone.displayPhone}</a></p>
         `, { moduleSlug, accentColor: moduleAccent(moduleSlug), title }),
       };

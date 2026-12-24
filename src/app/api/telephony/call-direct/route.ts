@@ -4,25 +4,29 @@ import {
   apiError,
   apiUnauthorized,
   apiServerError,
+  requireAdminSection,
 } from "@/lib/api-response";
 import { auth } from "@/lib/auth";
+import { takeAttempt } from "@/lib/rate-limit";
 import { initiateDirectCall, TelephonyError } from "@/modules/telephony/service";
 import { initiateDirectCallSchema } from "@/modules/telephony/validation";
+
+/** Звонок платный и идёт на произвольный номер — общего лимита запросов мало. */
+const CALLS_PER_MINUTE = 10;
 
 /**
  * POST /api/telephony/call-direct
  * Initiate a direct outbound call to any phone number (e.g. tenant contact).
- * RBAC: MANAGER or SUPERADMIN
+ * RBAC: раздел «Аренда» или «НеДеловой» — кнопка есть только в карточках арендаторов.
  */
 export async function POST(request: NextRequest) {
   try {
     const session = await auth();
     if (!session?.user?.id) return apiUnauthorized();
 
-    const role = session.user.role;
-    if (role !== "SUPERADMIN" && role !== "ADMIN" && role !== "MANAGER") {
-      return apiError("FORBIDDEN", "Недостаточно прав", 403);
-    }
+    const denied =
+      (await requireAdminSection(session, "rental")) && (await requireAdminSection(session, "nedelovoy"));
+    if (denied) return denied;
 
     const body = await request.json();
     const parsed = initiateDirectCallSchema.safeParse(body);
@@ -32,6 +36,13 @@ export async function POST(request: NextRequest) {
         parsed.error.issues[0]?.message ?? "Некорректные данные",
         422
       );
+    }
+
+    const attempt = await takeAttempt("call-direct", [
+      { name: "user", subject: session.user.id, limit: CALLS_PER_MINUTE, windowSeconds: 60 },
+    ]);
+    if (!attempt.allowed) {
+      return apiError("RATE_LIMIT_EXCEEDED", "Слишком много звонков подряд. Подождите минуту.", 429);
     }
 
     const { phone, tenantId, context } = parsed.data;

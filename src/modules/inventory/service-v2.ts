@@ -1,4 +1,6 @@
 import { prisma } from "@/lib/db";
+import { toISODate } from "@/lib/format";
+import { moscowDayRange } from "@/lib/moscow-day-range";
 import type { Prisma, WriteOffReason } from "@prisma/client";
 import type {
   CreateSupplierInput,
@@ -12,9 +14,18 @@ import type {
   ExpiringBatchRow,
   EditDraftReceiptInput,
   CorrectReceiptInput,
+  ReceiptHeaderInput,
 } from "./types";
 import { InventoryError } from "./service";
 export { InventoryError } from "./service";
+import {
+  getBatchStock,
+  lockSkus,
+  applyBatchDelta,
+  recalculateStock,
+  recordStockMovements,
+  takeFromBatches,
+} from "./stock";
 import { checkAndSendLowStockAlert } from "./alerts";
 import {
   notifyModuleAdmins,
@@ -141,35 +152,48 @@ export async function createStockReceipt(
     return created;
   });
 
-  // Post-transaction: notify module admins about new receipt
+  return { receiptId: receipt.id, status: "DRAFT" as const };
+}
+
+/**
+ * Сообщает администраторам о приходе, который ждёт подтверждения. Зовёт роут,
+ * когда приход остался черновиком: подтверждённый сразу ничего не ждёт.
+ */
+export function notifyReceiptAwaitsConfirmation(receiptId: string) {
   setImmediate(async () => {
     try {
+      const receipt = await prisma.stockReceipt.findUnique({
+        where: { id: receiptId },
+        include: { items: true },
+      });
+      if (!receipt) return;
       const performer = await prisma.user.findUnique({
-        where: { id: performedById },
+        where: { id: receipt.performedById },
         select: { name: true },
       });
-      const totalAmount = input.items
-        .reduce((sum, i) => sum + (i.costPerUnit ?? 0) * i.quantity, 0)
+      const totalAmount = receipt.items
+        .reduce((sum, i) => sum + Number(i.costPerUnit ?? 0) * i.quantity, 0)
         .toFixed(2);
-      if (input.moduleSlug) {
-        await notifyModuleAdmins(
-          input.moduleSlug,
-          buildReceiptCreatedMessage({
-            managerName: performer?.name ?? "Менеджер",
-            itemCount: input.items.length,
-            totalAmount,
-            receivedAt: receivedAt.toLocaleDateString("ru-RU"),
-            receiptId: receipt.id,
-          }),
-          receipt.id
-        );
-      }
+      await notifyModuleAdmins(
+        receipt.moduleSlug,
+        buildReceiptCreatedMessage({
+          managerName: performer?.name ?? "Менеджер",
+          itemCount: receipt.items.length,
+          totalAmount,
+          receivedAt: receipt.receivedAt.toLocaleDateString("ru-RU"),
+          receiptId,
+        }),
+        receiptId
+      );
     } catch (err) {
-      console.error("[createStockReceipt] Notification failed:", err);
+      console.error("[notifyReceiptAwaitsConfirmation] Notification failed:", err);
     }
   });
+}
 
-  return { receiptId: receipt.id, status: "DRAFT" as const };
+/** Держит строку прихода до конца транзакции: правка, коррекция и удаление идут по очереди. */
+async function lockReceipt(tx: Prisma.TransactionClient, receiptId: string) {
+  await tx.$queryRaw`SELECT id FROM "StockReceipt" WHERE id = ${receiptId} FOR UPDATE`;
 }
 
 /**
@@ -183,16 +207,35 @@ export async function confirmReceipt(receiptId: string, confirmedById: string) {
       include: { items: true },
     });
     if (!receipt) throw new InventoryError("RECEIPT_NOT_FOUND", "Приход не найден");
-    if (receipt.status !== "DRAFT" && receipt.status !== "PROBLEM") {
-      throw new InventoryError(
-        "INVALID_STATUS",
-        "Приход можно подтвердить только в статусе DRAFT или PROBLEM"
-      );
+
+    // Статус меняется условным UPDATE: из двух одновременных подтверждений
+    // товар на склад ставит только одно. confirmedAt = товар уже учтён.
+    const batchIds: string[] = [];
+    const claimed = await tx.stockReceipt.updateMany({
+      where: { id: receiptId, status: { in: ["DRAFT", "PROBLEM"] }, confirmedAt: null },
+      data: { status: "CONFIRMED", confirmedById, confirmedAt: new Date() },
+    });
+    if (claimed.count === 0) {
+      // О проблеме сообщили уже после подтверждения: снимаем отметку, а товар
+      // второй раз не приходуем.
+      const resolved = await tx.stockReceipt.updateMany({
+        where: { id: receiptId, status: "PROBLEM", confirmedAt: { not: null } },
+        data: { status: "CONFIRMED" },
+      });
+      if (resolved.count === 0) {
+        throw new InventoryError(
+          "INVALID_STATUS",
+          "Приход можно подтвердить только в статусе DRAFT или PROBLEM"
+        );
+      }
+      return { receiptId, status: "CONFIRMED" as const, batchIds, receipt };
     }
 
-    const batchIds: string[] = [];
+    // Позиции читаем после захвата статуса: черновик могли править в этот момент.
+    const items = await tx.stockReceiptItem.findMany({ where: { receiptId } });
+    await lockSkus(tx, items.map((i) => i.skuId));
 
-    for (const item of receipt.items) {
+    for (const item of items) {
       // Create stock batch
       const batch = await tx.stockBatch.create({
         data: {
@@ -235,15 +278,6 @@ export async function confirmReceipt(receiptId: string, confirmedById: string) {
         },
       });
     }
-
-    await tx.stockReceipt.update({
-      where: { id: receiptId },
-      data: {
-        status: "CONFIRMED",
-        confirmedById,
-        confirmedAt: new Date(),
-      },
-    });
 
     return { receiptId, status: "CONFIRMED" as const, batchIds, receipt };
   });
@@ -295,8 +329,8 @@ export async function flagProblem(
     );
   }
 
-  await prisma.stockReceipt.update({
-    where: { id: receiptId },
+  const flagged = await prisma.stockReceipt.updateMany({
+    where: { id: receiptId, status: { in: ["DRAFT", "CONFIRMED"] } },
     data: {
       status: "PROBLEM",
       problemNote,
@@ -304,6 +338,9 @@ export async function flagProblem(
       problemReportedById: reportedById,
     },
   });
+  if (flagged.count === 0) {
+    throw new InventoryError("INVALID_STATUS", "Статус прихода уже изменился, обновите страницу");
+  }
 
   // Notify module admins
   setImmediate(async () => {
@@ -312,23 +349,30 @@ export async function flagProblem(
         where: { id: reportedById },
         select: { name: true },
       });
-      if (receipt.moduleSlug) {
-        await notifyModuleAdmins(
-          receipt.moduleSlug,
-          buildReceiptProblemMessage({
-            managerName: reporter?.name ?? "Менеджер",
-            receivedAt: receipt.receivedAt.toLocaleDateString("ru-RU"),
-            problemNote,
-          }),
-          receiptId
-        );
-      }
+      await notifyModuleAdmins(
+        receipt.moduleSlug,
+        buildReceiptProblemMessage({
+          managerName: reporter?.name ?? "Менеджер",
+          receivedAt: receipt.receivedAt.toLocaleDateString("ru-RU"),
+          problemNote,
+        }),
+        receiptId
+      );
     } catch (err) {
       console.error("[flagProblem] Notification failed:", err);
     }
   });
 
   return { receiptId, status: "PROBLEM" as const };
+}
+
+function receiptHeaderData(input: ReceiptHeaderInput) {
+  return {
+    ...(input.supplierId !== undefined && { supplierId: input.supplierId }),
+    ...(input.invoiceNumber !== undefined && { invoiceNumber: input.invoiceNumber }),
+    ...(input.receivedAt && { receivedAt: new Date(input.receivedAt) }),
+    ...(input.notes !== undefined && { notes: input.notes }),
+  };
 }
 
 /**
@@ -353,15 +397,24 @@ export async function editDraftReceipt(
   }
 
   await prisma.$transaction(async (tx) => {
+    // Пока открыта форма, приход могли подтвердить: правка его позиций в обход
+    // коррекции разошлась бы с тем, что уже учтено на складе.
+    await lockReceipt(tx, receiptId);
+    const current = await tx.stockReceipt.findUnique({
+      where: { id: receiptId },
+      select: { status: true, confirmedAt: true },
+    });
+    if (current?.confirmedAt || (current?.status !== "DRAFT" && current?.status !== "PROBLEM")) {
+      throw new InventoryError(
+        "INVALID_STATUS",
+        "Приход уже учтён на складе — исправьте его через коррекцию"
+      );
+    }
+
     // Update header fields
     await tx.stockReceipt.update({
       where: { id: receiptId },
-      data: {
-        ...(input.supplierId !== undefined && { supplierId: input.supplierId }),
-        ...(input.invoiceNumber !== undefined && { invoiceNumber: input.invoiceNumber }),
-        ...(input.receivedAt && { receivedAt: new Date(input.receivedAt) }),
-        ...(input.notes !== undefined && { notes: input.notes }),
-      },
+      data: receiptHeaderData(input),
     });
 
     // Replace items if provided
@@ -404,12 +457,18 @@ export async function correctReceipt(
   correctedById: string
 ) {
   const result = await prisma.$transaction(async (tx) => {
+    await lockReceipt(tx, receiptId);
     const receipt = await tx.stockReceipt.findUnique({
       where: { id: receiptId },
       include: { items: true },
     });
     if (!receipt) throw new InventoryError("RECEIPT_NOT_FOUND", "Приход не найден");
-    if (receipt.status !== "CONFIRMED" && receipt.status !== "CORRECTED") {
+    // PROBLEM после подтверждения тоже исправляется здесь: товар уже на складе.
+    const posted =
+      receipt.status === "CONFIRMED" ||
+      receipt.status === "CORRECTED" ||
+      (receipt.status === "PROBLEM" && receipt.confirmedAt !== null);
+    if (!posted) {
       throw new InventoryError(
         "INVALID_STATUS",
         "Коррекция возможна только для подтверждённых приходов (CONFIRMED или CORRECTED)"
@@ -449,6 +508,10 @@ export async function correctReceipt(
     for (const i of input.items) newQtyMap.set(i.skuId, (newQtyMap.get(i.skuId) ?? 0) + i.quantity);
 
     const allSkuIds = new Set([...oldQtyMap.keys(), ...newQtyMap.keys()]);
+    await lockSkus(tx, [...allSkuIds]);
+    const receiptDate = input.receivedAt ? new Date(input.receivedAt) : receipt.receivedAt;
+    const ownBatchIds = await findReceiptBatchIds(tx, receiptId);
+    const addedBatchBySku = new Map<string, string>();
 
     // Create the correction record first (for referenceId)
     const itemsAfter = input.items.map((i) => ({
@@ -477,14 +540,18 @@ export async function correctReceipt(
 
       if (delta > 0) {
         // Add a new batch
+        const source = input.items.find((i) => i.skuId === skuId);
         const batch = await tx.stockBatch.create({
           data: {
             skuId,
             initialQty: delta,
             remainingQty: delta,
-            receiptDate: receipt.receivedAt,
+            costPerUnit: source?.costPerUnit ?? null,
+            receiptDate,
+            expiresAt: source?.expiresAt ? new Date(source.expiresAt) : null,
           },
         });
+        addedBatchBySku.set(skuId, batch.id);
         const updatedSku = await tx.inventorySku.update({
           where: { id: skuId },
           data: { stockQuantity: { increment: delta } },
@@ -504,35 +571,17 @@ export async function correctReceipt(
           },
         });
       } else {
-        // Deduct via FIFO
+        // Товар не приезжал — убираем его из партий этого же прихода, и только
+        // проданную часть добираем из остальных.
         const absQty = Math.abs(delta);
-        const batches = await tx.$queryRaw<Array<{ id: string; remainingQty: number }>>`
-          SELECT id, "remainingQty"
-          FROM "StockBatch"
-          WHERE "skuId" = ${skuId}
-            AND "isExhausted" = false
-            AND "remainingQty" > 0
-          ORDER BY "expiresAt" ASC NULLS LAST, "receiptDate" ASC
-          FOR UPDATE
-        `;
-        const totalAvail = batches.reduce((s, b) => s + b.remainingQty, 0);
-        if (totalAvail < absQty) {
+        const taken = await takeFromBatches(tx, skuId, absQty, ownBatchIds);
+        const totalTaken = taken.reduce((s, t) => s + t.quantity, 0);
+        if (totalTaken < absQty) {
           const sku = await tx.inventorySku.findUnique({ where: { id: skuId }, select: { name: true } });
           throw new InventoryError(
             "INVENTORY_INSUFFICIENT",
-            `Недостаточно товара "${sku?.name ?? skuId}" для коррекции: доступно ${totalAvail}`
+            `Недостаточно товара "${sku?.name ?? skuId}" для коррекции: доступно ${totalTaken}`
           );
-        }
-        let remaining = absQty;
-        for (const batch of batches) {
-          if (remaining <= 0) break;
-          const take = Math.min(batch.remainingQty, remaining);
-          const newR = batch.remainingQty - take;
-          await tx.stockBatch.update({
-            where: { id: batch.id },
-            data: { remainingQty: newR, isExhausted: newR === 0 },
-          });
-          remaining -= take;
         }
         const updatedSku = await tx.inventorySku.update({
           where: { id: skuId },
@@ -554,9 +603,12 @@ export async function correctReceipt(
       }
     }
 
-    // Replace receipt items
+    // Replace receipt items. Связь с партией переносим: по ней приход потом удаляют.
+    const oldItems = [...receipt.items];
     await tx.stockReceiptItem.deleteMany({ where: { receiptId } });
     for (const item of input.items) {
+      const oldIndex = oldItems.findIndex((i) => i.skuId === item.skuId);
+      const old = oldIndex === -1 ? undefined : oldItems.splice(oldIndex, 1)[0];
       await tx.stockReceiptItem.create({
         data: {
           receiptId,
@@ -564,14 +616,22 @@ export async function correctReceipt(
           quantity: item.quantity,
           costPerUnit: item.costPerUnit ?? null,
           expiresAt: item.expiresAt ? new Date(item.expiresAt) : null,
+          batchId: old?.batchId ?? addedBatchBySku.get(item.skuId) ?? null,
         },
       });
+      if (old?.batchId && item.costPerUnit !== undefined) {
+        await tx.stockBatch.update({
+          where: { id: old.batchId },
+          data: { costPerUnit: item.costPerUnit },
+        });
+      }
     }
 
-    // Update receipt status
+    // Update receipt header and status
     await tx.stockReceipt.update({
       where: { id: receiptId },
       data: {
+        ...receiptHeaderData(input),
         status: "CORRECTED",
         correctedById,
         correctedAt: new Date(),
@@ -607,6 +667,94 @@ export async function correctReceipt(
   });
 
   return { receiptId, status: "CORRECTED" as const, correctionId: result.correctionId };
+}
+
+/**
+ * Партии, заведённые приходом: при подтверждении и при коррекциях с прибавкой.
+ * Ищем и по журналу: у приходов, исправленных раньше, связь позиции с партией
+ * потеряна.
+ */
+async function findReceiptBatchIds(
+  tx: Prisma.TransactionClient,
+  receiptId: string
+): Promise<string[]> {
+  const [items, corrections] = await Promise.all([
+    tx.stockReceiptItem.findMany({ where: { receiptId }, select: { batchId: true } }),
+    tx.stockReceiptCorrection.findMany({ where: { receiptId }, select: { id: true } }),
+  ]);
+  const movements = await tx.stockMovement.findMany({
+    where: {
+      delta: { gt: 0 },
+      batchId: { not: null },
+      OR: [
+        { referenceType: "RECEIPT", referenceId: receiptId },
+        { referenceType: "CORRECTION", referenceId: { in: corrections.map((c) => c.id) } },
+      ],
+    },
+    select: { batchId: true },
+  });
+  return [
+    ...new Set([...items, ...movements].map((r) => r.batchId).filter((id): id is string => id !== null)),
+  ];
+}
+
+/**
+ * Удаляет приход вместе с его партиями и возвращает снимок для DeletionLog.
+ * Журнал движений остаётся: в него пишется обратная запись.
+ */
+export async function deleteStockReceipt(receiptId: string, performedById: string) {
+  return prisma.$transaction(async (tx) => {
+    await lockReceipt(tx, receiptId);
+    const receipt = await tx.stockReceipt.findUnique({
+      where: { id: receiptId },
+      include: { items: true, corrections: true },
+    });
+    if (!receipt) throw new InventoryError("RECEIPT_NOT_FOUND", "Приход не найден");
+    const { items, corrections } = receipt;
+
+    const batchIds = await findReceiptBatchIds(tx, receiptId);
+    // Товары — по партиям, а не по позициям: позицию могли убрать коррекцией, а
+    // партия осталась. У неподтверждённого черновика партий нет, склад не трогаем.
+    const ownBatches = await tx.stockBatch.findMany({
+      where: { id: { in: batchIds } },
+      select: { skuId: true },
+    });
+    const skuIds = [...new Set(ownBatches.map((b) => b.skuId))];
+    await lockSkus(tx, skuIds);
+    const batches = await tx.stockBatch.findMany({
+      where: { id: { in: batchIds } },
+      select: { skuId: true, remainingQty: true },
+    });
+
+    // Null out StockMovement.batchId FK before deleting batches (NO ACTION default).
+    await tx.stockMovement.updateMany({
+      where: { batchId: { in: batchIds } },
+      data: { batchId: null },
+    });
+    await tx.stockBatch.deleteMany({ where: { id: { in: batchIds } } });
+    await tx.stockReceiptItem.deleteMany({ where: { receiptId } });
+    await tx.stockReceiptCorrection.deleteMany({ where: { receiptId } });
+    await tx.stockReceipt.delete({ where: { id: receiptId } });
+
+    for (const skuId of skuIds) {
+      const { newStockQuantity } = await recalculateStock(tx, skuId);
+      const removed = batches
+        .filter((b) => b.skuId === skuId)
+        .reduce((sum, b) => sum + b.remainingQty, 0);
+      if (removed === 0) continue;
+      await recordStockMovements(tx, [{ batchId: null, delta: -removed }], {
+        skuId,
+        type: "MANUAL_CORRECTION",
+        balanceAfter: newStockQuantity,
+        referenceType: "RECEIPT",
+        referenceId: receiptId,
+        performedById,
+        note: `Приход удалён — накладная ${receipt.invoiceNumber ?? receiptId}`,
+      });
+    }
+
+    return { receipt, items, corrections };
+  });
 }
 
 /**
@@ -747,7 +895,11 @@ export async function getReceipt(id: string) {
     },
   });
   if (!receipt) throw new InventoryError("RECEIPT_NOT_FOUND", "Приход не найден");
-  return receipt;
+  const performedBy = await prisma.user.findUnique({
+    where: { id: receipt.performedById },
+    select: { id: true, name: true },
+  });
+  return { ...receipt, performedBy };
 }
 
 // ============================================================
@@ -768,6 +920,7 @@ export async function deductStockFifo(
   performedById: string,
   note?: string
 ): Promise<FifoDeductResult> {
+  await lockSkus(tx, [skuId]);
   // Lock rows for update to prevent concurrent deductions
   const batches = await tx.$queryRaw<Array<{
     id: string;
@@ -865,6 +1018,7 @@ export async function createWriteOff(
   performedById: string
 ) {
   const result = await prisma.$transaction(async (tx) => {
+    await lockSkus(tx, [input.skuId]);
     const sku = await tx.inventorySku.findUnique({
       where: { id: input.skuId },
       select: { id: true, name: true, isActive: true, stockQuantity: true },
@@ -979,7 +1133,8 @@ export async function createBatchWriteOff(
   performedById: string
 ) {
   // All items in one atomic transaction — if any item fails, nothing is committed
-  return prisma.$transaction(async (tx) => {
+  const results = await prisma.$transaction(async (tx) => {
+    await lockSkus(tx, items.map((i) => i.skuId));
     const results = [];
 
     for (const item of items) {
@@ -1074,10 +1229,28 @@ export async function createBatchWriteOff(
 
     return results;
   });
+
+  // То же, что и после одиночного списания.
+  setImmediate(async () => {
+    for (const skuId of new Set(items.map((i) => i.skuId))) {
+      await autoDisableMenuItems(skuId);
+      await checkAndSendLowStockAlert(skuId);
+    }
+  });
+
+  return results;
+}
+
+/**
+ * Сегодняшняя дата в Москве полуночью UTC — так же хранится `expiresAt`.
+ * «Годен до 24-го» значит, что 24-е ещё в сроке.
+ */
+function todayAsStoredDate(): Date {
+  return new Date(`${toISODate(new Date())}T00:00:00.000Z`);
 }
 
 export async function writeOffExpiredBatches(performedById: string) {
-  const now = new Date();
+  const now = todayAsStoredDate();
   const expiredBatches = await prisma.stockBatch.findMany({
     where: {
       expiresAt: { lt: now },
@@ -1122,10 +1295,7 @@ export async function listWriteOffs(filter: {
     ...(filter.reason && { reason: filter.reason }),
     ...(filter.performedById && { performedById: filter.performedById }),
     ...((filter.dateFrom || filter.dateTo) && {
-      createdAt: {
-        ...(filter.dateFrom && { gte: new Date(filter.dateFrom) }),
-        ...(filter.dateTo && { lte: new Date(`${filter.dateTo}T23:59:59.999Z`) }),
-      },
+      createdAt: moscowDayRange(filter.dateFrom, filter.dateTo),
     }),
   };
 
@@ -1148,7 +1318,7 @@ export async function listWriteOffs(filter: {
 // ============================================================
 
 export async function getExpiringBatches(days: number = 7): Promise<ExpiringBatchRow[]> {
-  const now = new Date();
+  const now = todayAsStoredDate();
   const cutoff = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
 
   const batches = await prisma.stockBatch.findMany({
@@ -1166,7 +1336,7 @@ export async function getExpiringBatches(days: number = 7): Promise<ExpiringBatc
   return batches.map((b) => {
     const expiresAt = b.expiresAt!;
     const msUntilExpiry = expiresAt.getTime() - now.getTime();
-    const daysUntilExpiry = Math.ceil(msUntilExpiry / (1000 * 60 * 60 * 24));
+    const daysUntilExpiry = Math.floor(msUntilExpiry / (1000 * 60 * 60 * 24));
     return {
       batchId: b.id,
       skuId: b.skuId,
@@ -1225,6 +1395,9 @@ export async function listAudits() {
   });
 }
 
+// Позиций сотни, на каждую несколько запросов: стандартных 5 секунд не хватит.
+const AUDIT_TX_OPTIONS = { timeout: 30_000, maxWait: 5_000 };
+
 export async function submitAuditCounts(
   auditId: string,
   counts: AuditCountInput[],
@@ -1237,32 +1410,47 @@ export async function submitAuditCounts(
   }
 
   await prisma.$transaction(async (tx) => {
-    for (const count of counts) {
-      const sku = await tx.inventorySku.findUnique({
-        where: { id: count.skuId },
-        select: { stockQuantity: true },
-      });
-      if (!sku) continue;
+    // Захват строки не даёт дописать подсчёт в инвентаризацию, которую в этот
+    // момент завершают.
+    const open = await tx.inventoryAudit.updateMany({
+      where: { id: auditId, status: "IN_PROGRESS" },
+      data: { status: "IN_PROGRESS" },
+    });
+    if (open.count === 0) {
+      throw new InventoryError("AUDIT_COMPLETED", "Инвентаризация уже завершена");
+    }
 
-      const delta = count.actualQty - sku.stockQuantity;
+    const known = await tx.inventorySku.findMany({
+      where: { id: { in: counts.map((c) => c.skuId) } },
+      select: { id: true },
+    });
+    const knownIds = new Set(known.map((s) => s.id));
+
+    for (const count of counts) {
+      if (!knownIds.has(count.skuId)) continue;
+
+      // Ожидаемое берём из партий: при завершении поправка ляжет на них, и
+      // продажи между подсчётом и завершением не потеряются.
+      const expectedQty = await getBatchStock(tx, count.skuId);
+      const delta = count.actualQty - expectedQty;
 
       await tx.inventoryAuditCount.upsert({
         where: { auditId_skuId: { auditId, skuId: count.skuId } },
         create: {
           auditId,
           skuId: count.skuId,
-          expectedQty: sku.stockQuantity,
+          expectedQty,
           actualQty: count.actualQty,
           delta,
         },
         update: {
-          expectedQty: sku.stockQuantity,
+          expectedQty,
           actualQty: count.actualQty,
           delta,
         },
       });
     }
-  });
+  }, AUDIT_TX_OPTIONS);
 
   return getAudit(auditId);
 }
@@ -1270,59 +1458,51 @@ export async function submitAuditCounts(
 export async function finalizeAudit(auditId: string, completedById: string) {
   const audit = await prisma.inventoryAudit.findUnique({
     where: { id: auditId },
-    include: {
-      counts: { include: { sku: { select: { stockQuantity: true, name: true } } } },
-    },
+    select: { status: true },
   });
   if (!audit) throw new InventoryError("AUDIT_NOT_FOUND", "Инвентаризация не найдена");
   if (audit.status === "COMPLETED") {
     throw new InventoryError("AUDIT_COMPLETED", "Инвентаризация уже завершена");
   }
-  if (audit.counts.length === 0) {
-    throw new InventoryError("AUDIT_EMPTY", "Нет позиций для завершения инвентаризации");
-  }
 
   await prisma.$transaction(async (tx) => {
-    for (const count of audit.counts) {
+    const claimed = await tx.inventoryAudit.updateMany({
+      where: { id: auditId, status: "IN_PROGRESS" },
+      data: { status: "COMPLETED", completedById, completedAt: new Date() },
+    });
+    if (claimed.count === 0) {
+      throw new InventoryError("AUDIT_COMPLETED", "Инвентаризация уже завершена");
+    }
+
+    const counts = await tx.inventoryAuditCount.findMany({ where: { auditId } });
+    if (counts.length === 0) {
+      throw new InventoryError("AUDIT_EMPTY", "Нет позиций для завершения инвентаризации");
+    }
+    await lockSkus(tx, counts.map((c) => c.skuId));
+
+    for (const count of counts) {
       if (count.delta === 0) continue;
-
-      // Apply adjustment to stock
-      const updatedSku = await tx.inventorySku.update({
-        where: { id: count.skuId },
-        data: { stockQuantity: count.actualQty },
-        select: { stockQuantity: true },
-      });
-
-      // Record movement
-      await tx.stockMovement.create({
-        data: {
-          skuId: count.skuId,
-          type: "AUDIT_ADJUSTMENT",
-          delta: count.delta,
-          balanceAfter: updatedSku.stockQuantity,
-          referenceType: "AUDIT",
-          referenceId: auditId,
-          performedById: completedById,
-          note: `Корректировка по итогам инвентаризации: ${count.delta > 0 ? "+" : ""}${count.delta}`,
-        },
-      });
-
-      // Confirm count
-      await tx.inventoryAuditCount.update({
-        where: { id: count.id },
-        data: { isConfirmed: true },
+      // Остаток — сумма партий, поэтому поправка идёт партиями: записанный мимо
+      // них остаток стирала первая же продажа. Применяем расхождение, а не
+      // подсчитанное число: между подсчётом и завершением товар мог продаваться.
+      const parts = await applyBatchDelta(tx, count.skuId, count.delta);
+      const { newStockQuantity } = await recalculateStock(tx, count.skuId);
+      await recordStockMovements(tx, parts, {
+        skuId: count.skuId,
+        type: "AUDIT_ADJUSTMENT",
+        balanceAfter: newStockQuantity,
+        referenceType: "AUDIT",
+        referenceId: auditId,
+        performedById: completedById,
+        note: `Корректировка по итогам инвентаризации: ${count.delta > 0 ? "+" : ""}${count.delta}`,
       });
     }
 
-    await tx.inventoryAudit.update({
-      where: { id: auditId },
-      data: {
-        status: "COMPLETED",
-        completedById,
-        completedAt: new Date(),
-      },
+    await tx.inventoryAuditCount.updateMany({
+      where: { auditId },
+      data: { isConfirmed: true },
     });
-  });
+  }, AUDIT_TX_OPTIONS);
 
   return getAudit(auditId);
 }
@@ -1341,10 +1521,7 @@ export async function listMovements(filter: MovementFilter) {
     ...(filter.referenceType && { referenceType: filter.referenceType }),
     ...(filter.performedById && { performedById: filter.performedById }),
     ...((filter.dateFrom || filter.dateTo) && {
-      createdAt: {
-        ...(filter.dateFrom && { gte: new Date(filter.dateFrom) }),
-        ...(filter.dateTo && { lte: new Date(`${filter.dateTo}T23:59:59.999Z`) }),
-      },
+      createdAt: moscowDayRange(filter.dateFrom, filter.dateTo),
     }),
   };
 
@@ -1442,7 +1619,8 @@ export async function getInventoryDashboard() {
     }),
     prisma.stockMovement.findMany({
       where: {
-        type: "SALE",
+        // RELEASE — возврат при отмене: вычитается из проданного.
+        type: { in: ["SALE", "RELEASE"] },
         createdAt: { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) },
       },
       include: { sku: { select: { id: true, name: true, price: true } } },
@@ -1478,7 +1656,7 @@ export async function getInventoryDashboard() {
   // Top sellers (last 30 days)
   const skuSales: Record<string, { id: string; name: string; qty: number; revenue: number }> = {};
   for (const m of recentMovements) {
-    const qty = Math.abs(m.delta);
+    const qty = -m.delta;
     const revenue = Number(m.sku.price) * qty;
     if (!skuSales[m.skuId]) {
       skuSales[m.skuId] = { id: m.skuId, name: m.sku.name, qty: 0, revenue: 0 };
@@ -1488,6 +1666,7 @@ export async function getInventoryDashboard() {
   }
 
   const topSellers = Object.values(skuSales)
+    .filter((s) => s.qty > 0)
     .sort((a, b) => b.qty - a.qty)
     .slice(0, 10);
 

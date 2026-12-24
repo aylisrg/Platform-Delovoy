@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { analyticsQuerySchema, productEventIngestSchema, funnelStatsQuerySchema } from "../validation";
 
 describe("analyticsQuerySchema", () => {
@@ -136,5 +136,20 @@ describe("funnelStatsQuerySchema", () => {
   it("принимает период ровно 180 дней", () => {
     const result = funnelStatsQuerySchema.safeParse({ dateFrom: "2026-03-01", dateTo: "2026-08-28" });
     expect(result.success).toBe(true);
+  });
+});
+
+describe("«сегодня» — московское", () => {
+  it("после полуночи по Москве новая дата уже доступна", () => {
+    vi.useFakeTimers({ now: new Date("2026-12-23T22:30:00Z") }); // 24.12, 01:30 МСК
+    try {
+      const range = (day: string) => ({ dateFrom: day, dateTo: day });
+      for (const schema of [analyticsQuerySchema, funnelStatsQuerySchema]) {
+        expect(schema.safeParse(range("2026-12-24")).success).toBe(true);
+        expect(schema.safeParse(range("2026-12-25")).success).toBe(false);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

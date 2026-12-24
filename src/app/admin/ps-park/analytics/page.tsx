@@ -3,5 +3,5 @@ import { AnalyticsDashboard } from "@/components/admin/shared/analytics-dashboar
 export const dynamic = "force-dynamic";
 
 export default function PSParkAnalyticsPage() {
-  return <AnalyticsDashboard moduleSlug="ps-park" resourceLabel="Стол" />;
+  return <AnalyticsDashboard moduleSlug="ps-park" resourcesLabel="столы" />;
 }

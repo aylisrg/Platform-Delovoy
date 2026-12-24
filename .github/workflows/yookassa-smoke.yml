@@ -38,7 +38,10 @@ jobs:
           script: |
             set -e
             cd /opt/delovoy-park
+            # Рабочий контейнер зависит от активного слота blue-green.
+            CONTAINER=delovoy-app
+            [ "$(cat ACTIVE_SLOT 2>/dev/null || echo a)" = "b" ] && CONTAINER=delovoy-app-b
             # shellcheck disable=SC2086 — команда состоит из подкоманды и id,
             # разбиение по словам здесь намеренное; запуск доступен только
             # владельцу репозитория (workflow_dispatch + environment).
-            docker compose exec -T app npx tsx scripts/dev-yookassa-smoke.ts $SMOKE_CMD
+            docker exec "$CONTAINER" npx tsx scripts/dev-yookassa-smoke.ts $SMOKE_CMD

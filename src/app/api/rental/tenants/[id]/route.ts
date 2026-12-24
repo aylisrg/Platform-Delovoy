@@ -1,8 +1,17 @@
 import { NextRequest } from "next/server";
-import { apiResponse, apiError, apiNotFound, apiUnauthorized, apiForbidden, apiValidationError, apiServerError } from "@/lib/api-response";
+import {
+  apiResponse,
+  apiNotFound,
+  apiUnauthorized,
+  apiForbidden,
+  apiValidationError,
+  apiServerError,
+  requireAdminSection,
+} from "@/lib/api-response";
 import { auth } from "@/lib/auth";
 import { logAudit } from "@/lib/logger";
 import { getTenant, updateTenant, deleteTenant, RentalError } from "@/modules/rental/service";
+import { rentalErrorResponse } from "@/modules/rental/http";
 import { logRentalChanges } from "@/modules/rental/changelog";
 import { updateTenantSchema } from "@/modules/rental/validation";
 
@@ -12,11 +21,11 @@ import { updateTenantSchema } from "@/modules/rental/validation";
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const session = await auth();
-    if (!session?.user?.id) return apiUnauthorized();
-    if (!["MANAGER", "SUPERADMIN"].includes(session.user.role ?? "")) return apiForbidden();
+    const denied = await requireAdminSection(session, "rental");
+    if (denied) return denied;
 
     const { id } = await params;
-    const tenant = await getTenant(id);
+    const tenant = await getTenant(id, "delovoy");
     if (!tenant) return apiNotFound("Арендатор не найден");
     return apiResponse(tenant);
   } catch {
@@ -30,8 +39,8 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
 export async function PUT(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const session = await auth();
-    if (!session?.user?.id) return apiUnauthorized();
-    if (!["MANAGER", "SUPERADMIN"].includes(session.user.role ?? "")) return apiForbidden();
+    const denied = await requireAdminSection(session, "rental");
+    if (denied) return denied;
 
     const { id } = await params;
     const body = await request.json();
@@ -41,14 +50,14 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
     }
 
     // Get current state for diff
-    const before = await getTenant(id);
+    const before = await getTenant(id, "delovoy");
     if (!before) return apiNotFound("Арендатор не найден");
 
-    const tenant = await updateTenant(id, parsed.data);
+    const tenant = await updateTenant(id, parsed.data, "delovoy");
 
     // Log field-level changes
     await logRentalChanges(
-      session.user.id,
+      session!.user.id,
       "Tenant",
       id,
       before as unknown as Record<string, unknown>,
@@ -57,12 +66,12 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
       request.headers.get("x-forwarded-for") ?? undefined
     );
 
-    await logAudit(session.user.id, "tenant.update", "Tenant", id, parsed.data);
+    await logAudit(session!.user.id, "tenant.update", "Tenant", id, parsed.data);
 
     return apiResponse(tenant);
   } catch (error) {
     if (error instanceof RentalError) {
-      return apiError(error.code, error.message);
+      return rentalErrorResponse(error);
     }
     return apiServerError();
   }
@@ -78,7 +87,7 @@ export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ 
     if (session.user.role !== "SUPERADMIN") return apiForbidden();
 
     const { id } = await params;
-    await deleteTenant(id);
+    await deleteTenant(id, "delovoy");
 
     await logRentalChanges(
       session.user.id,
@@ -94,7 +103,7 @@ export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ 
     return apiResponse({ deleted: true });
   } catch (error) {
     if (error instanceof RentalError) {
-      return apiError(error.code, error.message);
+      return rentalErrorResponse(error);
     }
     return apiServerError();
   }

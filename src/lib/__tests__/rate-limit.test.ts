@@ -11,12 +11,38 @@ const pipelineMock = vi.hoisted(() => ({
   exec: vi.fn(),
 }));
 
+/** Счётчики takeAttempt: MULTI поверх Map, без сети. */
+const counters = vi.hoisted(() => new Map<string, number>());
+
 vi.mock("@/lib/redis", () => ({
   get redisAvailable() {
     return state.available;
   },
   redis: {
     pipeline: vi.fn(() => pipelineMock),
+    multi: vi.fn(() => {
+      const ops: Array<() => unknown> = [];
+      const chain = {
+        set: (key: string, value: number) => {
+          ops.push(() => (counters.has(key) ? null : (counters.set(key, value), "OK")));
+          return chain;
+        },
+        incr: (key: string) => {
+          ops.push(() => (counters.set(key, counters.get(key)! + 1), counters.get(key)));
+          return chain;
+        },
+        decr: (key: string) => {
+          ops.push(() => (counters.set(key, counters.get(key)! - 1), counters.get(key)));
+          return chain;
+        },
+        ttl: () => {
+          ops.push(() => 120);
+          return chain;
+        },
+        exec: async () => ops.map((op) => [null, op()]),
+      };
+      return chain;
+    }),
   },
 }));
 
@@ -25,7 +51,7 @@ vi.mock("@/lib/logger", () => ({
   log: { warn: logWarnMock, info: vi.fn(), error: vi.fn() },
 }));
 
-import { rateLimit } from "../rate-limit";
+import { rateLimit, returnAttempt, takeAttempt, type AttemptTier } from "../rate-limit";
 
 function makeRequest(ip = "1.2.3.4", headers: Record<string, string> = {}): NextRequest {
   return {
@@ -161,5 +187,52 @@ describe("rateLimit — Redis недоступен", () => {
     // Лог затроттлен: два вызова подряд — максимум одна запись.
     expect(errSpy.mock.calls.length).toBeLessThanOrEqual(1);
     errSpy.mockRestore();
+  });
+});
+
+describe("takeAttempt — лимит попыток", () => {
+  const pair = (subject: string): AttemptTier => ({ name: "pair", subject, limit: 2, windowSeconds: 300 });
+  const shared: AttemptTier = { name: "email", subject: "boss@e.com", limit: 3, windowSeconds: 300 };
+
+  beforeEach(() => {
+    counters.clear();
+    state.available = true;
+  });
+
+  it("пропускает ровно limit попыток и сообщает, сколько ждать", async () => {
+    expect(await takeAttempt("t", [pair("a")])).toEqual({ allowed: true });
+    expect(await takeAttempt("t", [pair("a")])).toEqual({ allowed: true });
+    expect(await takeAttempt("t", [pair("a")])).toEqual({ allowed: false, retryAfterSeconds: 120 });
+    expect(await takeAttempt("t", [pair("b")])).toEqual({ allowed: true });
+  });
+
+  it("упёршийся в свой лимит не выбирает общий счётчик за остальных", async () => {
+    for (let i = 0; i < 20; i++) await takeAttempt("t", [pair("attacker"), shared]);
+    expect(await takeAttempt("t", [pair("owner"), shared])).toEqual({ allowed: true });
+  });
+
+  it("параллельная пачка не проходит мимо лимита", async () => {
+    const results = await Promise.all(Array.from({ length: 10 }, () => takeAttempt("t", [pair("a")])));
+    expect(results.filter((r) => r.allowed)).toHaveLength(2);
+  });
+
+  it("returnAttempt возвращает попытку", async () => {
+    for (let i = 0; i < 10; i++) {
+      expect(await takeAttempt("t", [pair("a")])).toEqual({ allowed: true });
+      await returnAttempt("t", [pair("a")]);
+    }
+  });
+
+  it("email и IP в ключи Redis открытым текстом не попадают", async () => {
+    await takeAttempt("t", [shared]);
+    expect([...counters.keys()].join()).not.toContain("boss@e.com");
+  });
+
+  it("без Redis пропускает (вход важнее лимита)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    state.available = false;
+    for (let i = 0; i < 5; i++) {
+      expect(await takeAttempt("t", [pair("a")])).toEqual({ allowed: true });
+    }
   });
 });

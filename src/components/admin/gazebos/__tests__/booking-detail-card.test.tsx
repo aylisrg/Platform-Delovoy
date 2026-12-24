@@ -385,3 +385,115 @@ describe("GazeboBookingDetailCard — статус и история", () => {
     expect(vi.mocked(fetch).mock.calls[0][0]).toBe("/api/gazebos/bookings/booking-1/history");
   });
 });
+
+// Окно счёта не знало об уже принятых деньгах: по броне с предоплатой оно
+// требовало полную сумму ещё раз, и леджер получал выручку дважды.
+describe("GazeboBookingDetailCard — счёт с учётом уже принятых денег", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn());
+    vi.mocked(fetch).mockResolvedValue(
+      jsonResponse({ success: true, data: { id: "booking-1", status: "COMPLETED" } })
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    cleanup();
+  });
+
+  async function openBill(metadata: Record<string, unknown>) {
+    renderCard({ status: "CONFIRMED", metadata });
+    fireEvent.click(screen.getByText("Завершить"));
+    await screen.findByText("Завершение брони беседки");
+    return screen.getAllByRole("spinbutton") as HTMLInputElement[];
+  }
+
+  async function complete() {
+    fireEvent.click(screen.getByText("Завершить бронь"));
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getByText("Да, завершить"));
+    await waitFor(() => expect(fetch).toHaveBeenCalled());
+    return JSON.parse(vi.mocked(fetch).mock.calls[0][1]?.body as string);
+  }
+
+  it("полностью оплаченная онлайн бронь завершается с 0/0", async () => {
+    const [cash, card] = await openBill({ totalPrice: 3000, onlinePaidAmount: 3000 });
+
+    expect(screen.getByText("Оплачено онлайн")).toBeTruthy();
+    expect(cash.value).toBe("0");
+    expect(card.value).toBe("0");
+    expect(await complete()).toMatchObject({ status: "COMPLETED", cashAmount: 0, cardAmount: 0 });
+  });
+
+  it("предоплата на месте (наличные + карта) вычитается, добирается только остаток", async () => {
+    const [cash, card] = await openBill({
+      totalPrice: 3000,
+      prepaidCashAmount: 500,
+      prepaidCardAmount: 500,
+    });
+
+    expect(screen.getByText("Предоплата на месте")).toBeTruthy();
+    expect(cash.value).toBe("2000");
+    // Авто-дополнение идёт от остатка: обнулили наличные — карта добирает 2000, а не 3000.
+    fireEvent.change(cash, { target: { value: "0" } });
+    expect(card.value).toBe("2000");
+    expect(await complete()).toMatchObject({ cashAmount: 0, cardAmount: 2000 });
+  });
+
+  it("скидка считается от полной суммы, как на сервере, и только потом вычитается оплаченное", async () => {
+    const [cash] = await openBill({ totalPrice: 3000, onlinePaidAmount: 1000 });
+    fireEvent.click(screen.getByText("+ Применить скидку"));
+    fireEvent.change(screen.getByPlaceholderText("0"), { target: { value: "10" } });
+
+    // 3000 − 10% = 2700, минус 1000 онлайн. От остатка вышло бы 1800.
+    expect(cash.value).toBe("1700");
+  });
+
+  it("скидка поверх полной оплаты не уводит сумму к приёму в минус", async () => {
+    await openBill({ totalPrice: 3000, onlinePaidAmount: 3000 });
+    fireEvent.click(screen.getByText("+ Применить скидку"));
+    const [percent, cash] = screen.getAllByRole("spinbutton") as HTMLInputElement[];
+    fireEvent.change(percent, { target: { value: "10" } });
+    fireEvent.change(screen.getByDisplayValue("Выберите"), { target: { value: "promo" } });
+
+    expect(cash.value).toBe("0");
+    expect((screen.getByText("Завершить бронь") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("сумму больше остатка принять нельзя", async () => {
+    const [cash, card] = await openBill({ totalPrice: 3000, onlinePaidAmount: 1000 });
+    fireEvent.change(cash, { target: { value: "3000" } });
+    expect(card.value).toBe("0");
+
+    expect((screen.getByText("Завершить бронь") as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe("GazeboBookingDetailCard — окно оплаты", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    cleanup();
+  });
+
+  it("предлагает остаток на момент открытия, а не на момент первого рендера карточки", async () => {
+    vi.stubGlobal("fetch", vi.fn());
+    const props = {
+      resourceName: "Беседка №1",
+      pricePerHour: 1500,
+      isActiveNow: false,
+      onClose: vi.fn(),
+      onStatusChanged: vi.fn(),
+    };
+    const { rerender } = render(<GazeboBookingDetailCard booking={baseBooking} {...props} />);
+    rerender(
+      <GazeboBookingDetailCard
+        booking={{ ...baseBooking, metadata: { totalPrice: 8000, pricePerHour: 1500 } }}
+        {...props}
+      />
+    );
+
+    fireEvent.change(screen.getByLabelText("Статус брони"), { target: { value: "__PAID__" } });
+
+    expect(((await screen.findByLabelText(/Наличные/)) as HTMLInputElement).value).toBe("8000");
+  });
+});

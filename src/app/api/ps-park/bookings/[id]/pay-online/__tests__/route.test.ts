@@ -15,8 +15,10 @@ vi.mock("@/lib/api-response", async () => {
 
 const mockFindUniqueResource = vi.fn();
 const mockFindUniqueUser = vi.fn();
+const mockFindFirstPayment = vi.fn();
 vi.mock("@/lib/db", () => ({
   prisma: {
+    payment: { findFirst: (...args: unknown[]) => mockFindFirstPayment(...args) },
     resource: { findUnique: (...args: unknown[]) => mockFindUniqueResource(...args) },
     user: { findUnique: (...args: unknown[]) => mockFindUniqueUser(...args) },
   },
@@ -68,6 +70,7 @@ beforeEach(() => {
   mockRequireAdminSection.mockResolvedValue(null);
   mockGetBooking.mockResolvedValue(booking);
   mockGetBookingBill.mockResolvedValue({ totalBill: 1000, onlinePaidAmount: 0, prepaidAmount: 0 });
+  mockFindFirstPayment.mockResolvedValue(null);
   mockFindUniqueResource.mockResolvedValue({ name: "Стол 1" });
   mockFindUniqueUser.mockResolvedValue({ email: "user@example.com", phone: "+79001234567" });
   mockCreateOnlinePayment.mockResolvedValue({
@@ -86,6 +89,36 @@ describe("POST /api/ps-park/bookings/:id/pay-online", () => {
       expect.objectContaining({ subjectId: "bk-1", moduleSlug: "ps-park", amount: 1000 })
     );
     expect(body.data.paymentId).toBe("pay-1");
+  });
+
+  it("повторный запрос возвращает действующую ссылку, а не выставляет счёт второй раз", async () => {
+    // Счёт успел вырасти до 1000, а ссылка на 700 ещё ждёт оплаты.
+    mockFindFirstPayment.mockResolvedValue({
+      id: "pay-old",
+      confirmationUrl: "https://yookassa.ru/pay/pay-old",
+      amount: "700.00",
+    });
+
+    const res = await POST(makeRequest(), { params });
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.data).toEqual({
+      paymentId: "pay-old",
+      confirmationUrl: "https://yookassa.ru/pay/pay-old",
+      amount: 700,
+    });
+    expect(mockFindFirstPayment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          subjectId: "bk-1",
+          status: "PENDING",
+          amount: { lte: 1000 },
+        }),
+      })
+    );
+    expect(mockCreateOnlinePayment).not.toHaveBeenCalled();
+    expect(mockLogAudit).not.toHaveBeenCalled();
   });
 
   it("требует авторизацию — 401", async () => {

@@ -109,3 +109,15 @@ describe("POST /api/auth/telegram/start", () => {
     expect(body.data.token).toBeDefined();
   });
 });
+
+describe("POST /api/auth/telegram/start — лимит по доверенному IP", () => {
+  it("подменённое начало X-Forwarded-For не заводит новый счётчик", async () => {
+    mockRedis.incr.mockResolvedValue(1);
+    await POST(makeReq("1.1.1.1, 203.0.113.10") as never);
+    await POST(makeReq("2.2.2.2, 203.0.113.10") as never);
+
+    const keys = mockRedis.incr.mock.calls.map((c) => c[0]);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBe(keys[1]);
+  });
+});
