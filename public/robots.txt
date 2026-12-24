@@ -1,12 +1,12 @@
 User-agent: *
-Allow: /
 Disallow: /admin/
 Disallow: /api/
-Disallow: /auth/
+Allow: /api/cafe/menu/images/
 Disallow: /dashboard/
 Disallow: /for-team
 
-# Allow important public API paths for SEO tools
-Allow: /api/health
+# Яндекс: одна страница с разными рекламными метками — один адрес.
+Clean-param: utm_source&utm_medium&utm_campaign&utm_content&utm_term&yclid&ysclid&gclid&fbclid&etext
+Clean-param: building&area&budget /rental
 
 Sitemap: https://delovoy-park.ru/sitemap.xml

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useModalFocus } from "@/hooks/use-modal-focus";
 
 export type TocEntry = { id: string; label: string; level: 1 | 2 };
 
@@ -15,6 +16,7 @@ export type TocEntry = { id: string; label: string; level: 1 | 2 };
 export function LegalToc({ entries }: { entries: TocEntry[] }) {
   const [activeId, setActiveId] = useState<string | null>(entries[0]?.id ?? null);
   const [sheetOpen, setSheetOpen] = useState(false);
+  const sheetRef = useModalFocus<HTMLDivElement>(sheetOpen, () => setSheetOpen(false));
 
   useEffect(() => {
     if (entries.length === 0) return;
@@ -114,7 +116,9 @@ export function LegalToc({ entries }: { entries: TocEntry[] }) {
             className="absolute inset-0 bg-black/40"
           />
           <div
+            ref={sheetRef}
             role="dialog"
+            aria-modal="true"
             aria-label="Содержание документа"
             className="relative max-h-[75vh] overflow-y-auto rounded-t-2xl bg-[var(--background)] p-4 pb-8"
           >

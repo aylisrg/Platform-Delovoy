@@ -3,6 +3,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { PARK_LOCATION } from "../park-location";
 import { buildYandexEmbedUrl } from "@/components/ui/yandex-map";
+import { GEO, placeJsonLd } from "@/lib/seo/site";
 
 const root = join(__dirname, "../../..");
 const read = (p: string) => readFileSync(join(root, p), "utf8");
@@ -50,18 +51,15 @@ describe("PARK_LOCATION", () => {
     }
   });
 
-  it("JSON-LD /gazebos берёт geo из PARK_LOCATION", () => {
-    const src = read("src/app/(public)/gazebos/page.tsx");
-    expect(src).toContain("PARK_LOCATION");
-    expect(src).toMatch(/latitude:\s*PARK_LOCATION\.lat/);
-    expect(src).toMatch(/longitude:\s*PARK_LOCATION\.lon/);
-    expect(src).not.toContain(OLD_LAT);
+  it("координаты в JSON-LD — это PARK_LOCATION", () => {
+    expect(GEO).toMatchObject({ latitude: PARK_LOCATION.lat, longitude: PARK_LOCATION.lon });
+    expect(placeJsonLd({ type: "Place", path: "/gazebos", name: "", description: "" }).geo).toBe(GEO);
   });
 
-  it("карты, JSON-LD и geo-мета берут точку парка из PARK_LOCATION (#1089)", () => {
+  it("публичные страницы собирают карточку места общим хелпером (#1089)", () => {
     for (const f of [
-      "src/app/layout.tsx",
       "src/app/page.tsx",
+      "src/app/(public)/gazebos/page.tsx",
       "src/app/(public)/avtostoyanka/page.tsx",
       "src/app/(public)/cafe/page.tsx",
       "src/app/(public)/rental/page.tsx",
@@ -69,10 +67,10 @@ describe("PARK_LOCATION", () => {
       "src/app/(public)/ps-park/page.tsx",
     ]) {
       const src = read(f);
-      expect(src, f).toContain("PARK_LOCATION");
-      expect(src, f).not.toContain(OLD_LAT);
-      expect(src, f).not.toContain(OLD_LON);
+      expect(src, f).toContain("placeJsonLd(");
+      expect(src, f).not.toContain("GeoCoordinates");
     }
+    expect(read("src/app/layout.tsx")).toContain("PARK_LOCATION");
   });
 
   it("старая и каноническая точка не хардкодятся вне источника координат", () => {

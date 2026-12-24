@@ -11,123 +11,75 @@ import { Footer } from "@landing/components/footer";
 import { FadeInSection } from "@/components/ui/fade-in-section";
 import { PARK_LOCATION } from "@/lib/park-location";
 import { PUBLIC_CONTACTS } from "@/lib/public-contacts";
+import { JsonLd } from "@/components/seo/json-ld";
+import { SITE_NAME, SITE_URL, WEEKDAYS, openingHoursJsonLd, pageMetadata, placeJsonLd } from "@/lib/seo/site";
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = {
-  title: "Деловой Парк — Бизнес-парк в Селятино",
+export const metadata: Metadata = pageMetadata({
+  title: "Бизнес-парк «Деловой» в Селятино — офисы, беседки, PS5, кафе",
   description:
-    "Бизнес-парк Деловой в Селятино, Московская область. Аренда офисов от 15 м², Барбекю Парк с мангалом, Плей Парк, кафе с доставкой. 300+ отзывов ★★★★★ на Яндекс Картах.",
-  alternates: {
-    canonical: "/",
-  },
-  openGraph: {
-    title: "Деловой Парк — Бизнес-парк в Селятино",
-    description:
-      "Аренда офисов от 15 м², Барбекю Парк с мангалом, Плей Парк, кафе. Селятино, Московская область.",
-    url: "/",
-    images: [{ url: "/og-image.png", width: 1200, height: 630 }],
-  },
-};
+    "Селятино, Промышленная ул., 1, 30 км от Москвы по Киевскому шоссе. Аренда офисов от 15 м², беседки с мангалом для шашлыков и корпоратива, PlayStation 5 по часам, кафе и охраняемая стоянка.",
+  path: "/",
+});
 
-const jsonLd = {
-  "@context": "https://schema.org",
-  "@type": "LocalBusiness",
-  "@id": "https://delovoy-park.ru",
-  name: "Деловой Парк",
-  alternateName: "Бизнес-парк Деловой",
-  description:
-    "Бизнес-парк в Селятино, Московская область. Аренда офисов, Барбекю Парк с мангалом, Плей Парк, кафе.",
-  url: "https://delovoy-park.ru",
-  telephone: PUBLIC_CONTACTS.rental.phone,
-  contactPoint: Object.values(PUBLIC_CONTACTS).map((contact) => ({
-    "@type": "ContactPoint",
-    contactType: contact.label,
-    telephone: contact.phone,
-    availableLanguage: "Russian",
-  })),
-  address: {
-    "@type": "PostalAddress",
-    streetAddress: "Промышленная ул., 1",
-    addressLocality: "пгт Селятино",
-    addressRegion: "Московская область",
-    postalCode: "143345",
-    addressCountry: "RU",
+const SERVICES = [
+  { name: "Аренда офисов", path: "/rental" },
+  { name: "Аренда беседок с мангалом", path: "/gazebos" },
+  { name: "PlayStation 5 по часам", path: "/ps-park" },
+  { name: "Кафе с доставкой в офис", path: "/cafe" },
+  { name: "Охраняемая стоянка", path: "/avtostoyanka" },
+] as const;
+
+// Рейтинга в разметке нет намеренно: отзывы собраны на Яндекс Картах, а Google
+// не принимает оценки, которые организация публикует о себе сама.
+const jsonLd = [
+  {
+    "@type": "WebSite",
+    "@id": `${SITE_URL}/#website`,
+    url: SITE_URL,
+    name: SITE_NAME,
+    alternateName: "Бизнес-парк «Деловой»",
+    inLanguage: "ru",
   },
-  geo: {
-    "@type": "GeoCoordinates",
-    latitude: PARK_LOCATION.lat,
-    longitude: PARK_LOCATION.lon,
-  },
-  openingHoursSpecification: [
-    {
-      "@type": "OpeningHoursSpecification",
-      dayOfWeek: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"],
-      opens: "08:00",
-      closes: "20:00",
-    },
-    {
-      "@type": "OpeningHoursSpecification",
-      dayOfWeek: ["Saturday", "Sunday"],
-      opens: "10:00",
-      closes: "18:00",
-    },
-  ],
-  hasOfferCatalog: {
-    "@type": "OfferCatalog",
-    name: "Услуги бизнес-парка",
-    itemListElement: [
-      {
-        "@type": "Offer",
-        itemOffered: {
-          "@type": "Service",
-          name: "Аренда офисов",
-          description: "Офисы от 15 м² с готовой отделкой, интернетом и парковкой",
-        },
-      },
-      {
-        "@type": "Offer",
-        itemOffered: {
-          "@type": "Service",
-          name: "Барбекю Парк",
-          description: "Комфортные беседки до 20 человек с мангальной зоной",
-        },
-      },
-      {
-        "@type": "Offer",
-        itemOffered: {
-          "@type": "Service",
-          name: "Плей Парк",
-          description: "Аренда PlayStation 5 по часам",
-        },
-      },
-      {
-        "@type": "Offer",
-        itemOffered: {
-          "@type": "FoodEstablishment",
-          name: "Кафе",
-          description: "Кафе с доставкой в офис",
-        },
-      },
+  placeJsonLd({
+    type: "LocalBusiness",
+    path: "/",
+    name: "Бизнес-парк «Деловой»",
+    alternateName: SITE_NAME,
+    description: "Бизнес-парк в Селятино: офисы, беседки с мангалом, PlayStation-клуб, кафе и охраняемая стоянка.",
+    image: "/media/hero-poster.jpg",
+    logo: `${SITE_URL}/icons/webapp-512.png`,
+    telephone: PUBLIC_CONTACTS.rental.phone,
+    contactPoint: Object.values(PUBLIC_CONTACTS).map((contact) => ({
+      "@type": "ContactPoint",
+      contactType: contact.label,
+      telephone: contact.phone,
+      availableLanguage: "Russian",
+    })),
+    sameAs: [`https://yandex.ru/maps/org/${PARK_LOCATION.orgId}/`],
+    openingHoursSpecification: [
+      openingHoursJsonLd("08:00", "20:00", WEEKDAYS),
+      openingHoursJsonLd("10:00", "18:00", ["Saturday", "Sunday"]),
     ],
-  },
-  aggregateRating: {
-    "@type": "AggregateRating",
-    ratingValue: "5",
-    bestRating: "5",
-    ratingCount: "280",
-  },
-};
+    hasOfferCatalog: {
+      "@type": "OfferCatalog",
+      name: "Услуги бизнес-парка",
+      itemListElement: SERVICES.map(({ name, path }) => ({
+        "@type": "Offer",
+        url: `${SITE_URL}${path}`,
+        itemOffered: { "@type": "Service", name, url: `${SITE_URL}${path}` },
+      })),
+    },
+  }),
+];
 
 export default async function Home() {
   const offices = await getPublicOffices();
   const availableCount = offices?.filter((office) => office.status === "AVAILABLE").length ?? null;
   return (
     <>
-      <script
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
-      />
+      <JsonLd graph={jsonLd} />
       <div className="bg-white min-h-screen">
         <Navbar />
         <HeroSectionWithVideo />

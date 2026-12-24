@@ -40,7 +40,13 @@ export default function ReportForm({ categories }: Props) {
     return () => window.clearTimeout(handle);
   }, [officeNumber, officeId]);
 
-  async function submit(e: React.FormEvent, ambiguityResolution?: "specific" | "unknown") {
+  // officeId приходит аргументом: кнопка уточнения офиса отправляет форму сразу, и
+  // состояние к этому моменту ещё старое — сервер снова отвечал «уточните офис».
+  async function submit(
+    e: React.FormEvent,
+    ambiguityResolution?: "specific" | "unknown",
+    chosenOfficeId: string | null = officeId
+  ) {
     e.preventDefault();
     setError(null);
     setLoading(true);
@@ -54,7 +60,7 @@ export default function ReportForm({ categories }: Props) {
           email: email || undefined,
           phone: phone || undefined,
           officeNumber: officeNumber || undefined,
-          officeId: officeId || undefined,
+          officeId: chosenOfficeId || undefined,
           category: category || undefined,
           ambiguityResolution,
         }),
@@ -195,7 +201,7 @@ export default function ReportForm({ categories }: Props) {
                 onClick={(e) => {
                   setOfficeId(c.id);
                   setAmbiguity(null);
-                  void submit(e, "specific");
+                  void submit(e, "specific", c.id);
                 }}
                 className="rounded-md border border-amber-400 bg-white px-3 py-1 text-sm hover:bg-amber-100"
               >
@@ -207,7 +213,7 @@ export default function ReportForm({ categories }: Props) {
               onClick={(e) => {
                 setOfficeId(null);
                 setAmbiguity(null);
-                void submit(e, "unknown");
+                void submit(e, "unknown", null);
               }}
               className="rounded-md border border-gray-400 bg-white px-3 py-1 text-sm"
             >

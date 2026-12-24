@@ -6,8 +6,17 @@ import { RentalPageContent } from "@/components/public/rental/rental-page-conten
 import { Navbar } from "@landing/components/navbar";
 import { Footer } from "@landing/components/footer";
 import { deriveSessionKeyFromHeaders, isPrefetchOrBot, recordFunnelStep } from "@/modules/analytics/product-events";
-import { PARK_LOCATION } from "@/lib/park-location";
 import { PUBLIC_CONTACTS } from "@/lib/public-contacts";
+import { JsonLd } from "@/components/seo/json-ld";
+import {
+  WEEKDAYS,
+  breadcrumbJsonLd,
+  minPrice,
+  openingHoursJsonLd,
+  pageMetadata,
+  placeJsonLd,
+  priceFromJsonLd,
+} from "@/lib/seo/site";
 
 // Офисы живут в БД: ISR (revalidate) заставляет Next пререндерить страницу на
 // этапе Docker-сборки, где БД нет — билд падает, а после деплоя до 10 минут
@@ -15,78 +24,12 @@ import { PUBLIC_CONTACTS } from "@/lib/public-contacts";
 // задачей (use cache / build-time data).
 export const dynamic = "force-dynamic";
 
-const APP_URL = "https://delovoy-park.ru";
-
-const jsonLd = {
-  "@context": "https://schema.org",
-  "@graph": [
-    {
-      "@type": "BreadcrumbList",
-      itemListElement: [
-        { "@type": "ListItem", position: 1, name: "Главная", item: APP_URL },
-        { "@type": "ListItem", position: 2, name: "Аренда офисов", item: `${APP_URL}/rental` },
-      ],
-    },
-    {
-      "@type": "RealEstateAgent",
-      "@id": `${APP_URL}/rental`,
-      name: "Аренда офисов — Деловой Парк",
-      description: "Аренда офисов от 15 м² с готовой отделкой, интернетом, охраной и парковкой. Бизнес-парк Деловой, Селятино.",
-      url: `${APP_URL}/rental`,
-      telephone: PUBLIC_CONTACTS.rental.phone,
-      address: {
-        "@type": "PostalAddress",
-        addressLocality: "Селятино",
-        addressRegion: "Московская область",
-        addressCountry: "RU",
-      },
-      geo: {
-        "@type": "GeoCoordinates",
-        latitude: PARK_LOCATION.lat,
-        longitude: PARK_LOCATION.lon,
-      },
-      openingHoursSpecification: [
-        {
-          "@type": "OpeningHoursSpecification",
-          dayOfWeek: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"],
-          opens: "08:00",
-          closes: "20:00",
-        },
-      ],
-      hasOfferCatalog: {
-        "@type": "OfferCatalog",
-        name: "Офисные помещения",
-        itemListElement: [
-          {
-            "@type": "Offer",
-            name: "Офис от 15 м²",
-            description: "Готовая отделка, интернет, охрана, парковка включены",
-            priceCurrency: "RUB",
-            priceSpecification: {
-              "@type": "UnitPriceSpecification",
-              unitText: "мес",
-            },
-          },
-        ],
-      },
-    },
-  ],
-};
-
-export const metadata: Metadata = {
-  title: "Аренда офисов",
+export const metadata: Metadata = pageMetadata({
+  title: "Аренда офисов в Селятино от 15 м² — бизнес-парк «Деловой»",
   description:
-    "Аренда офисов в бизнес-парке Деловой, Селятино, Московская область. Офисы от 15 м² с отделкой, интернетом, парковкой. Узнайте о свободных помещениях.",
-  alternates: {
-    canonical: "/rental",
-  },
-  openGraph: {
-    title: "Аренда офисов — Деловой Парк",
-    description: "Офисы от 15 м² в Селятино. Готовая отделка, интернет, охрана, парковка. Московская область.",
-    url: "/rental",
-    images: [{ url: "/og-image.png", width: 1200, height: 630 }],
-  },
-};
+    "Снять небольшой офис на Киевском шоссе рядом с Апрелевкой и Наро-Фоминском. Помещения с отделкой, интернетом, охраной и парковкой. Каталог свободных офисов с площадью и ценой.",
+  path: "/rental",
+});
 
 export default async function RentalPage() {
   const headersList = await headers();
@@ -98,21 +41,34 @@ export default async function RentalPage() {
   }
 
   const offices = await getPublicOffices();
+  const available = offices?.filter((office) => office.status === "AVAILABLE") ?? [];
 
   return (
     <>
-      <script
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+      <JsonLd
+        graph={[
+          breadcrumbJsonLd("Аренда офисов", "/rental"),
+          placeJsonLd({
+            type: "RealEstateAgent",
+            path: "/rental",
+            name: "Аренда офисов в бизнес-парке «Деловой»",
+            description: "Аренда офисов от 15 м² с отделкой, интернетом, охраной и парковкой в Селятино.",
+            image: "/media/IMG_6141-HDR.JPG.webp",
+            telephone: PUBLIC_CONTACTS.rental.phone,
+            openingHoursSpecification: openingHoursJsonLd("08:00", "20:00", WEEKDAYS),
+            ...priceFromJsonLd("Аренда офиса", minPrice(available.map((office) => office.pricePerMonth)), "месяц"),
+          }),
+        ]}
       />
       <div className="min-h-screen bg-zinc-50">
         <Navbar action={{ href: "#inquiry-form", label: "Оставить заявку" }} />
         <div className="pt-14">
           <header className="bg-white border-b border-zinc-200">
             <div className="max-w-5xl mx-auto px-4 py-8">
-              <h1 className="text-3xl font-bold text-zinc-900">Аренда офисов</h1>
-              <p className="mt-2 text-zinc-600">
-                Бизнес-парк «Деловой» — современные офисы в Селятино, Московская область. Готовая отделка, интернет, охрана, парковка.
+              <h1 className="text-3xl font-bold text-zinc-900">Аренда офисов в Селятино</h1>
+              <p className="mt-2 max-w-3xl text-zinc-600">
+                Бизнес-парк «Деловой» на Киевском шоссе, 30 км от Москвы, рядом с Апрелевкой.
+                От небольшого кабинета до целого этажа: отделка, интернет, охрана и парковка.
               </p>
               <a
                 href={`tel:${PUBLIC_CONTACTS.rental.phone}`}
