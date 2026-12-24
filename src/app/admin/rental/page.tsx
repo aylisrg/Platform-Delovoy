@@ -10,11 +10,16 @@ import { RentalTabs } from "@/components/admin/rental/rental-tabs";
 import { TenantList } from "@/components/admin/rental/tenant-list";
 import { OfficeList } from "@/components/admin/rental/office-list";
 import { ContractList } from "@/components/admin/rental/contract-list";
+import { ExpiredContractsCard } from "@/components/admin/rental/expired-contracts-card";
 import { DealKanban } from "@/components/admin/rental/deal-kanban";
-import { auth } from "@/lib/auth";
+import { requireAdminSectionPage } from "@/lib/require-admin-section-page";
 import { formatDate, formatDateTime } from "@/lib/format";
+import { calendarDaysUntil } from "@/modules/rental/dates";
+import { tenantScopeWhere } from "@/modules/rental/service";
 
 export const dynamic = "force-dynamic";
+
+const PARK = "delovoy" as const;
 
 const inquiryStatusLabel: Record<InquiryStatus, string> = {
   NEW: "Новая",
@@ -31,29 +36,31 @@ const inquiryStatusVariant: Record<InquiryStatus, "warning" | "success" | "defau
 };
 
 export default async function RentalManagerPage() {
-  const session = await auth();
-  const isSuperadmin = session?.user?.role === "SUPERADMIN";
+  const session = await requireAdminSectionPage("rental");
+  const isSuperadmin = session.user.role === "SUPERADMIN";
   const now = new Date();
   const overdueTasksCount = await prisma.managerTask.count({
-    where: { moduleSlug: "rental", status: "OPEN", type: "OVERDUE_PAYMENT" },
+    where: { parkSlug: PARK, status: "OPEN", type: "OVERDUE_PAYMENT" },
   });
   const in7Days = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
   const upcomingCount = await prisma.rentalPayment.count({
     where: {
       paidAt: null,
       dueDate: { lte: in7Days },
-      contract: { status: { in: ["ACTIVE", "EXPIRING"] } },
+      contract: { parkSlug: PARK, status: { in: ["ACTIVE", "EXPIRING"] } },
     },
   });
   const settings = await prisma.rentalNotificationSettings.findUnique({
-    where: { parkSlug: "delovoy" },
+    where: { parkSlug: PARK },
   });
   const in30Days = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+  const tenantScope = await tenantScopeWhere(PARK);
 
-  const [offices, tenants, contracts, allContracts, expiringCount, newThisMonth, totalRevenue, inquiries, deals] =
+  const [offices, tenants, contracts, expiringCount, newThisMonth, activeRates, inquiries, deals] =
     await Promise.all([
       prisma.office.findMany({
+        where: { parkSlug: PARK },
         orderBy: [{ building: "asc" }, { floor: "asc" }, { number: "asc" }],
         include: {
           contracts: {
@@ -64,11 +71,12 @@ export default async function RentalManagerPage() {
         },
       }),
       prisma.tenant.findMany({
-        where: { isDeleted: false },
+        where: { isDeleted: false, ...tenantScope },
         orderBy: { companyName: "asc" },
         include: {
-          _count: { select: { contracts: true } },
+          _count: { select: { contracts: { where: { parkSlug: PARK } } } },
           contracts: {
+            where: { parkSlug: PARK },
             include: {
               office: {
                 select: {
@@ -82,35 +90,35 @@ export default async function RentalManagerPage() {
         },
       }),
       prisma.rentalContract.findMany({
+        where: { parkSlug: PARK },
         include: {
           tenant: { select: { companyName: true } },
           office: { select: { number: true, floor: true, building: true } },
         },
         orderBy: { createdAt: "desc" },
       }),
-      prisma.rentalContract.findMany({
-        where: { status: { in: ["ACTIVE", "EXPIRING"] } },
-        select: { monthlyRate: true },
-      }),
       prisma.rentalContract.count({
         where: {
+          parkSlug: PARK,
           status: { in: ["ACTIVE", "EXPIRING"] },
           endDate: { gte: now, lte: in30Days },
         },
       }),
       prisma.rentalContract.count({
-        where: { startDate: { gte: monthStart } },
+        where: { parkSlug: PARK, startDate: { gte: monthStart } },
       }),
       prisma.rentalContract.findMany({
-        where: { status: { in: ["ACTIVE", "EXPIRING"] } },
+        where: { parkSlug: PARK, status: { in: ["ACTIVE", "EXPIRING"] } },
         select: { monthlyRate: true },
       }),
       prisma.rentalInquiry.findMany({
+        where: { parkSlug: PARK },
         include: { office: { select: { number: true, floor: true, building: true } } },
         orderBy: { createdAt: "desc" },
         take: 50,
       }),
       prisma.rentalDeal.findMany({
+        where: { parkSlug: PARK },
         include: {
           office: { select: { id: true, number: true, floor: true, building: true, area: true, pricePerMonth: true } },
         },
@@ -119,21 +127,21 @@ export default async function RentalManagerPage() {
     ]);
 
   const newInquiries = inquiries.filter((i) => !i.isRead).length;
-  const monthlyRevenue = totalRevenue.reduce((sum, c) => sum + Number(c.monthlyRate), 0);
-  const activeContracts = allContracts.length;
+  const monthlyRevenue = activeRates.reduce((sum, c) => sum + Number(c.monthlyRate), 0);
+  const activeContracts = activeRates.length;
   const occupiedOffices = offices.filter((o) => o.status === "OCCUPIED").length;
 
   // Auto-update contract statuses in-memory
   const contractsForUI = contracts.map((c) => {
     let status = c.status;
     if (status === "ACTIVE" || status === "EXPIRING") {
-      const endDate = new Date(c.endDate);
-      if (endDate < now) status = "EXPIRED";
-      else if (endDate < in30Days) status = "EXPIRING";
+      if (calendarDaysUntil(c.endDate, now) < 0) status = "EXPIRED";
+      else if (c.endDate < in30Days) status = "EXPIRING";
     }
     return {
       ...c,
       status,
+      dbStatus: c.status,
       startDate: c.startDate.toISOString(),
       endDate: c.endDate.toISOString(),
       pricePerSqm: c.pricePerSqm ? Number(c.pricePerSqm) : null,
@@ -152,6 +160,10 @@ export default async function RentalManagerPage() {
     s.total++;
     if (o.status === "OCCUPIED") s.occupied++;
   }
+
+  const expiredButOccupied = contractsForUI
+    .filter((c) => c.status === "EXPIRED" && c.dbStatus !== "EXPIRED")
+    .sort((a, b) => a.endDate.localeCompare(b.endDate));
 
   // Expiring contracts list
   const expiringContracts = contractsForUI
@@ -290,6 +302,12 @@ export default async function RentalManagerPage() {
                   </CardContent>
                 </Card>
 
+                <ExpiredContractsCard
+                  contracts={expiredButOccupied}
+                  apiBase="/api/rental"
+                  canTerminate={isSuperadmin}
+                />
+
                 {/* === Expiring Contracts Alert === */}
                 {expiringContracts.length > 0 && (
                   <Card className="border-amber-200">
@@ -402,6 +420,7 @@ export default async function RentalManagerPage() {
                                     inquiryId={inq.id}
                                     currentStatus={inq.status}
                                     isRead={inq.isRead}
+                                    apiBase="/api/rental"
                                   />
                                 </td>
                               </tr>
@@ -456,6 +475,7 @@ export default async function RentalManagerPage() {
 
             pipeline: (
               <DealKanban
+                apiBase="/api/rental"
                 now={now.getTime()}
                 initialDeals={deals.map((d) => ({
                   ...d,
@@ -494,6 +514,7 @@ export default async function RentalManagerPage() {
                 </CardHeader>
                 <CardContent>
                   <TenantList
+                    apiBase="/api/rental"
                     tenants={tenants.map((t) => ({
                       ...t,
                       phonesExtra: t.phonesExtra as string[] | null,
@@ -531,6 +552,7 @@ export default async function RentalManagerPage() {
                 </CardHeader>
                 <CardContent>
                   <OfficeList
+                    apiBase="/api/rental"
                     offices={offices.map((o) => ({
                       ...o,
                       area: Number(o.area),
@@ -550,7 +572,11 @@ export default async function RentalManagerPage() {
                   </div>
                 </CardHeader>
                 <CardContent>
-                  <ContractList contracts={contractsForUI} />
+                  <ContractList
+                    contracts={contractsForUI}
+                    apiBase="/api/rental"
+                    canTerminate={isSuperadmin}
+                  />
                 </CardContent>
               </Card>
             ),

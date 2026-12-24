@@ -341,6 +341,29 @@ describe("mergeAccounts — contacts (AC-E2.4г)", () => {
     expect(user(tables, "s-mail")).toMatchObject({ email: null, emailNormalized: null, phone: null, phoneNormalized: null, vkId: null });
   });
 
+  it("заметки, метки и день рождения второй карточки не теряются", async () => {
+    const tables = install({
+      user: [
+        actor(),
+        makeUser({ id: "p", notes: "Любит беседку у воды", tags: ["vip"], birthday: null }),
+        makeUser({
+          id: "s",
+          notes: "Аллергия на орехи",
+          tags: ["vip", "корпоратив"],
+          birthday: new Date("1990-05-01"),
+        }),
+      ],
+    });
+
+    await mergeAccounts({ primaryId: "p", secondaryId: "s", actorId: "sa-actor", mode: "admin" });
+
+    expect(user(tables, "p")).toMatchObject({
+      notes: "Любит беседку у воды\n\nАллергия на орехи",
+      tags: ["vip", "корпоратив"],
+      birthday: new Date("1990-05-01"),
+    });
+  });
+
   it("AC-E2.4г / AC-E2.7: different emails and phones — the primary's stay, the secondary's land in the journal", async () => {
     const tables = install({
       user: [

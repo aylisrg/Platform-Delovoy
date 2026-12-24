@@ -773,3 +773,29 @@ describe("searchOfficeSchema", () => {
     expect(result.success).toBe(false);
   });
 });
+
+// === Очистка полей и длинные доски ===
+
+describe("null в схемах правки очищает поле", () => {
+  it.each([
+    ["арендатор", updateTenantSchema, { phone: null, email: null, notes: null }],
+    ["помещение", updateOfficeSchema, { comment: null }],
+    ["договор", updateContractSchema, { notes: null, newPricePerSqm: null, priceIncreaseDate: null }],
+    ["сделка", updateDealSchema, { email: null, dealValue: null }],
+  ])("%s", (_name, schema, input) => {
+    const parsed = schema.safeParse(input);
+    expect(parsed.success).toBe(true);
+    expect(parsed.data).toEqual(input);
+  });
+});
+
+describe("reorderDealsSchema: колонка длиннее 50 сделок", () => {
+  it("принимает 120 сделок", () => {
+    const updates = Array.from({ length: 120 }, (_, i) => ({
+      dealId: `d${i}`,
+      newStage: "NEW_LEAD",
+      sortOrder: i,
+    }));
+    expect(reorderDealsSchema.safeParse({ updates }).success).toBe(true);
+  });
+});

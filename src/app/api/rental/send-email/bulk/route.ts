@@ -10,6 +10,7 @@ import { auth } from "@/lib/auth";
 import { logAudit } from "@/lib/logger";
 import { bulkSendEmailSchema } from "@/modules/rental/validation";
 import { sendManualEmail, RentalEmailError } from "@/modules/rental/notifications";
+import { tenantScopeWhere } from "@/modules/rental/service";
 import { rateLimit } from "@/lib/rate-limit";
 import { prisma } from "@/lib/db";
 
@@ -28,7 +29,11 @@ export async function POST(request: NextRequest) {
     if (!parsed.success) return apiValidationError(parsed.error.issues[0].message);
 
     const tenants = await prisma.tenant.findMany({
-      where: { id: { in: parsed.data.tenantIds }, isDeleted: false },
+      where: {
+        id: { in: parsed.data.tenantIds },
+        isDeleted: false,
+        ...(await tenantScopeWhere("delovoy")),
+      },
       select: { id: true, email: true, emailsExtra: true },
     });
 
@@ -60,6 +65,7 @@ export async function POST(request: NextRequest) {
           customBodyHtml: parsed.data.customBodyHtml,
           variables: parsed.data.variables,
           sentById: userId,
+          parkSlug: "delovoy",
         });
         for (const s of res.sent) summary.sent.push({ tenantId: tenant.id, ...s });
         for (const f of res.failed)

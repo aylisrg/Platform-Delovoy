@@ -14,7 +14,12 @@ export async function listComments(
 ): Promise<TaskComment[]> {
   const task = await prisma.task.findUnique({
     where: { publicId },
-    select: { id: true, reporterUserId: true, deletedAt: true },
+    select: {
+      id: true,
+      reporterUserId: true,
+      deletedAt: true,
+      assignees: { select: { userId: true } },
+    },
   });
   if (!task || task.deletedAt) throw new TaskNotFoundError();
   const canRead = await canAccessTask(ctx.actorUserId, ctx.actorRole, task.id, "read");
@@ -22,7 +27,9 @@ export async function listComments(
 
   // Reporter (non-admin, non-assignee) sees only visibleToReporter=true
   const isReporterOnly =
-    task.reporterUserId === ctx.actorUserId && !["SUPERADMIN", "ADMIN"].includes(ctx.actorRole);
+    task.reporterUserId === ctx.actorUserId &&
+    !["SUPERADMIN", "ADMIN"].includes(ctx.actorRole) &&
+    !task.assignees.some((a) => a.userId === ctx.actorUserId);
 
   return prisma.taskComment.findMany({
     where: {
@@ -77,11 +84,16 @@ export async function createComment(
     },
   });
 
-  // Resolve mentions
+  // Resolve mentions. Только действующие сотрудники: раньше «@анна» совпадала и с
+  // клиентами по имени, и текст внутреннего комментария уходил клиенту.
   const tokens = resolveMentions(
     data.body,
     await prisma.user.findMany({
-      where: { id: { not: ctx.actorUserId } },
+      where: {
+        id: { not: ctx.actorUserId },
+        role: { in: ["SUPERADMIN", "ADMIN", "MANAGER"] },
+        mergedIntoUserId: null,
+      },
       select: { id: true, name: true, email: true },
     })
   );

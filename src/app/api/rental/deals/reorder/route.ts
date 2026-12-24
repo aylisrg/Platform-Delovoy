@@ -1,7 +1,8 @@
 import { NextRequest } from "next/server";
 import { apiResponse, apiValidationError, apiServerError, requireAdminSection } from "@/lib/api-response";
 import { auth } from "@/lib/auth";
-import { reorderDeals } from "@/modules/rental/service";
+import { reorderDeals, RentalError } from "@/modules/rental/service";
+import { rentalErrorResponse } from "@/modules/rental/http";
 import { reorderDealsSchema } from "@/modules/rental/validation";
 
 export async function POST(request: NextRequest) {
@@ -16,9 +17,12 @@ export async function POST(request: NextRequest) {
       return apiValidationError(parsed.error.issues[0].message);
     }
 
-    await reorderDeals(parsed.data.updates);
+    await reorderDeals(parsed.data.updates, "delovoy");
     return apiResponse({ reordered: true });
   } catch (error) {
+    if (error instanceof RentalError) {
+      return rentalErrorResponse(error);
+    }
     console.error("[Rental] Reorder deals error:", error);
     return apiServerError();
   }

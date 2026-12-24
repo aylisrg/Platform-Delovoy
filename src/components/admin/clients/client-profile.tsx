@@ -1,9 +1,8 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import Image from "next/image";
-import { useRouter } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
 import { MergeDialog } from "./merge-dialog";
 import { ClientForm } from "./client-form";
@@ -145,25 +144,42 @@ function formatMonth(month: string): string {
   return `${monthNames[parseInt(m) - 1]} ${year}`;
 }
 
-export function ClientProfile({ clientId }: { clientId: string }) {
+export function ClientProfile({
+  clientId,
+  backHref = "/admin/clients",
+  canMerge = false,
+}: {
+  clientId: string;
+  /** Список, доступный зрителю: общий или гостей его модуля. */
+  backHref?: string;
+  /** Объединение требует раздела «Гости», менеджеру модуля кнопку не показываем. */
+  canMerge?: boolean;
+}) {
   const [client, setClient] = useState<ClientDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<"timeline" | "bookings" | "orders" | "spending">("timeline");
   const [showMerge, setShowMerge] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
-  const router = useRouter();
+
+  // Данные живут в состоянии, поэтому после правки и объединения перечитываем их
+  // сами: router.refresh() клиентский запрос не повторяет.
+  const load = useCallback(
+    () =>
+      fetch(`/api/clients/${clientId}`)
+        .then((res) => res.json())
+        .then((data) => {
+          if (data.success) {
+            setClient(data.data);
+          }
+        })
+        .catch(() => {})
+        .finally(() => setLoading(false)),
+    [clientId]
+  );
 
   useEffect(() => {
-    fetch(`/api/admin/clients/${clientId}`)
-      .then((res) => res.json())
-      .then((data) => {
-        if (data.success) {
-          setClient(data.data);
-        }
-      })
-      .catch(() => {})
-      .finally(() => setLoading(false));
-  }, [clientId]);
+    void load();
+  }, [load]);
 
   if (loading) {
     return (
@@ -176,7 +192,7 @@ export function ClientProfile({ clientId }: { clientId: string }) {
       <div className="py-12 text-center">
         <p className="text-zinc-400">Клиент не найден</p>
         <Link
-          href="/admin/users?tab=clients"
+          href={backHref}
           className="mt-2 inline-block text-sm text-blue-600 hover:underline"
         >
           Вернуться к списку
@@ -189,7 +205,7 @@ export function ClientProfile({ clientId }: { clientId: string }) {
     <div className="space-y-6">
       {/* Back link */}
       <Link
-        href="/admin/users?tab=clients"
+        href={backHref}
         className="inline-flex items-center gap-1 text-sm text-zinc-500 hover:text-zinc-700 transition-colors"
       >
         ← Все клиенты
@@ -248,12 +264,14 @@ export function ClientProfile({ clientId }: { clientId: string }) {
           >
             {showEdit ? "Закрыть" : "Редактировать"}
           </button>
-          <button
-            onClick={() => setShowMerge(true)}
-            className="rounded-lg border border-zinc-300 px-3 py-2 text-xs font-medium text-zinc-600 hover:bg-zinc-50 transition-colors"
-          >
-            Объединить
-          </button>
+          {canMerge && (
+            <button
+              onClick={() => setShowMerge(true)}
+              className="rounded-lg border border-zinc-300 px-3 py-2 text-xs font-medium text-zinc-600 hover:bg-zinc-50 transition-colors"
+            >
+              Объединить
+            </button>
+          )}
         </div>
       </div>
 
@@ -271,7 +289,7 @@ export function ClientProfile({ clientId }: { clientId: string }) {
             }}
             onSuccess={() => {
               setShowEdit(false);
-              router.refresh();
+              void load();
             }}
             onCancel={() => setShowEdit(false)}
           />
@@ -284,7 +302,7 @@ export function ClientProfile({ clientId }: { clientId: string }) {
           primaryName={client.name || "Без имени"}
           onMerged={() => {
             setShowMerge(false);
-            router.refresh();
+            void load();
           }}
           onClose={() => setShowMerge(false)}
         />

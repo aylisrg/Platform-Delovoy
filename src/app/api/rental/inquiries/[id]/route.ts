@@ -1,8 +1,9 @@
 import { NextRequest } from "next/server";
-import { apiResponse, apiError, apiValidationError, apiServerError, requireAdminSection } from "@/lib/api-response";
+import { apiResponse, apiValidationError, apiServerError, requireAdminSection } from "@/lib/api-response";
 import { auth } from "@/lib/auth";
 import { logAudit } from "@/lib/logger";
 import { getInquiry, updateInquiry, RentalError } from "@/modules/rental/service";
+import { rentalErrorResponse } from "@/modules/rental/http";
 import { updateInquirySchema } from "@/modules/rental/validation";
 
 /**
@@ -18,17 +19,17 @@ export async function GET(
     if (denied) return denied;
 
     const { id } = await params;
-    const inquiry = await getInquiry(id);
+    const inquiry = await getInquiry(id, "delovoy");
 
     // Auto-mark as read on view
     if (!inquiry.isRead) {
-      await updateInquiry(id, { isRead: true });
+      await updateInquiry(id, { isRead: true }, "delovoy");
     }
 
     return apiResponse(inquiry);
   } catch (error) {
     if (error instanceof RentalError) {
-      return apiError(error.code, error.message, 404);
+      return rentalErrorResponse(error);
     }
     return apiServerError();
   }
@@ -53,14 +54,14 @@ export async function PATCH(
       return apiValidationError(parsed.error.issues[0].message);
     }
 
-    const inquiry = await updateInquiry(id, parsed.data);
+    const inquiry = await updateInquiry(id, parsed.data, "delovoy");
 
     await logAudit(session!.user!.id!, "inquiry.update", "RentalInquiry", id, parsed.data);
 
     return apiResponse(inquiry);
   } catch (error) {
     if (error instanceof RentalError) {
-      return apiError(error.code, error.message, 404);
+      return rentalErrorResponse(error);
     }
     return apiServerError();
   }

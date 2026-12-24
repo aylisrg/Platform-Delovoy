@@ -1,8 +1,9 @@
 import { NextRequest } from "next/server";
-import { apiResponse, apiError, apiUnauthorized, apiForbidden, apiServerError } from "@/lib/api-response";
+import { apiResponse, apiUnauthorized, apiForbidden, apiServerError } from "@/lib/api-response";
 import { auth } from "@/lib/auth";
 import { logAudit } from "@/lib/logger";
 import { terminateContract, RentalError } from "@/modules/rental/service";
+import { rentalErrorResponse } from "@/modules/rental/http";
 
 /**
  * POST /api/rental/contracts/:id/terminate — terminate contract (SUPERADMIN)
@@ -22,14 +23,14 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       // No body is fine
     }
 
-    const contract = await terminateContract(id, reason);
+    const contract = await terminateContract(id, "delovoy", reason);
 
     await logAudit(session.user.id, "contract.terminate", "RentalContract", id, { reason });
 
     return apiResponse(contract);
   } catch (error) {
     if (error instanceof RentalError) {
-      return apiError(error.code, error.message);
+      return rentalErrorResponse(error);
     }
     return apiServerError();
   }

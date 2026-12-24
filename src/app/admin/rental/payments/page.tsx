@@ -7,6 +7,7 @@ import { hasAdminSectionAccess } from "@/lib/permissions";
 import { prisma } from "@/lib/db";
 import { MarkPaidButton } from "@/components/admin/rental/mark-paid-button";
 import { formatDate } from "@/lib/format";
+import { calendarDaysUntil } from "@/modules/rental/dates";
 
 export const dynamic = "force-dynamic";
 
@@ -25,7 +26,7 @@ export default async function RentalPaymentsPage() {
     where: {
       paidAt: null,
       dueDate: { lte: in30Days },
-      contract: { status: { in: ["ACTIVE", "EXPIRING"] } },
+      contract: { parkSlug: "delovoy", status: { in: ["ACTIVE", "EXPIRING"] } },
     },
     include: {
       contract: {
@@ -68,10 +69,8 @@ export default async function RentalPaymentsPage() {
                 </thead>
                 <tbody>
                   {payments.map((p) => {
-                    const overdue = p.dueDate < now;
-                    const daysDiff = Math.floor(
-                      (p.dueDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)
-                    );
+                    const daysDiff = calendarDaysUntil(p.dueDate, now);
+                    const overdue = daysDiff < 0;
                     return (
                       <tr
                         key={p.id}
@@ -125,7 +124,7 @@ export default async function RentalPaymentsPage() {
                           </div>
                         </td>
                         <td className="py-2">
-                          <MarkPaidButton paymentId={p.id} />
+                          <MarkPaidButton paymentId={p.id} apiBase="/api/rental" />
                         </td>
                       </tr>
                     );

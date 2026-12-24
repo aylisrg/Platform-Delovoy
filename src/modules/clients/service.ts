@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { redis, redisAvailable } from "@/lib/redis";
 import { normalizePhone } from "@/lib/phone";
@@ -139,6 +140,28 @@ export function calculateBookingCost(
   return Math.round(durationHours * pricePerHour * 100) / 100;
 }
 
+/**
+ * Сколько гость реально заплатил за бронь. Сумма зафиксирована в
+ * metadata.totalPrice (будни/выходные, допы, скидка); расчёт «часы × текущая
+ * цена» занижал её и менялся задним числом вместе с прайсом. Он остаётся только
+ * для старых броней без суммы.
+ */
+export function bookingAmount(
+  booking: { startTime: Date; endTime: Date; metadata?: unknown },
+  pricePerHour: number | null
+): number {
+  const meta = (booking.metadata ?? {}) as {
+    totalPrice?: unknown;
+    discount?: { finalAmount?: unknown } | null;
+  };
+  const recorded = meta.discount?.finalAmount ?? meta.totalPrice;
+  if (recorded !== undefined && recorded !== null && recorded !== "") {
+    const amount = Number(recorded);
+    if (Number.isFinite(amount) && amount >= 0) return amount;
+  }
+  return calculateBookingCost(booking.startTime, booking.endTime, pricePerHour);
+}
+
 export async function listClients(
   filter: ClientFilterInput = {}
 ): Promise<{ clients: ClientSummary[]; total: number }> {
@@ -203,6 +226,7 @@ export async function listClients(
     startTime: true,
     endTime: true,
     resourceId: true,
+    metadata: true,
     createdAt: true,
   } as const;
 
@@ -274,11 +298,7 @@ export async function listClients(
     for (const booking of user.bookings) {
       const cost =
         booking.status === "COMPLETED"
-          ? calculateBookingCost(
-              booking.startTime,
-              booking.endTime,
-              priceMap.get(booking.resourceId) ?? null
-            )
+          ? bookingAmount(booking, priceMap.get(booking.resourceId) ?? null)
           : 0;
 
       totalSpent += cost;
@@ -422,6 +442,7 @@ export async function getClientDetail(
           startTime: true,
           endTime: true,
           status: true,
+          metadata: true,
           createdAt: true,
         },
         orderBy: { createdAt: "desc" },
@@ -466,7 +487,7 @@ export async function getClientDetail(
     const pricePerHour = resource ? Number(resource.pricePerHour ?? 0) : 0;
     const amount =
       b.status === "COMPLETED"
-        ? calculateBookingCost(b.startTime, b.endTime, pricePerHour)
+        ? bookingAmount(b, pricePerHour)
         : 0;
     totalSpent += amount;
 
@@ -544,11 +565,7 @@ export async function getClientDetail(
       const resource = resourceMap.get(b.resourceId);
       const amount =
         b.status === "COMPLETED"
-          ? calculateBookingCost(
-              b.startTime,
-              b.endTime,
-              resource ? Number(resource.pricePerHour ?? 0) : 0
-            )
+          ? bookingAmount(b, resource ? Number(resource.pricePerHour ?? 0) : 0)
           : null;
       return {
         id: b.id,
@@ -583,11 +600,7 @@ export async function getClientDetail(
   for (const b of user.bookings) {
     if (b.status !== "COMPLETED") continue;
     const resource = resourceMap.get(b.resourceId);
-    const cost = calculateBookingCost(
-      b.startTime,
-      b.endTime,
-      resource ? Number(resource.pricePerHour ?? 0) : 0
-    );
+    const cost = bookingAmount(b, resource ? Number(resource.pricePerHour ?? 0) : 0);
     const month = b.createdAt.toISOString().slice(0, 7);
     const entry = monthlyMap.get(month) ?? {
       bookingsSpent: 0,
@@ -672,12 +685,12 @@ export async function getClientStats(): Promise<ClientStats> {
   weekStart.setDate(weekStart.getDate() - 7);
 
   const [totalClients, newThisMonth, newThisWeek] = await Promise.all([
-    prisma.user.count({ where: { role: "USER" } }),
+    prisma.user.count({ where: { role: "USER", mergedIntoUserId: null } }),
     prisma.user.count({
-      where: { role: "USER", createdAt: { gte: monthStart } },
+      where: { role: "USER", mergedIntoUserId: null, createdAt: { gte: monthStart } },
     }),
     prisma.user.count({
-      where: { role: "USER", createdAt: { gte: weekStart } },
+      where: { role: "USER", mergedIntoUserId: null, createdAt: { gte: weekStart } },
     }),
   ]);
 
@@ -707,7 +720,7 @@ export async function getClientStats(): Promise<ClientStats> {
       name: true,
       bookings: {
         where: { status: "COMPLETED" },
-        select: { startTime: true, endTime: true, resourceId: true },
+        select: { startTime: true, endTime: true, resourceId: true, metadata: true },
         take: RELATION_SCAN_CAP,
         orderBy: { createdAt: "desc" },
       },
@@ -733,11 +746,7 @@ export async function getClientStats(): Promise<ClientStats> {
     .map((u) => {
       let spent = 0;
       for (const b of u.bookings) {
-        spent += calculateBookingCost(
-          b.startTime,
-          b.endTime,
-          priceMap.get(b.resourceId) ?? null
-        );
+        spent += bookingAmount(b, priceMap.get(b.resourceId) ?? null);
       }
       for (const o of u.orders) {
         spent += Number(o.totalAmount);
@@ -809,6 +818,27 @@ export async function getClientStats(): Promise<ClientStats> {
 
 // === Client CRUD (F4 ADR 2026-05-04-clients-guest-cards-crud) ===
 
+/** Поле, на уникальности которого упала запись, или null, если ошибка другая. */
+function duplicateField(error: unknown): "email" | "phone" | null {
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") return null;
+  const meta = JSON.stringify(error.meta ?? {});
+  return meta.includes("email") ? "email" : meta.includes("phone") ? "phone" : null;
+}
+
+/** Email и телефон уникальны в БД: занятое значение отвечало «Внутренняя ошибка». */
+function contactTakenOr(error: unknown): unknown {
+  switch (duplicateField(error)) {
+    case "email":
+      return new ClientError("CLIENT_EMAIL_DUPLICATE", "Гость с таким e-mail уже существует");
+    case "phone":
+      return new ClientError("CLIENT_PHONE_DUPLICATE", "Этот телефон уже указан в другом аккаунте");
+    default:
+      return error;
+  }
+}
+
+const normalizeEmail = (email: string | null | undefined) => email?.trim().toLowerCase() || null;
+
 /**
  * Create a new guest card. 409 (CLIENT_PHONE_DUPLICATE) if an active User with
  * the same normalized phone already exists — surfaces existing id so the UI
@@ -842,12 +872,15 @@ export async function createClient(
       phoneNormalized: normalized,
       name: input.name ?? null,
       email: input.email ?? null,
+      emailNormalized: normalizeEmail(input.email),
       birthday: input.birthday ? new Date(input.birthday) : null,
       notes: input.notes ?? null,
       tags: input.tags ?? [],
       source: "manual",
     },
     select: { id: true },
+  }).catch((error) => {
+    throw contactTakenOr(error);
   });
 
   await prisma.auditLog.create({
@@ -893,6 +926,10 @@ export async function updateClient(
   }
   if (input.email !== undefined && input.email !== existing.email) {
     data.email = input.email;
+    // По нормализованному адресу ищут вход и привязку Telegram; подтверждён был
+    // прежний адрес, а не тот, что вписал сотрудник.
+    data.emailNormalized = normalizeEmail(input.email);
+    data.emailVerified = null;
     changes.email = { from: existing.email, to: input.email };
   }
   if (input.birthday !== undefined) {
@@ -921,7 +958,9 @@ export async function updateClient(
 
   if (Object.keys(data).length === 0) return;
 
-  await prisma.user.update({ where: { id }, data });
+  await prisma.user.update({ where: { id }, data }).catch((error) => {
+    throw contactTakenOr(error);
+  });
 
   await prisma.auditLog.create({
     data: {
@@ -955,11 +994,18 @@ export async function upsertClientByPhone(
     throw new ClientError("INVALID_PHONE", "Некорректный формат телефона");
   }
 
-  const existing = await prisma.user.findFirst({
-    where: { phoneNormalized: normalized, role: "USER", mergedIntoUserId: null },
-    orderBy: { createdAt: "asc" },
-    select: { id: true, name: true, source: true },
-  });
+  // Без фильтра по роли: номер уникален среди всех действующих аккаунтов, и бронь
+  // на телефон сотрудника падала с 500 при создании второй карточки. Бронь идёт
+  // владельцу номера, как и после объединения аккаунтов (ADR 2026-10-25).
+  const findOwner = () =>
+    prisma.user.findFirst({
+      where: { phoneNormalized: normalized, mergedIntoUserId: null },
+      orderBy: { createdAt: "asc" },
+      select: { id: true, name: true, source: true, role: true },
+    });
+
+  const existing = await findOwner();
+  if (existing && existing.role !== "USER") return { id: existing.id, created: false };
   if (existing) {
     const patch: { name?: string; source?: string } = {};
     if (!existing.name && opts.name) patch.name = opts.name;
@@ -970,16 +1016,31 @@ export async function upsertClientByPhone(
     return { id: existing.id, created: false };
   }
 
-  const created = await prisma.user.create({
-    data: {
-      role: "USER",
-      phone: rawPhone,
-      phoneNormalized: normalized,
-      name: opts.name ?? null,
-      source: opts.source,
-    },
-    select: { id: true },
-  });
+  const createCard = (phone: string | null) =>
+    prisma.user.create({
+      data: {
+        role: "USER",
+        phone,
+        phoneNormalized: normalized,
+        name: opts.name ?? null,
+        source: opts.source,
+      },
+      select: { id: true },
+    });
+
+  let created: { id: string };
+  try {
+    created = await createCard(rawPhone);
+  } catch (error) {
+    if (duplicateField(error) !== "phone") throw error;
+    // Карточку успели создать параллельно — берём её.
+    const raced = await findOwner();
+    if (raced) return { id: raced.id, created: false };
+    // Номер вписан в чужом кабинете без проверки (phoneNormalized пуст). Бронь к
+    // такому аккаунту не привязываем: заводим отдельную карточку, которая
+    // ищется по phoneNormalized, а уникальное поле phone оставляем пустым.
+    created = await createCard(null);
+  }
 
   // Post-create reconciliation: detect concurrent insert and register the
   // duplicate as a MergeCandidate. The oldest row (by createdAt) wins.

@@ -24,7 +24,7 @@ export async function GET(request: NextRequest) {
 
     const templates = await prisma.emailTemplate.findMany({
       where: {
-        moduleSlug: "rental",
+        parkSlug: "delovoy",
         ...(includeInactive ? {} : { isActive: true }),
       },
       orderBy: [{ isSystem: "desc" }, { name: "asc" }],

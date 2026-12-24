@@ -1,7 +1,6 @@
 import { NextRequest } from "next/server";
 import {
   apiResponse,
-  apiError,
   apiNotFound,
   apiValidationError,
   apiServerError,
@@ -10,6 +9,7 @@ import {
 import { auth } from "@/lib/auth";
 import { logAudit } from "@/lib/logger";
 import { getOffice, updateOffice, deleteOffice, RentalError } from "@/modules/rental/service";
+import { rentalErrorResponse } from "@/modules/rental/http";
 import { logRentalChanges } from "@/modules/rental/changelog";
 import { updateOfficeSchema } from "@/modules/rental/validation";
 
@@ -20,8 +20,8 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     if (denied) return denied;
 
     const { id } = await params;
-    const office = await getOffice(id);
-    if (!office || office.parkSlug !== "nedelovoy") return apiNotFound("Помещение не найдено");
+    const office = await getOffice(id, "nedelovoy");
+    if (!office) return apiNotFound("Помещение не найдено");
     return apiResponse(office);
   } catch {
     return apiServerError();
@@ -41,10 +41,10 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
       return apiValidationError(parsed.error.issues[0].message);
     }
 
-    const before = await getOffice(id);
-    if (!before || before.parkSlug !== "nedelovoy") return apiNotFound("Помещение не найдено");
+    const before = await getOffice(id, "nedelovoy");
+    if (!before) return apiNotFound("Помещение не найдено");
 
-    const office = await updateOffice(id, parsed.data);
+    const office = await updateOffice(id, parsed.data, "nedelovoy");
 
     await logRentalChanges(
       session!.user.id,
@@ -61,7 +61,7 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
     return apiResponse(office);
   } catch (error) {
     if (error instanceof RentalError) {
-      return apiError(error.code, error.message);
+      return rentalErrorResponse(error);
     }
     return apiServerError();
   }
@@ -74,17 +74,17 @@ export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ 
     if (denied) return denied;
 
     const { id } = await params;
-    const office = await getOffice(id);
-    if (!office || office.parkSlug !== "nedelovoy") return apiNotFound("Помещение не найдено");
+    const office = await getOffice(id, "nedelovoy");
+    if (!office) return apiNotFound("Помещение не найдено");
 
-    await deleteOffice(id);
+    await deleteOffice(id, "nedelovoy");
 
     await logAudit(session!.user.id, "office.delete", "Office", id);
 
     return apiResponse({ deleted: true });
   } catch (error) {
     if (error instanceof RentalError) {
-      return apiError(error.code, error.message);
+      return rentalErrorResponse(error);
     }
     return apiServerError();
   }

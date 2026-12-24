@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import type { RentalApiBase } from "@/modules/rental/parks";
 
 type Contract = {
   parkSlug?: string;
@@ -16,6 +17,8 @@ type Contract = {
   deposit: number | null;
   contractNumber: string | null;
   status: string;
+  /** Статус в БД: истёкший лишь по дате договор ещё можно продлить. */
+  dbStatus?: string;
   notes: string | null;
   tenant: { companyName: string };
   office: { number: string; floor: number; building: number };
@@ -28,10 +31,12 @@ function toDateInput(iso: string | null): string {
 
 export function ContractEditModal({
   contract,
+  apiBase,
   open,
   onClose,
 }: {
   contract: Contract;
+  apiBase: RentalApiBase;
   open: boolean;
   onClose: () => void;
 }) {
@@ -53,7 +58,8 @@ export function ContractEditModal({
 
   if (!open) return null;
 
-  const isTerminal = contract.status === "EXPIRED" || contract.status === "TERMINATED";
+  const savedStatus = contract.dbStatus ?? contract.status;
+  const isTerminal = savedStatus === "EXPIRED" || savedStatus === "TERMINATED";
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
@@ -64,14 +70,17 @@ export function ContractEditModal({
 
     if (form.startDate !== toDateInput(contract.startDate)) body.startDate = form.startDate;
     if (form.endDate !== toDateInput(contract.endDate)) body.endDate = form.endDate;
-    if (form.pricePerSqm !== "" && Number(form.pricePerSqm) !== contract.pricePerSqm) body.pricePerSqm = Number(form.pricePerSqm);
+    // Пустое поле — null («очистить»); undefined выпадал бы из JSON, и старое
+    // значение возвращалось после «Сохранить».
+    const numOrNull = (v: number | string) => (v === "" ? null : Number(v));
+    if (numOrNull(form.pricePerSqm) !== contract.pricePerSqm) body.pricePerSqm = numOrNull(form.pricePerSqm);
     if (form.monthlyRate !== contract.monthlyRate) body.monthlyRate = form.monthlyRate;
     if (form.currency !== contract.currency) body.currency = form.currency;
-    if (form.newPricePerSqm !== "" && Number(form.newPricePerSqm) !== contract.newPricePerSqm) body.newPricePerSqm = Number(form.newPricePerSqm);
-    if (form.priceIncreaseDate && form.priceIncreaseDate !== toDateInput(contract.priceIncreaseDate ?? null)) body.priceIncreaseDate = form.priceIncreaseDate;
-    if (form.deposit !== "" && Number(form.deposit) !== contract.deposit) body.deposit = Number(form.deposit);
-    if (form.contractNumber !== (contract.contractNumber ?? "")) body.contractNumber = form.contractNumber || undefined;
-    if (form.notes !== (contract.notes ?? "")) body.notes = form.notes || undefined;
+    if (numOrNull(form.newPricePerSqm) !== contract.newPricePerSqm) body.newPricePerSqm = numOrNull(form.newPricePerSqm);
+    if (form.priceIncreaseDate !== toDateInput(contract.priceIncreaseDate ?? null)) body.priceIncreaseDate = form.priceIncreaseDate || null;
+    if (numOrNull(form.deposit) !== contract.deposit) body.deposit = numOrNull(form.deposit);
+    if (form.contractNumber !== (contract.contractNumber ?? "")) body.contractNumber = form.contractNumber || null;
+    if (form.notes !== (contract.notes ?? "")) body.notes = form.notes || null;
 
     if (Object.keys(body).length === 0) {
       onClose();
@@ -79,7 +88,7 @@ export function ContractEditModal({
     }
 
     try {
-      const res = await fetch(`/api/rental/contracts/${contract.id}`, {
+      const res = await fetch(`${apiBase}/contracts/${contract.id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),

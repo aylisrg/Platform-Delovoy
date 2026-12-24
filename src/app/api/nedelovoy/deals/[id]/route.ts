@@ -1,7 +1,6 @@
 import { NextRequest } from "next/server";
 import {
   apiResponse,
-  apiError,
   apiValidationError,
   apiServerError,
   requireAdminSection,
@@ -9,6 +8,7 @@ import {
 import { auth } from "@/lib/auth";
 import { logAudit } from "@/lib/logger";
 import { getDeal, updateDeal, deleteDeal, RentalError } from "@/modules/rental/service";
+import { rentalErrorResponse } from "@/modules/rental/http";
 import { updateDealSchema } from "@/modules/rental/validation";
 
 export async function GET(
@@ -21,12 +21,11 @@ export async function GET(
     if (denied) return denied;
 
     const { id } = await params;
-    const deal = await getDeal(id);
-    if (deal.parkSlug !== "nedelovoy") return apiError("NOT_FOUND", "Сделка не найдена", 404);
+    const deal = await getDeal(id, "nedelovoy");
     return apiResponse(deal);
   } catch (error) {
     if (error instanceof RentalError) {
-      return apiError(error.code, error.message, 404);
+      return rentalErrorResponse(error);
     }
     return apiServerError();
   }
@@ -48,16 +47,13 @@ export async function PATCH(
       return apiValidationError(parsed.error.issues[0].message);
     }
 
-    const existing = await getDeal(id);
-    if (existing.parkSlug !== "nedelovoy") return apiError("NOT_FOUND", "Сделка не найдена", 404);
-
-    const deal = await updateDeal(id, parsed.data);
+    const deal = await updateDeal(id, parsed.data, "nedelovoy");
     await logAudit(session!.user.id, "deal.update", "RentalDeal", id, parsed.data);
 
     return apiResponse(deal);
   } catch (error) {
     if (error instanceof RentalError) {
-      return apiError(error.code, error.message, 404);
+      return rentalErrorResponse(error);
     }
     return apiServerError();
   }
@@ -73,16 +69,13 @@ export async function DELETE(
     if (denied) return denied;
 
     const { id } = await params;
-    const deal = await getDeal(id);
-    if (deal.parkSlug !== "nedelovoy") return apiError("NOT_FOUND", "Сделка не найдена", 404);
-
-    await deleteDeal(id);
+    await deleteDeal(id, "nedelovoy");
     await logAudit(session!.user.id, "deal.delete", "RentalDeal", id);
 
     return apiResponse({ deleted: true });
   } catch (error) {
     if (error instanceof RentalError) {
-      return apiError(error.code, error.message, 404);
+      return rentalErrorResponse(error);
     }
     return apiServerError();
   }

@@ -11,7 +11,7 @@ export default async function RentalNotificationSettingsPage() {
   const session = await auth();
   if (!session?.user?.id || session.user.role !== "SUPERADMIN") forbidden();
 
-  const settings = await getOrCreateSettings();
+  const settings = await getOrCreateSettings("delovoy");
 
   return (
     <>
@@ -28,6 +28,7 @@ export default async function RentalNotificationSettingsPage() {
           </CardHeader>
           <CardContent>
             <RentalNotificationSettingsForm
+              apiBase="/api/rental"
               initial={{
                 preReminderDays: settings.preReminderDays,
                 escalationDaysAfter: settings.escalationDaysAfter,

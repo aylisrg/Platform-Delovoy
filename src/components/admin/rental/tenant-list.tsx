@@ -7,6 +7,7 @@ import { TenantEditModal } from "./tenant-edit-modal";
 import { SendEmailModal } from "./send-email-modal";
 import { PhoneActions } from "@/components/admin/telephony/phone-actions";
 import type { TenantType, ContractStatus, OfficeType } from "@prisma/client";
+import type { RentalApiBase } from "@/modules/rental/parks";
 import { formatDate } from "@/lib/format";
 
 type TenantContract = {
@@ -91,7 +92,13 @@ function daysUntil(iso: string): number {
   return Math.ceil((new Date(iso).getTime() - Date.now()) / (1000 * 60 * 60 * 24));
 }
 
-export function TenantList({ tenants }: { tenants: Tenant[] }) {
+export function TenantList({
+  tenants,
+  apiBase,
+}: {
+  tenants: Tenant[];
+  apiBase: RentalApiBase;
+}) {
   const query = useUrlState();
   const search = query.get("tenantSearch") ?? "";
   const typeFilter = query.get("tenantType") ?? "";
@@ -354,6 +361,7 @@ export function TenantList({ tenants }: { tenants: Tenant[] }) {
       {editing && (
         <TenantEditModal
           tenant={editing}
+          apiBase={apiBase}
           open={true}
           onClose={() => setEditing(null)}
         />
@@ -362,6 +370,7 @@ export function TenantList({ tenants }: { tenants: Tenant[] }) {
       {emailing && (
         <SendEmailModal
           open={true}
+          apiBase={apiBase}
           onClose={() => setEmailing(null)}
           tenantId={emailing.id}
           tenantName={emailing.companyName}

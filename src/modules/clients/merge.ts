@@ -130,6 +130,9 @@ const USER_FIELDS = {
   phoneNormalized: true,
   emailVerified: true,
   passwordHash: true,
+  birthday: true,
+  notes: true,
+  tags: true,
   mergedIntoUserId: true,
   createdAt: true,
   source: true,
@@ -917,6 +920,22 @@ async function runMerge(
   if (!primary.vkId && secondary.vkId) {
     fill.vkId = secondary.vkId;
     transferredFields.push("vk");
+  }
+  // Карточка гостя: заметки и метки вели люди, второй карточки после слияния
+  // никто не увидит — дописываем, а не теряем.
+  if (!primary.birthday && secondary.birthday) {
+    fill.birthday = secondary.birthday;
+    transferredFields.push("birthday");
+  }
+  const secondaryNotes = secondary.notes?.trim();
+  if (secondaryNotes && !primary.notes?.includes(secondaryNotes)) {
+    fill.notes = [primary.notes?.trim(), secondaryNotes].filter(Boolean).join("\n\n");
+    transferredFields.push("notes");
+  }
+  const newTags = (secondary.tags ?? []).filter((t) => !(primary.tags ?? []).includes(t));
+  if (newTags.length > 0) {
+    fill.tags = [...(primary.tags ?? []), ...newTags];
+    transferredFields.push("tags");
   }
   if (Object.keys(fill).length > 0) {
     await tx.user.update({ where: { id: primaryId }, data: fill });

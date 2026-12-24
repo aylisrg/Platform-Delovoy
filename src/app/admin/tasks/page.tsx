@@ -31,11 +31,19 @@ export default async function AdminTasksPage() {
 
   const tasks = await prisma.task.findMany({
     where: { boardId: board.id, deletedAt: null, ...(!hasRole(user, "ADMIN") ? { OR: [{ reporterUserId: user.id }, { assignees: { some: { userId: user.id } } }] } : {}) },
-    include: {
-      category: true,
-      assignees: {
-        include: { user: { select: { id: true, name: true, email: true } } },
-      },
+    // Только поля карточки: описания и контакты всех задач доске не нужны.
+    select: {
+      id: true,
+      publicId: true,
+      title: true,
+      priority: true,
+      labels: true,
+      columnId: true,
+      sortOrder: true,
+      dueAt: true,
+      reporterUserId: true,
+      category: { select: { name: true, color: true } },
+      assignees: { select: { userId: true, role: true, user: { select: { name: true } } } },
     },
     orderBy: [{ columnId: "asc" }, { sortOrder: "asc" }],
   });

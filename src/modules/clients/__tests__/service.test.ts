@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { Prisma } from "@prisma/client";
 
 vi.mock("@/lib/db", () => ({
   prisma: {
@@ -47,6 +48,7 @@ import {
   listClients,
   getClientDetail,
   getClientStats,
+  bookingAmount,
   calculateBookingCost,
   mergeClients,
   createClient,
@@ -144,6 +146,29 @@ describe("calculateBookingCost", () => {
       0
     );
     expect(result).toBe(0);
+  });
+});
+
+describe("bookingAmount", () => {
+  const slot = {
+    startTime: mockDate("2026-03-10T10:00:00Z"),
+    endTime: mockDate("2026-03-10T12:00:00Z"),
+  };
+
+  it("берёт сумму, зафиксированную в брони, а не текущую цену", () => {
+    expect(bookingAmount({ ...slot, metadata: { totalPrice: "5400.00" } }, 1000)).toBe(5400);
+    expect(
+      bookingAmount(
+        { ...slot, metadata: { totalPrice: "5400.00", discount: { finalAmount: "4860" } } },
+        1000
+      )
+    ).toBe(4860);
+    expect(bookingAmount({ ...slot, metadata: { totalPrice: "0" } }, 1000)).toBe(0);
+  });
+
+  it("для старых броней без суммы — часы на цену", () => {
+    expect(bookingAmount({ ...slot, metadata: null }, 1000)).toBe(2000);
+    expect(bookingAmount({ ...slot, metadata: { totalPrice: "abc" } }, 1000)).toBe(2000);
   });
 });
 
@@ -502,6 +527,10 @@ describe("getClientStats", () => {
     const result = await getClientStats();
 
     expect(result.totalClients).toBe(100);
+    // Влитые аккаунты — не отдельные гости.
+    for (const [args] of vi.mocked(prisma.user.count).mock.calls) {
+      expect(args?.where).toMatchObject({ role: "USER", mergedIntoUserId: null });
+    }
     expect(result.newThisMonth).toBe(10);
     expect(result.newThisWeek).toBe(3);
     expect(result.activeThisMonth).toBe(2); // from the UNION distinct-count query
@@ -871,6 +900,30 @@ describe("updateClient (F4)", () => {
     vi.clearAllMocks();
   });
 
+  it("занятый email — понятная ошибка, прочие ошибки БД не маскируются", async () => {
+    const known = (code: string) =>
+      new Prisma.PrismaClientKnownRequestError("x", {
+        code,
+        clientVersion: "test",
+        meta: { target: ["email"] },
+      });
+    vi.mocked(prisma.user.findFirst).mockResolvedValue({
+      name: null,
+      email: null,
+      birthday: null,
+      notes: null,
+      tags: [],
+    } as never);
+
+    vi.mocked(prisma.user.update).mockRejectedValueOnce(known("P2002"));
+    await expect(updateClient("c", { email: "a@b.ru" }, "m")).rejects.toMatchObject({
+      code: "CLIENT_EMAIL_DUPLICATE",
+    });
+    vi.mocked(prisma.user.update).mockRejectedValueOnce(known("P2025"));
+    await expect(updateClient("c", { email: "a@b.ru" }, "m")).rejects.toMatchObject({ code: "P2025" });
+    expect(prisma.auditLog.create).not.toHaveBeenCalled();
+  });
+
   it("updates only changed fields and writes AuditLog with diff", async () => {
     vi.mocked(prisma.user.findFirst).mockResolvedValue({
       name: "Старое имя",
@@ -890,7 +943,8 @@ describe("updateClient (F4)", () => {
 
     expect(prisma.user.update).toHaveBeenCalledWith({
       where: { id: "client-1" },
-      data: { name: "Новое имя", email: "a@b.ru" },
+      // Новый адрес ищется по нормализованному полю и ещё никем не подтверждён.
+      data: { name: "Новое имя", email: "a@b.ru", emailNormalized: "a@b.ru", emailVerified: null },
     });
     expect(prisma.auditLog.create).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -941,6 +995,7 @@ describe("upsertClientByPhone (F4)", () => {
       id: "user-1",
       name: null,
       source: null,
+      role: "USER",
     } as never);
     vi.mocked(prisma.user.update).mockResolvedValue({} as never);
 
@@ -962,6 +1017,7 @@ describe("upsertClientByPhone (F4)", () => {
       id: "user-2",
       name: "Иван Иванов",
       source: "ps_park_booking",
+      role: "USER",
     } as never);
 
     const result = await upsertClientByPhone("+79991234567", {
@@ -1012,6 +1068,68 @@ describe("upsertClientByPhone (F4)", () => {
         }),
       })
     );
+  });
+
+  describe("номер уже занят", () => {
+    const taken = () =>
+      new Prisma.PrismaClientKnownRequestError("x", {
+        code: "P2002",
+        clientVersion: "test",
+        meta: { modelName: "User", target: ["phone"] },
+      });
+
+    it("номер сотрудника: бронь идёт на его аккаунт, имя и источник не трогаем", async () => {
+      vi.mocked(prisma.user.findFirst).mockImplementation((async (args: {
+        where: { role?: string };
+      }) =>
+        args.where.role === "USER"
+          ? null
+          : { id: "staff", name: null, source: null, role: "MANAGER" }) as never);
+
+      const result = await upsertClientByPhone("+79991234567", { name: "Олег", source: "ps_park_booking" });
+
+      expect(result).toEqual({ id: "staff", created: false });
+      expect(prisma.user.create).not.toHaveBeenCalled();
+      expect(prisma.user.update).not.toHaveBeenCalled();
+    });
+
+    it("номер вписан в чужом кабинете без проверки: отдельная карточка с пустым phone", async () => {
+      vi.mocked(prisma.user.findFirst).mockReset().mockResolvedValue(null);
+      vi.mocked(prisma.user.create)
+        .mockRejectedValueOnce(taken())
+        .mockResolvedValueOnce({ id: "card" } as never);
+      vi.mocked(prisma.user.findMany).mockResolvedValue([{ id: "card" }] as never);
+
+      const result = await upsertClientByPhone("+79991234567", { name: "Олег", source: "ps_park_booking" });
+
+      expect(result).toEqual({ id: "card", created: true });
+      expect(vi.mocked(prisma.user.create).mock.calls[1][0].data).toMatchObject({
+        phone: null,
+        phoneNormalized: "+79991234567",
+      });
+    });
+
+    it("параллельная запись того же номера: возвращает созданную карточку", async () => {
+      vi.mocked(prisma.user.findFirst)
+        .mockReset()
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: "raced", name: null, source: null, role: "USER" } as never);
+      vi.mocked(prisma.user.create).mockReset().mockRejectedValueOnce(taken());
+
+      expect(await upsertClientByPhone("+79991234567", { source: "ps_park_booking" })).toEqual({
+        id: "raced",
+        created: false,
+      });
+      expect(prisma.user.create).toHaveBeenCalledTimes(1);
+    });
+
+    it("ручное создание карточки отвечает понятной ошибкой", async () => {
+      vi.mocked(prisma.user.findFirst).mockReset().mockResolvedValue(null);
+      vi.mocked(prisma.user.create).mockReset().mockRejectedValueOnce(taken());
+      await expect(createClient({ phone: "+79991234567" }, "m")).rejects.toMatchObject({
+        code: "CLIENT_PHONE_DUPLICATE",
+      });
+    });
   });
 
   it("throws ClientError(INVALID_PHONE) on garbage input", async () => {

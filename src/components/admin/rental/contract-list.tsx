@@ -7,6 +7,7 @@ import { ContractActions } from "./contract-actions";
 import { ContractEditModal } from "./contract-edit-modal";
 import type { ContractStatus } from "@prisma/client";
 import { formatDate } from "@/lib/format";
+import type { RentalApiBase } from "@/modules/rental/parks";
 
 type Contract = {
   parkSlug?: string;
@@ -23,6 +24,7 @@ type Contract = {
   contractNumber: string | null;
   deposit: number | null;
   status: ContractStatus;
+  dbStatus?: ContractStatus;
   notes: string | null;
   tenant: { companyName: string };
   office: { number: string; floor: number; building: number };
@@ -52,7 +54,15 @@ function fmtMoney(n: number): string {
   return n.toLocaleString("ru-RU");
 }
 
-export function ContractList({ contracts }: { contracts: Contract[] }) {
+export function ContractList({
+  contracts,
+  apiBase,
+  canTerminate,
+}: {
+  contracts: Contract[];
+  apiBase: RentalApiBase;
+  canTerminate: boolean;
+}) {
   const query = useUrlState();
   const statusFilter = query.get("contractStatus") ?? "";
   const search = query.get("contractSearch") ?? "";
@@ -189,7 +199,12 @@ export function ContractList({ contracts }: { contracts: Contract[] }) {
                     >
                       Изм.
                     </button>
-                    <ContractActions contractId={c.id} currentStatus={c.status} />
+                    <ContractActions
+                      contractId={c.id}
+                      currentStatus={c.status}
+                      apiBase={apiBase}
+                      canTerminate={canTerminate}
+                    />
                   </div>
                 </td>
               </tr>
@@ -201,6 +216,7 @@ export function ContractList({ contracts }: { contracts: Contract[] }) {
       {editing && (
         <ContractEditModal
           contract={editing}
+          apiBase={apiBase}
           open={true}
           onClose={() => setEditing(null)}
         />

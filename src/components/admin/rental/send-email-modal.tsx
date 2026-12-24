@@ -2,9 +2,11 @@
 
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import type { RentalApiBase } from "@/modules/rental/parks";
 
 export type SendEmailModalProps = {
   open: boolean;
+  apiBase: RentalApiBase;
   onClose: () => void;
   tenantId?: string;
   contractId?: string;
@@ -20,6 +22,7 @@ type TemplateOption = {
 
 export function SendEmailModal({
   open,
+  apiBase,
   onClose,
   tenantId,
   contractId,
@@ -39,7 +42,7 @@ export function SendEmailModal({
     if (!open) return;
     setResult(null);
     setError(null);
-    fetch("/api/rental/email-templates")
+    fetch(`${apiBase}/email-templates`)
       .then((r) => r.json())
       .then((data) => {
         if (data.success) {
@@ -77,7 +80,7 @@ export function SendEmailModal({
           ? { templateKey }
           : { customSubject, customBodyHtml }),
       };
-      const res = await fetch("/api/rental/send-email", {
+      const res = await fetch(`${apiBase}/send-email`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -107,8 +110,7 @@ export function SendEmailModal({
             Письмо арендатору
           </h2>
           <p className="text-sm text-zinc-500 mb-4">
-            Получатель: <b>{tenantName}</b>. Отправитель — из настроек модуля
-            (<span className="font-mono">buh@delovoy-park.ru</span>).
+            Получатель: <b>{tenantName}</b>. Отправитель — из настроек рассылок.
           </p>
 
           {availableEmails.length === 0 ? (

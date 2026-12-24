@@ -1,4 +1,5 @@
 import type { Office, RentalContract, RentalNotificationSettings, RentalPayment, Tenant } from "@prisma/client";
+import { PARK_ADDRESS, toParkSlug } from "./parks";
 
 export const ALLOWED_VARIABLES = [
   "tenantName",
@@ -115,7 +116,7 @@ export function buildVariables(ctx: TemplateContext): Record<string, string> {
     bankDetails: settings.bankDetails ?? "",
     managerName: settings.managerName ?? "",
     managerPhone: settings.managerPhone ?? "",
-    parkAddress: "Селятино, Московская область, Бизнес-парк «Деловой»",
+    parkAddress: PARK_ADDRESS[toParkSlug(contract.parkSlug)],
   };
 }
 

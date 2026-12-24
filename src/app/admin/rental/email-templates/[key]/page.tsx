@@ -34,6 +34,7 @@ export default async function RentalEmailTemplatePage({
           </CardHeader>
           <CardContent>
             <EmailTemplateEditor
+              apiBase="/api/rental"
               initial={{
                 key: tpl.key,
                 name: tpl.name,

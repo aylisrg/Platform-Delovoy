@@ -33,6 +33,7 @@ export default async function NedelovoyNotificationSettingsPage() {
           </CardHeader>
           <CardContent>
             <RentalNotificationSettingsForm
+              apiBase="/api/nedelovoy"
               initial={{
                 preReminderDays: settings.preReminderDays,
                 escalationDaysAfter: settings.escalationDaysAfter,

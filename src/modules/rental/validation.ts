@@ -22,7 +22,15 @@ export const createTenantSchema = z.object({
   notes: z.string().max(5000).optional(),
 });
 
-export const updateTenantSchema = createTenantSchema.partial();
+/** Поля, которые можно очистить в форме, принимают null (undefined = не менять). */
+export const updateTenantSchema = createTenantSchema.partial().extend({
+  contactName: createTenantSchema.shape.contactName.nullable(),
+  phone: createTenantSchema.shape.phone.nullable(),
+  email: createTenantSchema.shape.email.nullable(),
+  inn: createTenantSchema.shape.inn.nullable(),
+  legalAddress: createTenantSchema.shape.legalAddress.nullable(),
+  notes: createTenantSchema.shape.notes.nullable(),
+});
 
 export const tenantFilterSchema = z.object({
   search: z.string().optional(),
@@ -49,6 +57,7 @@ export const createOfficeSchema = z.object({
 
 export const updateOfficeSchema = createOfficeSchema.partial().extend({
   status: z.enum(["AVAILABLE", "OCCUPIED", "MAINTENANCE", "RESERVED"]).optional(),
+  comment: createOfficeSchema.shape.comment.nullable(),
 });
 
 export const officeFilterSchema = z.object({
@@ -82,16 +91,16 @@ export const createContractSchema = z
 export const updateContractSchema = z.object({
   startDate: z.string().regex(dateRegex, "Формат даты: YYYY-MM-DD").optional(),
   endDate: z.string().regex(dateRegex, "Формат даты: YYYY-MM-DD").optional(),
-  pricePerSqm: z.number().positive().optional(),
+  pricePerSqm: z.number().positive().nullable().optional(),
   monthlyRate: z.number().positive("Ставка должна быть положительной").optional(),
   currency: z.string().length(3).optional(),
-  newPricePerSqm: z.number().positive().optional(),
-  priceIncreaseDate: z.string().regex(dateRegex, "Формат даты: YYYY-MM-DD").optional(),
-  deposit: z.number().nonnegative().optional(),
-  contractNumber: z.string().max(100).optional(),
+  newPricePerSqm: z.number().positive().nullable().optional(),
+  priceIncreaseDate: z.string().regex(dateRegex, "Формат даты: YYYY-MM-DD").nullable().optional(),
+  deposit: z.number().nonnegative().nullable().optional(),
+  contractNumber: z.string().max(100).nullable().optional(),
   status: z.enum(["DRAFT", "ACTIVE", "EXPIRING", "EXPIRED", "TERMINATED"]).optional(),
   documentUrl: z.string().url("Некорректная ссылка на документ").optional(),
-  notes: z.string().max(5000).optional(),
+  notes: z.string().max(5000).nullable().optional(),
 });
 
 export const contractFilterSchema = z.object({
@@ -182,7 +191,18 @@ export const createDealSchema = z.object({
 });
 
 export const updateDealSchema = createDealSchema.partial().extend({
-  lostReason: z.string().max(1000).optional(),
+  email: createDealSchema.shape.email.nullable(),
+  companyName: createDealSchema.shape.companyName.nullable(),
+  desiredArea: createDealSchema.shape.desiredArea.nullable(),
+  budget: createDealSchema.shape.budget.nullable(),
+  moveInDate: createDealSchema.shape.moveInDate.nullable(),
+  requirements: createDealSchema.shape.requirements.nullable(),
+  officeId: createDealSchema.shape.officeId.nullable(),
+  dealValue: createDealSchema.shape.dealValue.nullable(),
+  nextActionDate: createDealSchema.shape.nextActionDate.nullable(),
+  nextAction: createDealSchema.shape.nextAction.nullable(),
+  adminNotes: createDealSchema.shape.adminNotes.nullable(),
+  lostReason: z.string().max(1000).nullable().optional(),
   tenantId: z.string().optional(),
   contractId: z.string().optional(),
   sortOrder: z.number().int().nonnegative().optional(),
@@ -203,7 +223,8 @@ export const reorderDealSchema = z.object({
 });
 
 export const reorderDealsSchema = z.object({
-  updates: z.array(reorderDealSchema).min(1).max(50),
+  // Доска присылает всю колонку целиком, в «Новых» легко накапливается больше 50.
+  updates: z.array(reorderDealSchema).min(1).max(500),
 });
 
 // === Reports ===

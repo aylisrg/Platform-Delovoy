@@ -1,7 +1,6 @@
 import { NextRequest } from "next/server";
 import {
   apiResponse,
-  apiError,
   apiNotFound,
   apiValidationError,
   apiServerError,
@@ -10,6 +9,7 @@ import {
 import { auth } from "@/lib/auth";
 import { logAudit } from "@/lib/logger";
 import { getContract, updateContract, RentalError } from "@/modules/rental/service";
+import { rentalErrorResponse } from "@/modules/rental/http";
 import { logRentalChanges } from "@/modules/rental/changelog";
 import { updateContractSchema } from "@/modules/rental/validation";
 
@@ -20,8 +20,8 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     if (denied) return denied;
 
     const { id } = await params;
-    const contract = await getContract(id);
-    if (!contract || contract.parkSlug !== "nedelovoy") return apiNotFound("Договор не найден");
+    const contract = await getContract(id, "nedelovoy");
+    if (!contract) return apiNotFound("Договор не найден");
     return apiResponse(contract);
   } catch {
     return apiServerError();
@@ -41,10 +41,10 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
       return apiValidationError(parsed.error.issues[0].message);
     }
 
-    const before = await getContract(id);
-    if (!before || before.parkSlug !== "nedelovoy") return apiNotFound("Договор не найден");
+    const before = await getContract(id, "nedelovoy");
+    if (!before) return apiNotFound("Договор не найден");
 
-    const contract = await updateContract(id, parsed.data);
+    const contract = await updateContract(id, parsed.data, "nedelovoy");
 
     await logRentalChanges(
       session!.user.id,
@@ -61,7 +61,7 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
     return apiResponse(contract);
   } catch (error) {
     if (error instanceof RentalError) {
-      return apiError(error.code, error.message);
+      return rentalErrorResponse(error);
     }
     return apiServerError();
   }

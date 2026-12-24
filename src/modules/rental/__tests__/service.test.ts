@@ -159,6 +159,9 @@ const mockContract = (overrides = {}) => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // clearAllMocks не сбрасывает заданные ответы: возвращаем «ничего не найдено».
+  vi.mocked(prisma.rentalDeal.findMany).mockResolvedValue([]);
+  vi.mocked(prisma.rentalContract.findFirst).mockResolvedValue(null);
 });
 
 // === OFFICES ===
@@ -239,7 +242,7 @@ describe("updateOffice", () => {
       .mockResolvedValueOnce(null); // uniqueness check
     vi.mocked(prisma.office.update).mockResolvedValue(updated as never);
 
-    const result = await updateOffice("office-1", { hasWetPoint: true });
+    const result = await updateOffice("office-1", { hasWetPoint: true }, "delovoy");
 
     expect(result.hasWetPoint).toBe(true);
   });
@@ -247,7 +250,7 @@ describe("updateOffice", () => {
   it("throws if office not found", async () => {
     vi.mocked(prisma.office.findUnique).mockResolvedValue(null);
 
-    await expect(updateOffice("non-existent", { floor: 2 })).rejects.toThrow(RentalError);
+    await expect(updateOffice("non-existent", { floor: 2 }, "delovoy")).rejects.toThrow(RentalError);
   });
 });
 
@@ -257,7 +260,7 @@ describe("deleteOffice", () => {
     vi.mocked(prisma.rentalContract.count).mockResolvedValue(0);
     vi.mocked(prisma.office.delete).mockResolvedValue(mockOffice() as never);
 
-    await deleteOffice("office-1");
+    await deleteOffice("office-1", "delovoy");
 
     expect(prisma.office.delete).toHaveBeenCalledWith({ where: { id: "office-1" } });
   });
@@ -266,13 +269,13 @@ describe("deleteOffice", () => {
     vi.mocked(prisma.office.findUnique).mockResolvedValue(mockOffice() as never);
     vi.mocked(prisma.rentalContract.count).mockResolvedValue(1);
 
-    await expect(deleteOffice("office-1")).rejects.toThrow(RentalError);
+    await expect(deleteOffice("office-1", "delovoy")).rejects.toThrow(RentalError);
   });
 
   it("throws if office not found", async () => {
     vi.mocked(prisma.office.findUnique).mockResolvedValue(null);
 
-    await expect(deleteOffice("non-existent")).rejects.toThrow(RentalError);
+    await expect(deleteOffice("non-existent", "delovoy")).rejects.toThrow(RentalError);
   });
 });
 
@@ -347,7 +350,7 @@ describe("deleteTenant", () => {
     vi.mocked(prisma.rentalContract.count).mockResolvedValue(0);
     vi.mocked(prisma.tenant.update).mockResolvedValue(mockTenant({ isDeleted: true }) as never);
 
-    const result = await deleteTenant("tenant-1");
+    const result = await deleteTenant("tenant-1", "delovoy");
 
     expect(result.isDeleted).toBe(true);
   });
@@ -356,13 +359,13 @@ describe("deleteTenant", () => {
     vi.mocked(prisma.tenant.findUnique).mockResolvedValue(mockTenant() as never);
     vi.mocked(prisma.rentalContract.count).mockResolvedValue(2);
 
-    await expect(deleteTenant("tenant-1")).rejects.toThrow(RentalError);
+    await expect(deleteTenant("tenant-1", "delovoy")).rejects.toThrow(RentalError);
   });
 
   it("throws if tenant not found", async () => {
     vi.mocked(prisma.tenant.findUnique).mockResolvedValue(null);
 
-    await expect(deleteTenant("non-existent")).rejects.toThrow(RentalError);
+    await expect(deleteTenant("non-existent", "delovoy")).rejects.toThrow(RentalError);
   });
 });
 
@@ -371,7 +374,7 @@ describe("getTenantContracts", () => {
     vi.mocked(prisma.tenant.findUnique).mockResolvedValue(mockTenant() as never);
     vi.mocked(prisma.rentalContract.findMany).mockResolvedValue([mockContract()] as never);
 
-    const result = await getTenantContracts("tenant-1");
+    const result = await getTenantContracts("tenant-1", "delovoy");
 
     expect(result).toHaveLength(1);
   });
@@ -379,7 +382,7 @@ describe("getTenantContracts", () => {
   it("throws if tenant not found", async () => {
     vi.mocked(prisma.tenant.findUnique).mockResolvedValue(null);
 
-    await expect(getTenantContracts("non-existent")).rejects.toThrow(RentalError);
+    await expect(getTenantContracts("non-existent", "delovoy")).rejects.toThrow(RentalError);
   });
 });
 
@@ -468,6 +471,26 @@ describe("createContract", () => {
     expect(prisma.rentalContract.create).toHaveBeenCalled();
   });
 
+  it.each([
+    ["delovoy", "rental"],
+    ["nedelovoy", "nedelovoy"],
+  ] as const)("о договоре парка %s сообщает разделу %s", async (parkSlug, moduleSlug) => {
+    vi.mocked(prisma.tenant.findUnique).mockResolvedValue(mockTenant() as never);
+    vi.mocked(prisma.office.findUnique).mockResolvedValue(mockOffice() as never);
+    vi.mocked(prisma.rentalContract.findFirst).mockResolvedValue(null);
+    vi.mocked(prisma.rentalContract.create).mockResolvedValue({
+      ...mockContract(), tenant: mockTenant(), office: mockOffice(),
+    } as never);
+    vi.mocked(enqueueNotification).mockClear();
+
+    await createContract({
+      parkSlug, tenantId: "tenant-1", officeId: "office-1",
+      startDate: "2025-01-01", endDate: "2027-12-31", monthlyRate: 52038,
+    });
+
+    expect(enqueueNotification).toHaveBeenCalledWith(expect.objectContaining({ type: "contract.created", moduleSlug }));
+  });
+
   it("throws if tenant not found", async () => {
     vi.mocked(prisma.tenant.findUnique).mockResolvedValue(null);
     vi.mocked(prisma.office.findUnique).mockResolvedValue(mockOffice() as never);
@@ -502,15 +525,17 @@ describe("createContract", () => {
 
 describe("updateContract", () => {
   it("updates contract with valid status transition", async () => {
-    vi.mocked(prisma.rentalContract.findUnique).mockResolvedValue(mockContract() as never);
+    vi.mocked(prisma.rentalContract.findUnique).mockResolvedValue(
+      mockContract({ status: "EXPIRING" }) as never
+    );
     vi.mocked(prisma.rentalContract.update).mockResolvedValue({
-      ...mockContract({ status: "TERMINATED" }),
+      ...mockContract({ status: "EXPIRED" }),
       tenant: mockTenant(),
       office: mockOffice(),
     } as never);
     vi.mocked(prisma.office.update).mockResolvedValue(mockOffice() as never);
 
-    const result = await updateContract("contract-1", { status: "TERMINATED" });
+    const result = await updateContract("contract-1", { status: "EXPIRED" }, "delovoy");
 
     expect(result).toBeDefined();
     expect(prisma.office.update).toHaveBeenCalledWith({
@@ -519,13 +544,53 @@ describe("updateContract", () => {
     });
   });
 
+  it("не расторгает договор правкой статуса: только terminateContract", async () => {
+    vi.mocked(prisma.rentalContract.findUnique).mockResolvedValue(mockContract() as never);
+
+    await expect(
+      updateContract("contract-1", { status: "TERMINATED" }, "delovoy")
+    ).rejects.toMatchObject({ code: "TERMINATE_REQUIRED" });
+    expect(prisma.rentalContract.update).not.toHaveBeenCalled();
+    expect(prisma.office.update).not.toHaveBeenCalled();
+  });
+
+  it("не активирует черновик, если помещение уже занято другим договором", async () => {
+    vi.mocked(prisma.rentalContract.findUnique).mockResolvedValue(
+      mockContract({ status: "DRAFT" }) as never
+    );
+    vi.mocked(prisma.rentalContract.findFirst).mockResolvedValue(
+      mockContract({ id: "contract-2" }) as never
+    );
+
+    await expect(
+      updateContract("contract-1", { status: "ACTIVE" }, "delovoy")
+    ).rejects.toMatchObject({ code: "OFFICE_OCCUPIED" });
+  });
+
+  it("null очищает поле, а не превращается в дату 1970 года", async () => {
+    vi.mocked(prisma.rentalContract.findUnique).mockResolvedValue(mockContract() as never);
+    vi.mocked(prisma.rentalContract.update).mockResolvedValue(mockContract() as never);
+
+    await updateContract(
+      "contract-1",
+      { priceIncreaseDate: null, newPricePerSqm: null, notes: null },
+      "delovoy"
+    );
+
+    expect(prisma.rentalContract.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: { priceIncreaseDate: null, newPricePerSqm: null, notes: null },
+      })
+    );
+  });
+
   it("throws on invalid status transition", async () => {
     vi.mocked(prisma.rentalContract.findUnique).mockResolvedValue(
       mockContract({ status: "EXPIRED" }) as never
     );
 
     await expect(
-      updateContract("contract-1", { status: "ACTIVE" })
+      updateContract("contract-1", { status: "ACTIVE" }, "delovoy")
     ).rejects.toThrow(RentalError);
   });
 
@@ -533,7 +598,7 @@ describe("updateContract", () => {
     vi.mocked(prisma.rentalContract.findUnique).mockResolvedValue(null);
 
     await expect(
-      updateContract("non-existent", { status: "TERMINATED" })
+      updateContract("non-existent", { status: "TERMINATED" }, "delovoy")
     ).rejects.toThrow(RentalError);
   });
 });
@@ -550,7 +615,7 @@ describe("renewContract", () => {
       office: mockOffice(),
     } as never);
 
-    const result = await renewContract("contract-1", { newEndDate: "2028-12-31" });
+    const result = await renewContract("contract-1", { newEndDate: "2028-12-31" }, "delovoy");
 
     expect(result).toBeDefined();
     expect(prisma.rentalContract.update).toHaveBeenCalledWith(
@@ -567,7 +632,7 @@ describe("renewContract", () => {
     } as never);
 
     await expect(
-      renewContract("contract-1", { newEndDate: "2028-12-31" })
+      renewContract("contract-1", { newEndDate: "2028-12-31" }, "delovoy")
     ).rejects.toThrow(RentalError);
   });
 
@@ -578,7 +643,7 @@ describe("renewContract", () => {
     } as never);
 
     await expect(
-      renewContract("contract-1", { newEndDate: "2025-01-01" })
+      renewContract("contract-1", { newEndDate: "2025-01-01" }, "delovoy")
     ).rejects.toThrow(RentalError);
   });
 
@@ -586,7 +651,7 @@ describe("renewContract", () => {
     vi.mocked(prisma.rentalContract.findUnique).mockResolvedValue(null);
 
     await expect(
-      renewContract("non-existent", { newEndDate: "2028-12-31" })
+      renewContract("non-existent", { newEndDate: "2028-12-31" }, "delovoy")
     ).rejects.toThrow(RentalError);
   });
 });
@@ -601,7 +666,7 @@ describe("terminateContract", () => {
     } as never);
     vi.mocked(prisma.office.update).mockResolvedValue(mockOffice() as never);
 
-    const result = await terminateContract("contract-1", "Неоплата");
+    const result = await terminateContract("contract-1", "delovoy", "Неоплата");
 
     expect(result.status).toBe("TERMINATED");
     expect(prisma.office.update).toHaveBeenCalledWith({
@@ -610,12 +675,39 @@ describe("terminateContract", () => {
     });
   });
 
+  it("не освобождает помещение, если его занимает другой действующий договор", async () => {
+    vi.mocked(prisma.rentalContract.findUnique).mockResolvedValue(mockContract() as never);
+    vi.mocked(prisma.rentalContract.findFirst).mockResolvedValue(
+      mockContract({ id: "contract-2" }) as never
+    );
+    vi.mocked(prisma.rentalContract.update).mockResolvedValue(
+      mockContract({ status: "TERMINATED" }) as never
+    );
+
+    await terminateContract("contract-1", "delovoy");
+
+    expect(prisma.office.update).not.toHaveBeenCalled();
+  });
+
+  it("расторжение черновика не меняет статус помещения", async () => {
+    vi.mocked(prisma.rentalContract.findUnique).mockResolvedValue(
+      mockContract({ status: "DRAFT" }) as never
+    );
+    vi.mocked(prisma.rentalContract.update).mockResolvedValue(
+      mockContract({ status: "TERMINATED" }) as never
+    );
+
+    await terminateContract("contract-1", "delovoy");
+
+    expect(prisma.office.update).not.toHaveBeenCalled();
+  });
+
   it("throws if already terminated", async () => {
     vi.mocked(prisma.rentalContract.findUnique).mockResolvedValue(
       mockContract({ status: "TERMINATED" }) as never
     );
 
-    await expect(terminateContract("contract-1")).rejects.toThrow(RentalError);
+    await expect(terminateContract("contract-1", "delovoy")).rejects.toThrow(RentalError);
   });
 });
 
@@ -781,15 +873,15 @@ describe("getDeal", () => {
     const deal = mockDeal();
     vi.mocked(prisma.rentalDeal.findUnique).mockResolvedValue(deal);
 
-    const result = await getDeal("deal-1");
+    const result = await getDeal("deal-1", "delovoy");
     expect(result.id).toBe("deal-1");
   });
 
   it("throws DEAL_NOT_FOUND for missing deal", async () => {
     vi.mocked(prisma.rentalDeal.findUnique).mockResolvedValue(null);
 
-    await expect(getDeal("nonexistent")).rejects.toThrow(RentalError);
-    await expect(getDeal("nonexistent")).rejects.toThrow("Сделка не найдена");
+    await expect(getDeal("nonexistent", "delovoy")).rejects.toThrow(RentalError);
+    await expect(getDeal("nonexistent", "delovoy")).rejects.toThrow("Сделка не найдена");
   });
 });
 
@@ -851,14 +943,14 @@ describe("updateDeal", () => {
       stage: "QUALIFICATION",
     });
 
-    const result = await updateDeal("deal-1", { stage: "QUALIFICATION" });
+    const result = await updateDeal("deal-1", { stage: "QUALIFICATION" }, "delovoy");
     expect(result.stage).toBe("QUALIFICATION");
   });
 
   it("throws for nonexistent deal", async () => {
     vi.mocked(prisma.rentalDeal.findUnique).mockResolvedValue(null);
 
-    await expect(updateDeal("bad-id", { stage: "WON" })).rejects.toThrow(
+    await expect(updateDeal("bad-id", { stage: "WON" }, "delovoy")).rejects.toThrow(
       "Сделка не найдена"
     );
   });
@@ -872,14 +964,14 @@ describe("deleteDeal", () => {
     vi.mocked(prisma.rentalDeal.findUnique).mockResolvedValue(deal);
     vi.mocked(prisma.rentalDeal.delete).mockResolvedValue(deal);
 
-    const result = await deleteDeal("deal-1");
+    const result = await deleteDeal("deal-1", "delovoy");
     expect(result.id).toBe("deal-1");
   });
 
   it("throws for nonexistent deal", async () => {
     vi.mocked(prisma.rentalDeal.findUnique).mockResolvedValue(null);
 
-    await expect(deleteDeal("bad-id")).rejects.toThrow("Сделка не найдена");
+    await expect(deleteDeal("bad-id", "delovoy")).rejects.toThrow("Сделка не найдена");
   });
 });
 
@@ -888,11 +980,18 @@ describe("reorderDeals", () => {
 
   it("updates sort order in a transaction", async () => {
     vi.mocked(prisma.$transaction).mockResolvedValue([]);
+    vi.mocked(prisma.rentalDeal.findMany).mockResolvedValue([
+      { id: "deal-1" },
+      { id: "deal-2" },
+    ] as never);
 
-    await reorderDeals([
-      { dealId: "deal-1", newStage: "QUALIFICATION", sortOrder: 0 },
-      { dealId: "deal-2", newStage: "QUALIFICATION", sortOrder: 1 },
-    ]);
+    await reorderDeals(
+      [
+        { dealId: "deal-1", newStage: "QUALIFICATION", sortOrder: 0 },
+        { dealId: "deal-2", newStage: "QUALIFICATION", sortOrder: 1 },
+      ],
+      "delovoy"
+    );
 
     expect(prisma.$transaction).toHaveBeenCalledWith(
       expect.arrayContaining([expect.anything(), expect.anything()])
@@ -1051,6 +1150,28 @@ describe("createInquiry", () => {
 
     const calls = vi.mocked(enqueueNotification).mock.calls;
     expect(calls.every((c) => c[0].moduleSlug === "rental-inquiry")).toBe(true);
+  });
+
+  it("заявка «НеДелового» уходит под своим разделом", async () => {
+    await createInquiry({ name: "Иван", phone: "79161234567", parkSlug: "nedelovoy" });
+
+    expect(vi.mocked(enqueueNotification).mock.calls.map((c) => [c[0].type, c[0].moduleSlug])).toEqual([
+      ["inquiry.created", "nedelovoy"],
+      ["deal.created", "nedelovoy"],
+    ]);
+  });
+
+  it("задача по заявке «НеДелового» не достаётся ответственному за аренду «Делового»", async () => {
+    vi.mocked(prisma.taskCategory.findMany).mockResolvedValue([
+      { id: "cat-1", slug: "rental-inquiry" },
+      { id: "cat-2", slug: "rental" },
+      { id: "cat-3", slug: "uncategorized" },
+    ] as never);
+    await createInquiry({ name: "Иван", phone: "79161234567", parkSlug: "nedelovoy" });
+
+    const { data } = vi.mocked(createTask).mock.calls[0][0];
+    expect(data.categoryId).toBeUndefined();
+    expect(data.title).toBe("Заявка с лендинга «НеДеловой» — Иван");
   });
 });
 

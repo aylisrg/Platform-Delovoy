@@ -19,7 +19,7 @@ export async function GET(request: NextRequest) {
     const parsed = upcomingPaymentsQuerySchema.safeParse(queryParams);
     if (!parsed.success) return apiValidationError(parsed.error.issues[0].message);
 
-    const payments = await listUpcomingPayments(parsed.data.withinDays);
+    const payments = await listUpcomingPayments(parsed.data.withinDays, "delovoy");
     return apiResponse(payments);
   } catch {
     return apiServerError();

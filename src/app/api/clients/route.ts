@@ -6,6 +6,7 @@ import {
   apiForbidden,
   apiServerError,
   apiValidationError,
+  requireAdminSection,
 } from "@/lib/api-response";
 import { auth } from "@/lib/auth";
 import {
@@ -101,10 +102,10 @@ export async function POST(request: NextRequest) {
     if (limited) return limited;
 
     const session = await auth();
-    if (!session?.user?.id) return apiUnauthorized();
-    if (!hasRole(session.user, "MANAGER")) {
-      return apiForbidden("Требуется роль менеджера");
-    }
+    // Карточку заводят из общего списка гостей — нужен его раздел, а не просто
+    // роль: иначе менеджер любого модуля писал в CRM в обход доступа.
+    const denied = await requireAdminSection(session, "clients");
+    if (denied) return denied;
 
     const body = await request.json();
     const parsed = createClientSchema.safeParse(body);
@@ -112,12 +113,12 @@ export async function POST(request: NextRequest) {
       return apiValidationError(parsed.error.issues[0].message);
     }
 
-    const { id } = await createClient(parsed.data, session.user.id);
+    const { id } = await createClient(parsed.data, session!.user.id);
     return apiResponse({ id }, undefined, 201);
   } catch (error) {
     if (error instanceof ClientError) {
       const status =
-        error.code === "CLIENT_PHONE_DUPLICATE"
+        error.code === "CLIENT_PHONE_DUPLICATE" || error.code === "CLIENT_EMAIL_DUPLICATE"
           ? 409
           : error.code === "INVALID_PHONE"
             ? 422

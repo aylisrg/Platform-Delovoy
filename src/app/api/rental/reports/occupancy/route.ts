@@ -1,4 +1,4 @@
-import { apiResponse, apiUnauthorized, apiForbidden, apiServerError } from "@/lib/api-response";
+import { apiResponse, apiServerError, requireAdminSection } from "@/lib/api-response";
 import { auth } from "@/lib/auth";
 import { getOccupancyReport } from "@/modules/rental/service";
 
@@ -8,8 +8,8 @@ import { getOccupancyReport } from "@/modules/rental/service";
 export async function GET() {
   try {
     const session = await auth();
-    if (!session?.user?.id) return apiUnauthorized();
-    if (!["MANAGER", "SUPERADMIN"].includes(session.user.role ?? "")) return apiForbidden();
+    const denied = await requireAdminSection(session, "rental");
+    if (denied) return denied;
 
     const report = await getOccupancyReport();
     return apiResponse(report);

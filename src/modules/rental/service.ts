@@ -7,6 +7,7 @@ import {
   regeneratePendingPayments,
   autoResolveTasksForContract,
 } from "./payments";
+import type { ParkSlug } from "./parks";
 import type {
   CreateOfficeInput,
   UpdateOfficeInput,
@@ -58,14 +59,37 @@ export class RentalError extends Error {
 
 // === TENANTS ===
 
+/**
+ * Какие арендаторы видны парку. Своего parkSlug у Tenant нет, поэтому парк
+ * видит тех, с кем у него есть договор или сделка, и карточки, ещё не
+ * связанные ни с одним парком.
+ */
+export async function tenantScopeWhere(parkSlug: ParkSlug) {
+  const deals = await prisma.rentalDeal.findMany({
+    where: { tenantId: { not: null } },
+    select: { tenantId: true, parkSlug: true },
+  });
+  const linked = deals.filter((d): d is typeof d & { tenantId: string } => d.tenantId !== null);
+
+  return {
+    OR: [
+      { contracts: { some: { parkSlug } } },
+      { id: { in: linked.filter((d) => d.parkSlug === parkSlug).map((d) => d.tenantId) } },
+      { contracts: { none: {} }, id: { notIn: linked.map((d) => d.tenantId) } },
+    ],
+  } satisfies Prisma.TenantWhereInput;
+}
+
 export async function listTenants(filter?: TenantFilter) {
   const page = filter?.page ?? 1;
   const limit = filter?.limit ?? 20;
   const skip = (page - 1) * limit;
+  const parkSlug = filter?.parkSlug ?? "delovoy";
 
   const where: Prisma.TenantWhereInput = {
     isDeleted: false,
     ...(filter?.type && { tenantType: filter.type }),
+    AND: [await tenantScopeWhere(parkSlug)],
   };
 
   if (filter?.search) {
@@ -84,7 +108,7 @@ export async function listTenants(filter?: TenantFilter) {
       orderBy: { companyName: "asc" },
       skip,
       take: limit,
-      include: { _count: { select: { contracts: true } } },
+      include: { _count: { select: { contracts: { where: { parkSlug } } } } },
     }),
     prisma.tenant.count({ where }),
   ]);
@@ -92,11 +116,12 @@ export async function listTenants(filter?: TenantFilter) {
   return { tenants, total, page, limit };
 }
 
-export async function getTenant(id: string) {
+export async function getTenant(id: string, parkSlug: ParkSlug) {
   return prisma.tenant.findUnique({
-    where: { id, isDeleted: false },
+    where: { id, isDeleted: false, ...(await tenantScopeWhere(parkSlug)) },
     include: {
       contracts: {
+        where: { parkSlug },
         include: { office: true },
         orderBy: { createdAt: "desc" },
       },
@@ -122,8 +147,10 @@ export async function createTenant(input: CreateTenantInput) {
   });
 }
 
-export async function updateTenant(id: string, input: UpdateTenantInput) {
-  const tenant = await prisma.tenant.findUnique({ where: { id, isDeleted: false } });
+export async function updateTenant(id: string, input: UpdateTenantInput, parkSlug: ParkSlug) {
+  const tenant = await prisma.tenant.findUnique({
+    where: { id, isDeleted: false, ...(await tenantScopeWhere(parkSlug)) },
+  });
   if (!tenant) {
     throw new RentalError("TENANT_NOT_FOUND", "Арендатор не найден");
   }
@@ -146,8 +173,10 @@ export async function updateTenant(id: string, input: UpdateTenantInput) {
   });
 }
 
-export async function deleteTenant(id: string) {
-  const tenant = await prisma.tenant.findUnique({ where: { id, isDeleted: false } });
+export async function deleteTenant(id: string, parkSlug: ParkSlug) {
+  const tenant = await prisma.tenant.findUnique({
+    where: { id, isDeleted: false, ...(await tenantScopeWhere(parkSlug)) },
+  });
   if (!tenant) {
     throw new RentalError("TENANT_NOT_FOUND", "Арендатор не найден");
   }
@@ -165,14 +194,16 @@ export async function deleteTenant(id: string) {
   });
 }
 
-export async function getTenantContracts(tenantId: string) {
-  const tenant = await prisma.tenant.findUnique({ where: { id: tenantId, isDeleted: false } });
+export async function getTenantContracts(tenantId: string, parkSlug: ParkSlug) {
+  const tenant = await prisma.tenant.findUnique({
+    where: { id: tenantId, isDeleted: false, ...(await tenantScopeWhere(parkSlug)) },
+  });
   if (!tenant) {
     throw new RentalError("TENANT_NOT_FOUND", "Арендатор не найден");
   }
 
   return prisma.rentalContract.findMany({
-    where: { tenantId },
+    where: { tenantId, parkSlug },
     include: { office: true },
     orderBy: { createdAt: "desc" },
   });
@@ -201,9 +232,9 @@ export async function listOffices(filter?: OfficeFilter) {
   });
 }
 
-export async function getOffice(id: string) {
+export async function getOffice(id: string, parkSlug: ParkSlug) {
   return prisma.office.findUnique({
-    where: { id },
+    where: { id, parkSlug },
     include: {
       contracts: {
         include: { tenant: true },
@@ -251,8 +282,8 @@ export async function createOffice(input: CreateOfficeInput) {
   });
 }
 
-export async function updateOffice(id: string, input: UpdateOfficeInput) {
-  const office = await prisma.office.findUnique({ where: { id } });
+export async function updateOffice(id: string, input: UpdateOfficeInput, parkSlug: ParkSlug) {
+  const office = await prisma.office.findUnique({ where: { id, parkSlug } });
   if (!office) {
     throw new RentalError("OFFICE_NOT_FOUND", "Помещение не найдено");
   }
@@ -293,8 +324,8 @@ export async function updateOffice(id: string, input: UpdateOfficeInput) {
   });
 }
 
-export async function deleteOffice(id: string) {
-  const office = await prisma.office.findUnique({ where: { id } });
+export async function deleteOffice(id: string, parkSlug: ParkSlug) {
+  const office = await prisma.office.findUnique({ where: { id, parkSlug } });
   if (!office) {
     throw new RentalError("OFFICE_NOT_FOUND", "Помещение не найдено");
   }
@@ -366,9 +397,9 @@ export async function listContracts(filter?: ContractFilter) {
   return { contracts: mapped, total, page, limit };
 }
 
-export async function getContract(id: string) {
+export async function getContract(id: string, parkSlug: ParkSlug) {
   const contract = await prisma.rentalContract.findUnique({
-    where: { id },
+    where: { id, parkSlug },
     include: { tenant: true, office: true },
   });
 
@@ -386,9 +417,11 @@ export async function getContract(id: string) {
 }
 
 export async function createContract(input: CreateContractInput) {
+  const parkSlug = input.parkSlug ?? "delovoy";
+  const tenantScope = await tenantScopeWhere(parkSlug);
   const [tenant, office] = await Promise.all([
-    prisma.tenant.findUnique({ where: { id: input.tenantId, isDeleted: false } }),
-    prisma.office.findUnique({ where: { id: input.officeId } }),
+    prisma.tenant.findUnique({ where: { id: input.tenantId, isDeleted: false, ...tenantScope } }),
+    prisma.office.findUnique({ where: { id: input.officeId, parkSlug } }),
   ]);
 
   if (!tenant) throw new RentalError("TENANT_NOT_FOUND", "Арендатор не найден");
@@ -411,7 +444,7 @@ export async function createContract(input: CreateContractInput) {
 
   const contract = await prisma.rentalContract.create({
     data: {
-      parkSlug: input.parkSlug ?? "delovoy",
+      parkSlug,
       tenantId: input.tenantId,
       officeId: input.officeId,
       startDate,
@@ -439,7 +472,7 @@ export async function createContract(input: CreateContractInput) {
 
   enqueueNotification({
     type: "contract.created",
-    moduleSlug: "rental",
+    moduleSlug: parkSlug === "nedelovoy" ? "nedelovoy" : "rental",
     entityId: contract.id,
     data: {
       tenantName: tenant.companyName,
@@ -453,17 +486,39 @@ export async function createContract(input: CreateContractInput) {
   return contract;
 }
 
-export async function updateContract(id: string, input: UpdateContractInput) {
-  const contract = await prisma.rentalContract.findUnique({ where: { id } });
+/** Есть ли у помещения другой действующий договор, кроме указанного. */
+async function hasOtherActiveContract(officeId: string, contractId: string): Promise<boolean> {
+  const other = await prisma.rentalContract.findFirst({
+    where: {
+      officeId,
+      id: { not: contractId },
+      status: { in: ["ACTIVE", "EXPIRING"] },
+    },
+    select: { id: true },
+  });
+  return Boolean(other);
+}
+
+export async function updateContract(id: string, input: UpdateContractInput, parkSlug: ParkSlug) {
+  const contract = await prisma.rentalContract.findUnique({ where: { id, parkSlug } });
   if (!contract) {
     throw new RentalError("CONTRACT_NOT_FOUND", "Договор не найден");
   }
 
+  // Расторжение доступно только через terminateContract: у него свои права и
+  // причина в истории договора, правка полей не должна их обходить.
+  if (input.status === "TERMINATED") {
+    throw new RentalError(
+      "TERMINATE_REQUIRED",
+      "Расторгнуть договор можно только отдельным действием «Расторгнуть»"
+    );
+  }
+
   if (input.status) {
     const validTransitions: Record<ContractStatus, ContractStatus[]> = {
-      DRAFT: ["ACTIVE", "TERMINATED"],
-      ACTIVE: ["EXPIRING", "TERMINATED"],
-      EXPIRING: ["ACTIVE", "EXPIRED", "TERMINATED"],
+      DRAFT: ["ACTIVE"],
+      ACTIVE: ["EXPIRING"],
+      EXPIRING: ["ACTIVE", "EXPIRED"],
       EXPIRED: [],
       TERMINATED: [],
     };
@@ -473,6 +528,10 @@ export async function updateContract(id: string, input: UpdateContractInput) {
         "INVALID_STATUS_TRANSITION",
         `Нельзя перевести договор из статуса ${contract.status} в ${input.status}`
       );
+    }
+
+    if (contract.status === "DRAFT" && (await hasOtherActiveContract(contract.officeId, id))) {
+      throw new RentalError("OFFICE_OCCUPIED", "У этого помещения уже есть действующий договор аренды");
     }
   }
 
@@ -485,7 +544,9 @@ export async function updateContract(id: string, input: UpdateContractInput) {
       ...(input.monthlyRate !== undefined && { monthlyRate: input.monthlyRate }),
       ...(input.currency !== undefined && { currency: input.currency }),
       ...(input.newPricePerSqm !== undefined && { newPricePerSqm: input.newPricePerSqm }),
-      ...(input.priceIncreaseDate !== undefined && { priceIncreaseDate: new Date(input.priceIncreaseDate) }),
+      ...(input.priceIncreaseDate !== undefined && {
+        priceIncreaseDate: input.priceIncreaseDate ? new Date(input.priceIncreaseDate) : null,
+      }),
       ...(input.deposit !== undefined && { deposit: input.deposit }),
       ...(input.contractNumber !== undefined && { contractNumber: input.contractNumber }),
       ...(input.status !== undefined && { status: input.status as ContractStatus }),
@@ -495,11 +556,13 @@ export async function updateContract(id: string, input: UpdateContractInput) {
     include: { tenant: true, office: true },
   });
 
-  if (input.status === "TERMINATED" || input.status === "EXPIRED") {
-    await prisma.office.update({
-      where: { id: contract.officeId },
-      data: { status: "AVAILABLE" },
-    });
+  if (input.status === "EXPIRED") {
+    if (!(await hasOtherActiveContract(contract.officeId, id))) {
+      await prisma.office.update({
+        where: { id: contract.officeId },
+        data: { status: "AVAILABLE" },
+      });
+    }
     await autoResolveTasksForContract(id);
   } else if (input.status === "ACTIVE" || input.status === "EXPIRING") {
     await prisma.office.update({
@@ -519,9 +582,9 @@ export async function updateContract(id: string, input: UpdateContractInput) {
   return updated;
 }
 
-export async function renewContract(id: string, input: RenewContractInput) {
+export async function renewContract(id: string, input: RenewContractInput, parkSlug: ParkSlug) {
   const contract = await prisma.rentalContract.findUnique({
-    where: { id },
+    where: { id, parkSlug },
     include: { office: true },
   });
   if (!contract) {
@@ -560,8 +623,8 @@ export async function renewContract(id: string, input: RenewContractInput) {
   return renewed;
 }
 
-export async function terminateContract(id: string, reason?: string) {
-  const contract = await prisma.rentalContract.findUnique({ where: { id } });
+export async function terminateContract(id: string, parkSlug: ParkSlug, reason?: string) {
+  const contract = await prisma.rentalContract.findUnique({ where: { id, parkSlug } });
   if (!contract) {
     throw new RentalError("CONTRACT_NOT_FOUND", "Договор не найден");
   }
@@ -578,10 +641,13 @@ export async function terminateContract(id: string, reason?: string) {
     include: { tenant: true, office: true },
   });
 
-  await prisma.office.update({
-    where: { id: contract.officeId },
-    data: { status: "AVAILABLE" },
-  });
+  // Черновик помещение не занимал, а у занятого мог появиться другой договор.
+  if (contract.status !== "DRAFT" && !(await hasOtherActiveContract(contract.officeId, id))) {
+    await prisma.office.update({
+      where: { id: contract.officeId },
+      data: { status: "AVAILABLE" },
+    });
+  }
 
   await autoResolveTasksForContract(id);
 
@@ -796,17 +862,21 @@ interface ImportData {
   contracts: ImportContract[];
 }
 
-export async function importFromJson(data: ImportData): Promise<ImportResult> {
+export async function importFromJson(data: ImportData, parkSlug: ParkSlug): Promise<ImportResult> {
   const result: ImportResult = { tenants: 0, offices: 0, contracts: 0, errors: [] };
   const tenantMap = new Map<string, string>(); // companyName → id
   const officeMap = new Map<string, string>(); // "building-floor-number" → id
+
+  // Совпадение по названию ищем только среди арендаторов этого парка: иначе
+  // импорт перезапишет контакты чужой карточки.
+  const tenantScope = await tenantScopeWhere(parkSlug);
 
   // Import tenants
   for (const t of data.tenants) {
     try {
       const tenant = await prisma.tenant.upsert({
         where: {
-          id: (await prisma.tenant.findFirst({ where: { companyName: t.companyName } }))?.id ?? "nonexistent",
+          id: (await prisma.tenant.findFirst({ where: { companyName: t.companyName, ...tenantScope } }))?.id ?? "nonexistent",
         },
         update: {
           tenantType: (t.tenantType as "COMPANY" | "IP" | "INDIVIDUAL") ?? "INDIVIDUAL",
@@ -846,7 +916,7 @@ export async function importFromJson(data: ImportData): Promise<ImportResult> {
     try {
       const office = await prisma.office.upsert({
         where: {
-          parkSlug_building_floor_number: { parkSlug: "delovoy", building: o.building, floor: o.floor, number: o.number },
+          parkSlug_building_floor_number: { parkSlug, building: o.building, floor: o.floor, number: o.number },
         },
         update: {
           officeType: (o.officeType as "OFFICE" | "CONTAINER" | "MEETING_ROOM") ?? "OFFICE",
@@ -858,6 +928,7 @@ export async function importFromJson(data: ImportData): Promise<ImportResult> {
           comment: o.comment,
         },
         create: {
+          parkSlug,
           number: o.number,
           floor: o.floor,
           building: o.building,
@@ -898,6 +969,7 @@ export async function importFromJson(data: ImportData): Promise<ImportResult> {
 
       const created = await prisma.rentalContract.create({
         data: {
+          parkSlug,
           tenantId,
           officeId,
           startDate,
@@ -948,9 +1020,9 @@ export async function listInquiries(filter?: InquiryFilter) {
   });
 }
 
-export async function getInquiry(id: string) {
+export async function getInquiry(id: string, parkSlug: ParkSlug) {
   const inquiry = await prisma.rentalInquiry.findUnique({
-    where: { id },
+    where: { id, parkSlug },
     include: { office: true },
   });
   if (!inquiry) throw new RentalError("INQUIRY_NOT_FOUND", "Заявка не найдена");
@@ -958,6 +1030,8 @@ export async function getInquiry(id: string) {
 }
 
 export async function createInquiry(input: CreateInquiryInput) {
+  const parkSlug = input.parkSlug ?? "delovoy";
+
   // Resolve officeIds: use officeIds array if provided, fallback to single officeId
   const resolvedOfficeIds = input.officeIds?.length
     ? input.officeIds
@@ -969,7 +1043,7 @@ export async function createInquiry(input: CreateInquiryInput) {
   let officeNumbers: string[] = [];
   if (resolvedOfficeIds.length > 0) {
     const offices = await prisma.office.findMany({
-      where: { id: { in: resolvedOfficeIds } },
+      where: { id: { in: resolvedOfficeIds }, parkSlug },
       select: { id: true, number: true },
     });
     if (offices.length !== resolvedOfficeIds.length) {
@@ -985,8 +1059,6 @@ export async function createInquiry(input: CreateInquiryInput) {
     const prefix = `Интересующие офисы: ${officeList}`;
     finalMessage = finalMessage ? `${prefix}\n\n${finalMessage}` : prefix;
   }
-
-  const parkSlug = input.parkSlug ?? "delovoy";
 
   const inquiry = await prisma.rentalInquiry.create({
     data: {
@@ -1019,9 +1091,13 @@ export async function createInquiry(input: CreateInquiryInput) {
     },
   });
 
+  // Адресаты считаются по разделу парка: контакты из заявки «НеДелового»
+  // сотрудникам «Делового» не уходят.
+  const inquiryModule = parkSlug === "nedelovoy" ? "nedelovoy" : "rental-inquiry";
+
   enqueueNotification({
     type: "inquiry.created",
-    moduleSlug: "rental-inquiry",
+    moduleSlug: inquiryModule,
     entityId: inquiry.id,
     data: {
       name: input.name,
@@ -1036,7 +1112,7 @@ export async function createInquiry(input: CreateInquiryInput) {
   // Also notify admin about new deal in pipeline
   enqueueNotification({
     type: "deal.created",
-    moduleSlug: "rental-inquiry",
+    moduleSlug: inquiryModule,
     entityId: deal.id,
     data: {
       contactName: input.name,
@@ -1052,11 +1128,12 @@ export async function createInquiry(input: CreateInquiryInput) {
       where: { isArchived: false },
       select: { id: true, slug: true },
     });
+    // Категория назначает ответственного, и он получает заявку в Telegram:
+    // у «НеДелового» только своя категория, без неё — никого не назначаем.
+    const categorySlugs =
+      parkSlug === "nedelovoy" ? ["nedelovoy"] : ["rental-inquiry", "rental", "uncategorized"];
     const categoryId =
-      allCategories.find((c) => c.slug === "rental-inquiry")?.id ??
-      allCategories.find((c) => c.slug === "rental")?.id ??
-      allCategories.find((c) => c.slug === "uncategorized")?.id ??
-      null;
+      categorySlugs.map((slug) => allCategories.find((c) => c.slug === slug)?.id).find(Boolean) ?? null;
 
     const descParts: string[] = [`📞 ${input.phone}`];
     if (input.email) descParts.push(`✉️ ${input.email}`);
@@ -1066,7 +1143,7 @@ export async function createInquiry(input: CreateInquiryInput) {
 
     await createTask({
       data: {
-        title: `Заявка с лендинга — ${input.name}`,
+        title: `Заявка с лендинга${parkSlug === "nedelovoy" ? " «НеДеловой»" : ""} — ${input.name}`,
         description: descParts.join("\n"),
         categoryId: categoryId ?? undefined,
         source: "WEB",
@@ -1096,8 +1173,8 @@ const VALID_INQUIRY_TRANSITIONS: Record<string, string[]> = {
   CLOSED: [],
 };
 
-export async function updateInquiry(id: string, input: UpdateInquiryInput) {
-  const inquiry = await prisma.rentalInquiry.findUnique({ where: { id } });
+export async function updateInquiry(id: string, input: UpdateInquiryInput, parkSlug: ParkSlug) {
+  const inquiry = await prisma.rentalInquiry.findUnique({ where: { id, parkSlug } });
   if (!inquiry) throw new RentalError("INQUIRY_NOT_FOUND", "Заявка не найдена");
 
   if (input.status && !VALID_INQUIRY_TRANSITIONS[inquiry.status]?.includes(input.status)) {
@@ -1138,9 +1215,9 @@ export async function listDeals(filter?: DealFilter) {
   });
 }
 
-export async function getDeal(id: string) {
+export async function getDeal(id: string, parkSlug: ParkSlug) {
   const deal = await prisma.rentalDeal.findUnique({
-    where: { id },
+    where: { id, parkSlug },
     include: {
       office: { select: { id: true, number: true, floor: true, building: true, area: true, pricePerMonth: true } },
     },
@@ -1149,13 +1226,34 @@ export async function getDeal(id: string) {
   return deal;
 }
 
-export async function createDeal(input: CreateDealInput) {
-  if (input.officeId) {
-    const office = await prisma.office.findUnique({ where: { id: input.officeId } });
+/** Сделка ссылается только на записи своего парка: по ним парк видит арендатора. */
+async function assertDealLinks(
+  links: Pick<UpdateDealInput, "officeId" | "inquiryId" | "tenantId" | "contractId">,
+  parkSlug: ParkSlug
+) {
+  if (links.officeId) {
+    const office = await prisma.office.findUnique({ where: { id: links.officeId, parkSlug } });
     if (!office) throw new RentalError("OFFICE_NOT_FOUND", "Помещение не найдено");
   }
+  if (links.inquiryId) {
+    const inquiry = await prisma.rentalInquiry.findUnique({ where: { id: links.inquiryId, parkSlug } });
+    if (!inquiry) throw new RentalError("INQUIRY_NOT_FOUND", "Заявка не найдена");
+  }
+  if (links.tenantId) {
+    const tenant = await prisma.tenant.findUnique({
+      where: { id: links.tenantId, isDeleted: false, ...(await tenantScopeWhere(parkSlug)) },
+    });
+    if (!tenant) throw new RentalError("TENANT_NOT_FOUND", "Арендатор не найден");
+  }
+  if (links.contractId) {
+    const contract = await prisma.rentalContract.findUnique({ where: { id: links.contractId, parkSlug } });
+    if (!contract) throw new RentalError("CONTRACT_NOT_FOUND", "Договор не найден");
+  }
+}
 
+export async function createDeal(input: CreateDealInput) {
   const parkSlug = input.parkSlug ?? "delovoy";
+  await assertDealLinks(input, parkSlug);
 
   const maxSort = await prisma.rentalDeal.aggregate({
     where: { parkSlug, stage: input.stage ?? "NEW_LEAD" },
@@ -1190,14 +1288,20 @@ export async function createDeal(input: CreateDealInput) {
   });
 }
 
-export async function updateDeal(id: string, input: UpdateDealInput) {
-  const deal = await prisma.rentalDeal.findUnique({ where: { id } });
+export async function updateDeal(id: string, input: UpdateDealInput, parkSlug: ParkSlug) {
+  const deal = await prisma.rentalDeal.findUnique({ where: { id, parkSlug } });
   if (!deal) throw new RentalError("DEAL_NOT_FOUND", "Сделка не найдена");
 
-  if (input.officeId) {
-    const office = await prisma.office.findUnique({ where: { id: input.officeId } });
-    if (!office) throw new RentalError("OFFICE_NOT_FOUND", "Помещение не найдено");
-  }
+  // Проверяем только новые связи: форма присылает и прежние значения.
+  await assertDealLinks(
+    {
+      officeId: input.officeId !== deal.officeId ? input.officeId : undefined,
+      inquiryId: input.inquiryId !== deal.inquiryId ? input.inquiryId : undefined,
+      tenantId: input.tenantId !== deal.tenantId ? input.tenantId : undefined,
+      contractId: input.contractId !== deal.contractId ? input.contractId : undefined,
+    },
+    parkSlug
+  );
 
   return prisma.rentalDeal.update({
     where: { id },
@@ -1230,8 +1334,8 @@ export async function updateDeal(id: string, input: UpdateDealInput) {
   });
 }
 
-export async function deleteDeal(id: string) {
-  const deal = await prisma.rentalDeal.findUnique({ where: { id } });
+export async function deleteDeal(id: string, parkSlug: ParkSlug) {
+  const deal = await prisma.rentalDeal.findUnique({ where: { id, parkSlug } });
   if (!deal) throw new RentalError("DEAL_NOT_FOUND", "Сделка не найдена");
   return prisma.rentalDeal.delete({ where: { id } });
 }
@@ -1269,7 +1373,16 @@ export async function searchOffices(q: string) {
   });
 }
 
-export async function reorderDeals(updates: ReorderDealInput[]) {
+export async function reorderDeals(updates: ReorderDealInput[], parkSlug: ParkSlug) {
+  const ids = [...new Set(updates.map((u) => u.dealId))];
+  const own = await prisma.rentalDeal.findMany({
+    where: { id: { in: ids }, parkSlug },
+    select: { id: true },
+  });
+  if (own.length !== ids.length) {
+    throw new RentalError("DEAL_NOT_FOUND", "Одна или несколько сделок не найдены");
+  }
+
   const txOps = updates.map((u) =>
     prisma.rentalDeal.update({
       where: { id: u.dealId },

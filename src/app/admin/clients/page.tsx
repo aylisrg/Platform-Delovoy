@@ -24,7 +24,9 @@ export default async function ClientsListPage() {
   const { clients, total } = await listClients({
     limit: PAGE_SIZE,
     offset: 0,
-    sortBy: "lastActivity",
+    // По дате появления: страницы режет БД. Сортировка по активности считается в
+    // памяти и видит только тысячу последних гостей — дальше страницы были пустыми.
+    sortBy: "createdAt",
     sortOrder: "desc",
   });
 
@@ -45,6 +47,7 @@ export default async function ClientsListPage() {
           }))}
           initialTotal={total}
           pageSize={PAGE_SIZE}
+          sortBy="createdAt"
         />
       </div>
     </>
