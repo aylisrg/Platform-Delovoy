@@ -141,7 +141,7 @@ function enrichCampaigns(raw: CampaignStats[]): {
 function enrichGoals(
   rawGoals: RawGoalConversion[],
   adMetrics: AdSourceMetrics | null,
-  totalCost: number
+  totalCost: number | null
 ): GoalConversion[] {
   const totalReaches = rawGoals.reduce((sum, g) => sum + g.reaches, 0);
   const totalAdReaches = adMetrics
@@ -149,7 +149,7 @@ function enrichGoals(
     : 0;
 
   return rawGoals.map((g) => {
-    const reachesFromAds = adMetrics?.goalReaches.get(g.goalId) ?? 0;
+    const reachesFromAds = adMetrics ? (adMetrics.goalReaches.get(g.goalId) ?? 0) : null;
     const share =
       totalReaches > 0
         ? Math.round((g.reaches / totalReaches) * 10000) / 100
@@ -158,12 +158,12 @@ function enrichGoals(
     // Распределённый расход — по доле РЕКЛАМНЫХ достижений, а не общих.
     // Если у цели нет ad-достижений, расход на неё не приписываем.
     const attributedCost =
-      totalAdReaches > 0 && totalCost > 0
+      reachesFromAds !== null && totalAdReaches > 0 && totalCost
         ? Math.round(((reachesFromAds / totalAdReaches) * totalCost) * 100) / 100
         : null;
 
     const costPerAdConversion =
-      reachesFromAds > 0 && totalCost > 0
+      reachesFromAds && totalCost
         ? Math.round((totalCost / totalAdReaches) * 100) / 100
         : null;
 
@@ -219,16 +219,42 @@ async function fetchBalance(forceRefresh: boolean): Promise<AccountBalance> {
   });
 }
 
-async function safeAdSourceMetrics(
-  metrika: MetrikaClient,
-  dateFrom: string,
-  dateTo: string
-): Promise<AdSourceMetrics | null> {
-  try {
-    return await metrika.getAdSourceMetrics(dateFrom, dateTo);
-  } catch {
-    return null;
+const campaignStatsInFlight = new Map<string, Promise<CampaignStats[]>>();
+
+/**
+ * Страница одновременно открывает сводку, кампании и конверсии, и каждой нужен
+ * один и тот же отчёт Директа: одновременные запросы делят один вызов.
+ */
+function loadCampaignStats({ dateFrom, dateTo }: DateRange): Promise<CampaignStats[]> {
+  const key = `${dateFrom}:${dateTo}`;
+  let request = campaignStatsInFlight.get(key);
+  if (!request) {
+    request = (async () => getDirectClient().getCampaignStats(dateFrom, dateTo))().finally(() =>
+      campaignStatsInFlight.delete(key)
+    );
+    campaignStatsInFlight.set(key, request);
   }
+  return request;
+}
+
+/**
+ * Источники, без которых отчёт ещё полезен. Сбой превращается в null («нет
+ * данных», а не ноль), и такой неполный отчёт нельзя класть в кэш.
+ */
+function optionalSources() {
+  let complete = true;
+  return {
+    optional: <T>(source: Promise<T>): Promise<T | null> =>
+      source.catch(() => {
+        complete = false;
+        return null;
+      }),
+    isComplete: () => complete,
+  };
+}
+
+function sumReaches(adMetrics: AdSourceMetrics): number {
+  return Array.from(adMetrics.goalReaches.values()).reduce((s, n) => s + n, 0);
 }
 
 async function getPrimaryGoalId(): Promise<number | null> {
@@ -270,44 +296,33 @@ export async function getOverview(
   dateRange: DateRange,
   forceRefresh: boolean
 ): Promise<OverviewData> {
-  const cacheKey = `analytics:overview:v3:${dateRange.dateFrom}:${dateRange.dateTo}`;
+  const cacheKey = `analytics:overview:v4:${dateRange.dateFrom}:${dateRange.dateTo}`;
+  const { optional, isComplete } = optionalSources();
 
   return withCache(
     cacheKey,
     async () => {
       const metrika = getMetrikaClient();
 
-      const directFetch = (async () => {
-        try {
-          const direct = getDirectClient();
-          return await direct.getCampaignStats(dateRange.dateFrom, dateRange.dateTo);
-        } catch {
-          return [];
-        }
-      })();
-
       const [traffic, trafficSources, rawGoals, adMetrics, rawCampaigns, balance, primaryGoalId] =
         await Promise.all([
           metrika.getTrafficSummary(dateRange.dateFrom, dateRange.dateTo),
-          metrika
-            .getTrafficSources(dateRange.dateFrom, dateRange.dateTo)
-            .catch(() => []),
+          optional(metrika.getTrafficSources(dateRange.dateFrom, dateRange.dateTo)),
           metrika.getGoalConversions(dateRange.dateFrom, dateRange.dateTo),
-          safeAdSourceMetrics(metrika, dateRange.dateFrom, dateRange.dateTo),
-          directFetch,
+          optional(metrika.getAdSourceMetrics(dateRange.dateFrom, dateRange.dateTo)),
+          optional(loadCampaignStats(dateRange)),
           fetchBalance(forceRefresh),
           getPrimaryGoalId(),
         ]);
 
-      const { campaigns, totals } = enrichCampaigns(rawCampaigns);
-      const goals = enrichGoals(rawGoals, adMetrics, totals.cost);
+      const { campaigns, totals } = enrichCampaigns(rawCampaigns ?? []);
+      const advertising = rawCampaigns ? totals : null;
+      const goals = enrichGoals(rawGoals, adMetrics, advertising?.cost ?? null);
       const totalConversions = goals.reduce((sum, g) => sum + g.reaches, 0);
       const primaryGoalConversions = primaryGoalId != null
         ? (goals.find((g) => g.goalId === primaryGoalId)?.reaches ?? null)
         : null;
-      const adSourceConversions = adMetrics
-        ? Array.from(adMetrics.goalReaches.values()).reduce((s, n) => s + n, 0)
-        : 0;
+      const adSourceConversions = adMetrics ? sumReaches(adMetrics) : null;
 
       const activeCampaigns = campaigns.filter(
         (c) => c.status === "ACCEPTED" && c.impressions > 0
@@ -321,19 +336,19 @@ export async function getOverview(
       return {
         period: dateRange,
         traffic,
-        adSourceVisits: adMetrics?.visits ?? 0,
-        trafficSources,
-        advertising: totals,
+        adSourceVisits: adMetrics?.visits ?? null,
+        trafficSources: trafficSources ?? [],
+        advertising,
         balance,
         conversions: goals,
         campaigns,
         summary: {
           totalConversions,
           adSourceConversions,
-          totalCost: totals.cost,
+          totalCost: advertising?.cost ?? null,
           costPerAdConversion:
-            adSourceConversions > 0 && totals.cost > 0
-              ? Math.round((totals.cost / adSourceConversions) * 100) / 100
+            adSourceConversions && advertising?.cost
+              ? Math.round((advertising.cost / adSourceConversions) * 100) / 100
               : null,
           activeCampaigns,
           bestCampaignByCtr: best
@@ -349,7 +364,7 @@ export async function getOverview(
         },
       };
     },
-    { forceRefresh, ttl: CACHE_TTL }
+    { forceRefresh, ttl: CACHE_TTL, shouldCache: isComplete }
   );
 }
 
@@ -362,8 +377,7 @@ export async function getCampaigns(
   return withCache(
     cacheKey,
     async () => {
-      const direct = getDirectClient();
-      const raw = await direct.getCampaignStats(dateRange.dateFrom, dateRange.dateTo);
+      const raw = await loadCampaignStats(dateRange);
       const { campaigns, totals } = enrichCampaigns(raw);
       const sorted = [...campaigns].sort((a, b) => b.cost - a.cost);
       return { period: dateRange, campaigns: sorted, totals };
@@ -376,37 +390,27 @@ export async function getConversions(
   dateRange: DateRange,
   forceRefresh: boolean
 ): Promise<ConversionsData> {
-  const cacheKey = `analytics:conversions:v3:${dateRange.dateFrom}:${dateRange.dateTo}`;
+  const cacheKey = `analytics:conversions:v4:${dateRange.dateFrom}:${dateRange.dateTo}`;
+  const { optional, isComplete } = optionalSources();
 
   return withCache(
     cacheKey,
     async () => {
       const metrika = getMetrikaClient();
 
-      const directFetch = (async () => {
-        try {
-          const direct = getDirectClient();
-          return await direct.getCampaignStats(dateRange.dateFrom, dateRange.dateTo);
-        } catch {
-          return [];
-        }
-      })();
-
       const [rawGoals, rawCampaigns, traffic, adMetrics] = await Promise.all([
         metrika.getGoalConversions(dateRange.dateFrom, dateRange.dateTo),
-        directFetch,
+        optional(loadCampaignStats(dateRange)),
         metrika.getTrafficSummary(dateRange.dateFrom, dateRange.dateTo),
-        safeAdSourceMetrics(metrika, dateRange.dateFrom, dateRange.dateTo),
+        optional(metrika.getAdSourceMetrics(dateRange.dateFrom, dateRange.dateTo)),
       ]);
 
-      const totalCost = rawCampaigns.reduce((sum, c) => sum + c.cost, 0);
-      const adClicks = rawCampaigns.reduce((sum, c) => sum + c.clicks, 0);
+      const totalCost = rawCampaigns?.reduce((sum, c) => sum + c.cost, 0) ?? null;
+      const adClicks = rawCampaigns?.reduce((sum, c) => sum + c.clicks, 0) ?? null;
       const goals = enrichGoals(rawGoals, adMetrics, totalCost);
       const totalReaches = goals.reduce((sum, g) => sum + g.reaches, 0);
-      const adVisits = adMetrics?.visits ?? 0;
-      const adConversions = adMetrics
-        ? Array.from(adMetrics.goalReaches.values()).reduce((s, n) => s + n, 0)
-        : 0;
+      const adVisits = adMetrics?.visits ?? null;
+      const adConversions = adMetrics ? sumReaches(adMetrics) : null;
 
       return {
         period: dateRange,
@@ -416,15 +420,17 @@ export async function getConversions(
           adVisits,
           adConversions,
           adConversionRate:
-            adVisits > 0
-              ? Math.round((adConversions / adVisits) * 10000) / 100
-              : 0,
+            adVisits === null || adConversions === null
+              ? null
+              : adVisits > 0
+                ? Math.round((adConversions / adVisits) * 10000) / 100
+                : 0,
           totalVisits: traffic.visits,
           totalGoalReaches: totalReaches,
         },
       };
     },
-    { forceRefresh, ttl: CACHE_TTL }
+    { forceRefresh, ttl: CACHE_TTL, shouldCache: isComplete }
   );
 }
 
@@ -437,7 +443,7 @@ export async function getBalance(forceRefresh: boolean): Promise<AccountBalance>
 async function withCache<T>(
   cacheKey: string,
   fetcher: () => Promise<T>,
-  options: { forceRefresh: boolean; ttl: number }
+  options: { forceRefresh: boolean; ttl: number; shouldCache?: () => boolean }
 ): Promise<T & { cachedAt: string }> {
   if (redisAvailable && !options.forceRefresh) {
     try {
@@ -461,7 +467,7 @@ async function withCache<T>(
   const data = await fetcher();
   const result = { ...data, cachedAt: new Date().toISOString() };
 
-  if (redisAvailable) {
+  if (redisAvailable && (options.shouldCache?.() ?? true)) {
     try {
       await redis.setex(cacheKey, options.ttl, JSON.stringify(result));
     } catch {

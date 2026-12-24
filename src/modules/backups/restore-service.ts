@@ -7,6 +7,13 @@ import type { RestoreResult } from "./types";
 const RESTORE_LOCK_KEY = "restore:active";
 const RESTORE_LOCK_TTL_SECONDS = 60 * 30; // 30 minutes safety cap
 
+// Исполнителя у задач восстановления нет: сервис только пишет в журнал. Тексты
+// не должны обещать проверку или запуск, которых не было.
+const DRY_RUN_MESSAGE =
+  "Бекап найден в журнале. Сам файл не открывался, содержимое и возможность восстановления не проверялись.";
+const MANUAL_RUN_MESSAGE =
+  "Запись в журнале создана, но данные не восстановлены: автоматического запуска нет. Выполните scripts/restore-backup.sh на VPS по docs/runbooks/restore-backup.md.";
+
 export class RestoreError extends Error {
   constructor(
     public code:
@@ -147,9 +154,7 @@ export async function planRestore(
       status: "SUCCESS",
       dryRun: true,
       wouldAffectRows: input.scope === "record" ? 1 : undefined,
-      message: partialWarning
-        ? `Dry-run проверка пройдена. Запустите с dryRun=false для реального восстановления. ${partialWarning}`
-        : "Dry-run проверка пройдена. Запустите с dryRun=false для реального восстановления.",
+      message: partialWarning ? `${DRY_RUN_MESSAGE} ${partialWarning}` : DRY_RUN_MESSAGE,
       warning: partialWarning ?? undefined,
     };
   }
@@ -193,9 +198,7 @@ export async function planRestore(
       backupLogId: log.id,
       status: "IN_PROGRESS",
       estimatedSeconds,
-      message: partialWarning
-        ? `Задача создана. Выполнение запускается на VPS через scripts/restore-backup.sh. ${partialWarning}`
-        : "Задача создана. Выполнение запускается на VPS через scripts/restore-backup.sh.",
+      message: partialWarning ? `${MANUAL_RUN_MESSAGE} ${partialWarning}` : MANUAL_RUN_MESSAGE,
       warning: partialWarning ?? undefined,
     };
   } catch (err) {

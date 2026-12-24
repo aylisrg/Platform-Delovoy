@@ -19,9 +19,12 @@ const { mockMetrika, mockDirect, mockPrisma } = vi.hoisted(() => ({
   },
 }));
 
+const redisState = vi.hoisted(() => ({ available: false, get: vi.fn(), setex: vi.fn(), del: vi.fn() }));
 vi.mock("@/lib/redis", () => ({
-  redis: { get: vi.fn(), setex: vi.fn(), del: vi.fn() },
-  redisAvailable: false,
+  redis: redisState,
+  get redisAvailable() {
+    return redisState.available;
+  },
 }));
 
 vi.mock("@/lib/db", () => ({ prisma: mockPrisma }));
@@ -43,6 +46,7 @@ vi.mock("../direct-client", () => ({
 }));
 
 import { resolveDateRange, getOverview, getCampaigns, getConversions } from "../service";
+import { balanceDaysLeft } from "../balance-forecast";
 
 // Helper: build a goal-reaches map from {id: count} object
 function reachesMap(o: Record<number, number>): Map<number, number> {
@@ -158,9 +162,9 @@ describe("getOverview - cost attribution by ad source", () => {
       false
     );
 
-    expect(result.advertising.cost).toBe(2000);
-    expect(result.advertising.impressions).toBe(1500);
-    expect(result.advertising.clicks).toBe(70);
+    expect(result.advertising?.cost).toBe(2000);
+    expect(result.advertising?.impressions).toBe(1500);
+    expect(result.advertising?.clicks).toBe(70);
     expect(result.campaigns[0].costShare).toBe(75);
     expect(result.campaigns[1].costShare).toBe(25);
     expect(result.summary.activeCampaigns).toBe(2);
@@ -364,9 +368,10 @@ describe("getOverview - cost attribution by ad source", () => {
       false
     );
 
-    expect(result.summary.adSourceConversions).toBe(0);
-    expect(result.adSourceVisits).toBe(0);
-    expect(result.conversions[0].reachesFromAds).toBe(0);
+    // «Нет данных», а не ноль рекламных конверсий.
+    expect(result.summary.adSourceConversions).toBeNull();
+    expect(result.adSourceVisits).toBeNull();
+    expect(result.conversions[0].reachesFromAds).toBeNull();
   });
 
   it("exposes costIncludesVat flag in summary", async () => {
@@ -546,5 +551,75 @@ describe("getConversions", () => {
     // Per-goal ad reaches surfaced
     expect(result.goals[0].reachesFromAds).toBe(6);
     expect(result.goals[1].reachesFromAds).toBe(4);
+  });
+});
+
+describe("сбой рекламного источника", () => {
+  const range = { dateFrom: "2026-04-01", dateTo: "2026-04-15" };
+  const campaign = {
+    campaignId: 1, campaignName: "A", status: "ACCEPTED", impressions: 100, clicks: 10, ctr: 10, cost: 500, avgCpc: 50, costShare: 0,
+  };
+
+  beforeEach(() => {
+    process.env.YANDEX_OAUTH_TOKEN = "test-token";
+    process.env.YANDEX_DIRECT_CLIENT_LOGIN = "test-login";
+    vi.clearAllMocks();
+    redisState.available = true;
+    redisState.get.mockResolvedValue(null);
+    mockPrisma.module.findUnique.mockResolvedValue(null);
+    mockMetrika.getTrafficSummary.mockResolvedValue({ visits: 100, pageviews: 1, users: 1, bounceRate: 0, avgVisitDuration: 0 });
+    mockMetrika.getTrafficSources.mockResolvedValue([]);
+    mockMetrika.getGoalConversions.mockResolvedValue([
+      { goalId: 1, goalName: "Бронь", goalType: "action", reaches: 5, conversionRate: 5 },
+    ]);
+    mockMetrika.getAdSourceMetrics.mockResolvedValue({ visits: 8, goalReaches: reachesMap({ 1: 2 }) });
+    mockDirect.getAccountBalance.mockResolvedValue({ amount: null, currency: "RUB", source: "unavailable", message: null });
+  });
+  afterEach(() => {
+    redisState.available = false;
+  });
+  const cachedReports = () => redisState.setex.mock.calls.map(([key]) => key as string).filter((k) => !k.includes("balance"));
+
+  it("Директ не ответил — «нет данных», и отчёт не кэшируется", async () => {
+    mockDirect.getCampaignStats.mockRejectedValue(new Error("YANDEX_DIRECT_ERROR: 500"));
+
+    const overview = await getOverview(range, false);
+    expect(overview.advertising).toBeNull();
+    expect(overview.summary).toMatchObject({ totalCost: null, costPerAdConversion: null, adSourceConversions: 2 });
+    const { funnel } = await getConversions(range, false);
+    expect(funnel).toMatchObject({ adClicks: null, adVisits: 8, adConversions: 2 });
+    expect(cachedReports()).toEqual([]);
+  });
+
+  it("полный отчёт кэшируется, настоящий ноль остаётся нулём", async () => {
+    mockDirect.getCampaignStats.mockResolvedValue([]);
+    const overview = await getOverview(range, false);
+    expect(overview.advertising?.cost).toBe(0);
+    expect(cachedReports()).toHaveLength(1);
+  });
+
+  it("сводка, кампании и конверсии вместе запрашивают Директ один раз", async () => {
+    mockDirect.getCampaignStats.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return [campaign];
+    });
+    const [overview, campaigns, conversions] = await Promise.all([
+      getOverview(range, true),
+      getCampaigns(range, true),
+      getConversions(range, true),
+    ]);
+    expect([overview.summary.totalCost, campaigns.totals.cost, conversions.funnel.adClicks]).toEqual([500, 500, 10]);
+    expect(mockDirect.getCampaignStats).toHaveBeenCalledTimes(1);
+
+    await getCampaigns(range, true);
+    expect(mockDirect.getCampaignStats).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("balanceDaysLeft", () => {
+  it("делит расход на дни выбранного периода, а не на 30", () => {
+    expect(balanceDaysLeft(1000, 700, { dateFrom: "2026-04-09", dateTo: "2026-04-15" })).toBe(10);
+    expect(balanceDaysLeft(1000, 100, { dateFrom: "2026-04-15", dateTo: "2026-04-15" })).toBe(10);
+    expect(balanceDaysLeft(1000, 0, { dateFrom: "2026-04-09", dateTo: "2026-04-15" })).toBeNull();
   });
 });

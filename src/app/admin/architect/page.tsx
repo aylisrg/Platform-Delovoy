@@ -1,10 +1,13 @@
 import { AdminHeader } from "@/components/admin/header";
 import { ModuleStatusCard } from "@/components/admin/architect/ModuleStatusCard";
+import { requireAdminSectionPage } from "@/lib/require-admin-section-page";
 import { getSystemMap } from "@/modules/monitoring/architect-service";
 
 export const dynamic = "force-dynamic";
 
 export default async function ArchitectPage() {
+  await requireAdminSectionPage("architect");
+
   let modules: Awaited<ReturnType<typeof getSystemMap>> = [];
 
   try {

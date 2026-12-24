@@ -63,8 +63,10 @@ export async function getBusinessReport(input: BusinessRangeInput, now = new Dat
   const payments = await prisma.payment.findMany({ where: { moduleSlug: moduleFilter, OR: [{ id: { in: paymentIds } }, { paidAt: { gte: previousStart, lt: end }, isTest: false, currency: "RUB", subjectType: { in: ["BOOKING", "ORDER", "SUBSCRIPTION"] }, status: { in: ["SUCCEEDED", "REFUNDED", "PARTIALLY_REFUNDED"] } }] }, select: { id: true, isTest: true, currency: true, moduleSlug: true, subjectType: true, subjectId: true, status: true, amount: true, paidAt: true } });
   // Search ledger references outside the window too: a replay across a date
   // boundary must not turn the same payment/refund into new money.
+  // Отбор по paymentId — ниже, через paymentMap: OR из условия на каждый платёж
+  // рос квадратично и на тысячах платежей занимал секунды.
   const references = payments.length ? await prisma.financialTransaction.findMany({
-    where: { moduleSlug: moduleFilter, OR: payments.map(p => ({ metadata: { path: ["paymentId"], equals: p.id } })) },
+    where: { moduleSlug: moduleFilter, type: { in: ["ONLINE_PAYMENT", "REFUND"] } },
     select: { id: true, moduleSlug: true, type: true, totalAmount: true, metadata: true, createdAt: true }, orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   }) : [];
   const paymentMap = new Map(payments.map(p => [p.id, p]));

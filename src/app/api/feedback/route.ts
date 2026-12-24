@@ -154,6 +154,8 @@ export async function POST(request: NextRequest) {
         type: parsed.data.type,
         description: parsed.data.description,
         screenshotUrl: screenshotPath ? `/api/feedback/uploads/${screenshotPath}` : null,
+        // Обращение принято, но картинки нет — отправитель должен об этом узнать.
+        screenshotFailed: Boolean(screenshotFile) && !screenshotPath,
         pageUrl: parsed.data.pageUrl,
         isUrgent: parsed.data.isUrgent,
         status: "NEW",

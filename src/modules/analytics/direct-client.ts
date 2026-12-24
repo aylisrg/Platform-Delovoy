@@ -188,9 +188,9 @@ export class DirectClient {
         status: cols[2] ?? "UNKNOWN",
         impressions: parseInt(cols[3] ?? "0", 10),
         clicks: parseInt(cols[4] ?? "0", 10),
-        ctr: parseFloat(cols[5] ?? "0"),
-        cost: parseFloat(cols[6] ?? "0"),
-        avgCpc: parseFloat(cols[7] ?? "0"),
+        ctr: parseDecimal(cols[5]),
+        cost: parseDecimal(cols[6]),
+        avgCpc: parseDecimal(cols[7]),
         costShare: 0,
       };
     });
@@ -199,6 +199,11 @@ export class DirectClient {
   private sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
+}
+
+/** Где показателя нет (CPC без кликов), Директ пишет «--», а не 0. */
+function parseDecimal(raw: string | undefined): number {
+  return Number.parseFloat(raw ?? "") || 0;
 }
 
 function parseManualBalance(raw: string | undefined): number | null {

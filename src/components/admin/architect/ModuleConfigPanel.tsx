@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { ConfigEditor } from "./ConfigEditor";
+import { fromFields, toFields } from "./config-fields";
 import { Badge } from "@/components/ui/badge";
 
 type Props = {
@@ -14,7 +15,7 @@ type Props = {
 
 export function ModuleConfigPanel({ moduleId, slug, name, isActive, config }: Props) {
   const [active, setActive] = useState(isActive);
-  const [currentConfig, setCurrentConfig] = useState<Record<string, unknown>>(config);
+  const [fields, setFields] = useState(() => toFields(config));
   const [saving, setSaving] = useState(false);
   const [toggling, setToggling] = useState(false);
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
@@ -43,13 +44,18 @@ export function ModuleConfigPanel({ moduleId, slug, name, isActive, config }: Pr
   }
 
   async function saveConfig() {
+    const parsed = fromFields(fields);
+    if (!parsed.ok) {
+      setMessage({ type: "error", text: parsed.error });
+      return;
+    }
     setSaving(true);
     setMessage(null);
     try {
       const res = await fetch(`/api/architect/modules/${moduleId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ config: currentConfig }),
+        body: JSON.stringify({ config: parsed.config }),
       });
       if (!res.ok) throw new Error("Ошибка сервера");
       setMessage({ type: "success", text: "Конфигурация сохранена" });
@@ -92,7 +98,7 @@ export function ModuleConfigPanel({ moduleId, slug, name, isActive, config }: Pr
       {/* Config editor */}
       <div className="rounded-xl border border-zinc-200 bg-white px-6 py-4 shadow-sm">
         <h3 className="font-semibold text-zinc-900 mb-4">Параметры конфигурации</h3>
-        <ConfigEditor config={currentConfig} onChange={setCurrentConfig} />
+        <ConfigEditor fields={fields} onChange={setFields} />
         <div className="mt-4 flex items-center gap-3">
           <button
             onClick={saveConfig}

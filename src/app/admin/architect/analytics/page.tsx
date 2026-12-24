@@ -1,11 +1,14 @@
 import { AdminHeader } from "@/components/admin/header";
 import { StatusWidget } from "@/components/admin/status-widget";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
+import { requireAdminSectionPage } from "@/lib/require-admin-section-page";
 import { getAggregateAnalytics } from "@/modules/monitoring/architect-service";
 
 export const dynamic = "force-dynamic";
 
 export default async function AnalyticsPage() {
+  await requireAdminSectionPage("architect");
+
   let analytics: Awaited<ReturnType<typeof getAggregateAnalytics>> | null = null;
 
   try {

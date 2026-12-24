@@ -1,10 +1,13 @@
 import { AdminHeader } from "@/components/admin/header";
 import { ModuleCard } from "@/components/admin/module-card";
 import { prisma } from "@/lib/db";
+import { requireAdminSectionPage } from "@/lib/require-admin-section-page";
 
 export const dynamic = "force-dynamic";
 
 export default async function ModulesPage() {
+  await requireAdminSectionPage("modules");
+
   const modules = await prisma.module.findMany({
     orderBy: { slug: "asc" },
   });

@@ -1,5 +1,62 @@
-import { describe, it, expect } from "vitest";
-import { isSnapshotStale, periodRange } from "../items";
+import { describe, it, expect, vi, beforeEach } from "vitest";
+
+const { upsertMock, itemUpdateMock, avitoFetchMock } = vi.hoisted(() => ({
+  upsertMock: vi.fn(),
+  itemUpdateMock: vi.fn(),
+  avitoFetchMock: vi.fn(),
+}));
+vi.mock("@/lib/db", () => ({
+  prisma: { avitoItemStatsSnapshot: { upsert: upsertMock }, avitoItem: { update: itemUpdateMock } },
+}));
+vi.mock("../client", () => ({ avitoFetch: avitoFetchMock, isAvitoCredentialsConfigured: () => true }));
+
+import { fetchItemStatsFromAvito, isSnapshotStale, periodRange, refreshItemSnapshot } from "../items";
+
+const VIEWS = { result: { items: [{ stats: [{ views: 100, uniqViews: 80, contacts: 5, favorites: 2 }] }] } };
+const answer = (views: unknown, calls: unknown) =>
+  avitoFetchMock.mockImplementation(async (path: string) => {
+    const value = path.startsWith("/stats/") ? views : calls;
+    if (value instanceof Error) throw value;
+    return value;
+  });
+
+describe("refreshItemSnapshot", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    upsertMock.mockResolvedValue({ id: "snap" });
+  });
+
+  it("Авито не ответил — прежний снимок не затирается нулями, ошибка сохранена", async () => {
+    answer(new Error("HTTP 500"), new Error("HTTP 500"));
+    await expect(refreshItemSnapshot("db", "42", "7d")).rejects.toThrow("HTTP 500");
+    expect(upsertMock).not.toHaveBeenCalled();
+    expect(itemUpdateMock).toHaveBeenCalledWith({
+      where: { id: "db" },
+      data: { lastSyncError: expect.stringContaining("HTTP 500") },
+    });
+  });
+
+  it("не ответили только звонки — просмотры обновлены, прежние звонки остались", async () => {
+    answer(VIEWS, new Error("HTTP 403"));
+    await refreshItemSnapshot("db", "42", "7d");
+    const { update } = upsertMock.mock.calls[0][0];
+    expect(update).toMatchObject({ views: 100, contacts: 5 });
+    expect(update).not.toHaveProperty("calls");
+    expect(itemUpdateMock.mock.calls[0][0].data.lastSyncError).toBe("HTTP 403");
+  });
+
+  it("полный ответ записан целиком, ошибка снята", async () => {
+    answer(VIEWS, { result: { totalCalls: 7, missedCalls: 1 } });
+    await refreshItemSnapshot("db", "42", "7d");
+    expect(upsertMock.mock.calls[0][0].update).toMatchObject({ views: 100, calls: 7, missedCalls: 1 });
+    expect(itemUpdateMock.mock.calls[0][0].data.lastSyncError).toBeNull();
+  });
+
+  it("прямой запрос без статистики просмотров бросает, а не возвращает нули", async () => {
+    answer(new Error("HTTP 500"), {});
+    await expect(fetchItemStatsFromAvito("42", new Date(), new Date())).rejects.toThrow("HTTP 500");
+  });
+});
 
 describe("periodRange", () => {
   it("7d returns 7-day window ending today", () => {

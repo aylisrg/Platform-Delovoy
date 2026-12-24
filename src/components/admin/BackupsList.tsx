@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import type { BackupListItem } from "@/modules/backups/types";
+import { formatDateTime } from "@/lib/format";
 
 type RestoreScope = "full" | "table" | "record";
 
@@ -10,10 +11,13 @@ type Props = {
   total: number;
 };
 
+const RUNBOOK_URL =
+  "https://github.com/aylisrg/platform-delovoy/blob/main/docs/runbooks/restore-backup.md";
+
 /**
- * Клиентский компонент списка бекапов + модалка запуска restore.
- * По умолчанию в UI доступны только `scope=record` и `scope=table` с dryRun=true.
- * Full restore — сознательно только через CLI runbook (docs/runbooks/restore-backup.md).
+ * Список бекапов. Кнопка «Восстановить» выключена: API только пишет задачу в
+ * журнал, выполнять её некому, и в аварии это выглядело бы как начатое
+ * восстановление. Форма ниже ждёт исполнителя.
  */
 export function BackupsList({ items, total }: Props) {
   const [restoreTarget, setRestoreTarget] = useState<BackupListItem | null>(null);
@@ -23,6 +27,14 @@ export function BackupsList({ items, total }: Props) {
       <div className="flex items-center justify-between text-xs text-zinc-500">
         <span>Всего: {total}</span>
       </div>
+      <p className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+        Восстановление из админки не подключено: данные отсюда не вернуть. Запись, таблицу или
+        всю базу восстанавливают вручную на сервере —{" "}
+        <a href={RUNBOOK_URL} target="_blank" rel="noreferrer" className="font-medium underline">
+          инструкция
+        </a>
+        .
+      </p>
 
       <div className="overflow-x-auto rounded border border-zinc-200 bg-white">
         <table className="w-full text-sm">
@@ -55,7 +67,7 @@ export function BackupsList({ items, total }: Props) {
                   className="border-b border-zinc-50 align-top hover:bg-zinc-50/50"
                 >
                   <td className="px-3 py-2 whitespace-nowrap text-xs text-zinc-600">
-                    {new Date(row.createdAt).toLocaleString("ru-RU")}
+                    {formatDateTime(row.createdAt)}
                   </td>
                   <td className="px-3 py-2 text-zinc-700">
                     <span className="font-mono text-xs">{row.type}</span>
@@ -85,7 +97,9 @@ export function BackupsList({ items, total }: Props) {
                   <td className="px-3 py-2 text-right">
                     {row.status === "SUCCESS" && row.type !== "RESTORE" ? (
                       <button
-                        className="rounded border border-zinc-300 bg-white px-2 py-1 text-xs text-zinc-700 hover:bg-zinc-50"
+                        className="rounded border border-zinc-300 bg-white px-2 py-1 text-xs text-zinc-700 disabled:cursor-not-allowed disabled:opacity-50"
+                        disabled
+                        title="Не подключено: восстановление выполняется вручную по инструкции"
                         onClick={() => setRestoreTarget(row)}
                       >
                         Восстановить
@@ -231,7 +245,7 @@ function RestoreModal({ backup, onClose }: RestoreModalProps) {
             Восстановление из бекапа
           </h3>
           <p className="text-xs text-zinc-500">
-            {backup.type} от {new Date(backup.createdAt).toLocaleString("ru-RU")}
+            {backup.type} от {formatDateTime(backup.createdAt)}
             {backup.sizeMb !== null ? ` · ${backup.sizeMb} МБ` : ""}
           </p>
         </div>

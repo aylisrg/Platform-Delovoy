@@ -38,14 +38,16 @@ export function NotificationRecipientsForm({
   function save() {
     setError(null);
     startTransition(async () => {
-      const res = await fetch(`/api/admin/modules/${slug}/recipients`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userIds: [...selected] }),
-      });
-      if (res.ok) {
+      try {
+        const res = await fetch(`/api/admin/modules/${slug}/recipients`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ userIds: [...selected] }),
+        });
+        if (!res.ok) throw new Error("Recipients not saved");
         setSaved(true);
-      } else {
+      } catch {
+        // Без catch обрыв сети ронял страницу раздела целиком.
         setError("Не удалось сохранить. Попробуйте ещё раз.");
       }
     });

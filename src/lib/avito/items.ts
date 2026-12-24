@@ -28,18 +28,19 @@ function isoDate(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
 
+const errorText = (err: unknown) => (err instanceof Error ? err.message : "unknown error");
+
 /**
- * Fetch metrics for a single AvitoItem from Avito API.
- * Combines /stats/v1/accounts/self/items + /call-tracking/v1/accounts/self/calls/stats.
+ * Fetch metrics for a single AvitoItem from Avito API. Просмотры и звонки
+ * отдают разные методы: не ответивший источник попадает в `error`, а его
+ * показателей в `stats` нет — ноль означал бы «звонков не было».
  */
-export async function fetchItemStatsFromAvito(
+async function loadItemStats(
   avitoItemId: string,
   dateFrom: Date,
   dateTo: Date
-): Promise<AvitoItemStatsResult> {
-  if (!isAvitoCredentialsConfigured()) {
-    return { views: 0, uniqViews: 0, contacts: 0, favorites: 0, calls: 0, missedCalls: 0 };
-  }
+): Promise<{ stats: Partial<AvitoItemStatsResult>; error: string | null }> {
+  if (!isAvitoCredentialsConfigured()) return { stats: {}, error: "AVITO_NOT_CONFIGURED" };
 
   const numericId = Number.parseInt(avitoItemId, 10);
   if (!Number.isFinite(numericId)) {
@@ -77,31 +78,42 @@ export async function fetchItemStatsFromAvito(
     ),
   ]);
 
-  let views = 0;
-  let uniqViews = 0;
-  let contacts = 0;
-  let favorites = 0;
+  const stats: Partial<AvitoItemStatsResult> = {};
+  const errors: string[] = [];
   if (statsResult.status === "fulfilled") {
     const s = statsResult.value?.result?.items?.[0]?.stats?.[0];
-    views = s?.views ?? 0;
-    uniqViews = s?.uniqViews ?? 0;
-    contacts = s?.contacts ?? 0;
-    favorites = s?.favorites ?? 0;
+    stats.views = s?.views ?? 0;
+    stats.uniqViews = s?.uniqViews ?? 0;
+    stats.contacts = s?.contacts ?? 0;
+    stats.favorites = s?.favorites ?? 0;
+  } else {
+    errors.push(errorText(statsResult.reason));
   }
-
-  let calls = 0;
-  let missedCalls = 0;
   if (callsResult.status === "fulfilled") {
-    calls = callsResult.value?.result?.totalCalls ?? 0;
-    missedCalls = callsResult.value?.result?.missedCalls ?? 0;
+    stats.calls = callsResult.value?.result?.totalCalls ?? 0;
+    stats.missedCalls = callsResult.value?.result?.missedCalls ?? 0;
+  } else {
+    errors.push(errorText(callsResult.reason));
   }
 
-  return { views, uniqViews, contacts, favorites, calls, missedCalls };
+  return { stats, error: errors.length ? errors.join("; ") : null };
+}
+
+/** Показатели объявления напрямую из Авито. Бросает, если нет статистики просмотров. */
+export async function fetchItemStatsFromAvito(
+  avitoItemId: string,
+  dateFrom: Date,
+  dateTo: Date
+): Promise<AvitoItemStatsResult> {
+  const { stats, error } = await loadItemStats(avitoItemId, dateFrom, dateTo);
+  if (stats.views === undefined) throw new AvitoApiError(502, error ?? "AVITO_API_ERROR_UNKNOWN");
+  return { views: 0, uniqViews: 0, contacts: 0, favorites: 0, calls: 0, missedCalls: 0, ...stats };
 }
 
 /**
  * Refresh snapshot for one item × one period. Persists to AvitoItemStatsSnapshot.
- * Returns the updated row.
+ * Returns the updated row. Если Авито не ответил, прежний снимок остаётся, ошибка
+ * пишется в `lastSyncError`, а функция бросает — вызывающий обязан сообщить о сбое.
  */
 export async function refreshItemSnapshot(
   avitoItemDbId: string,
@@ -109,13 +121,10 @@ export async function refreshItemSnapshot(
   period: AvitoStatsPeriod
 ) {
   const { dateFrom, dateTo } = periodRange(period);
-  let stats: AvitoItemStatsResult;
-  let lastSyncError: string | null = null;
-  try {
-    stats = await fetchItemStatsFromAvito(avitoItemId, dateFrom, dateTo);
-  } catch (err) {
-    stats = { views: 0, uniqViews: 0, contacts: 0, favorites: 0, calls: 0, missedCalls: 0 };
-    lastSyncError = err instanceof Error ? err.message : "unknown error";
+  const { stats, error } = await loadItemStats(avitoItemId, dateFrom, dateTo);
+  if (stats.views === undefined) {
+    await prisma.avitoItem.update({ where: { id: avitoItemDbId }, data: { lastSyncError: error } });
+    throw new AvitoApiError(502, error ?? "AVITO_API_ERROR_UNKNOWN");
   }
 
   const snapshot = await prisma.avitoItemStatsSnapshot.upsert({
@@ -126,7 +135,7 @@ export async function refreshItemSnapshot(
 
   await prisma.avitoItem.update({
     where: { id: avitoItemDbId },
-    data: { lastSyncedAt: new Date(), lastSyncError },
+    data: { lastSyncedAt: new Date(), lastSyncError: error },
   });
 
   return snapshot;

@@ -271,6 +271,13 @@ describe("recordPaidStep", () => {
 });
 
 describe("getFunnelStats", () => {
+  it("берёт московские сутки, последний день включительно", async () => {
+    mockQueryRaw.mockResolvedValue([]);
+    await getFunnelStats({ dateFrom: "2026-09-01", dateTo: "2026-09-07" });
+    const [, from, to] = mockQueryRaw.mock.calls[0];
+    expect([from, to]).toEqual([new Date("2026-08-31T21:00:00Z"), new Date("2026-09-07T21:00:00Z")]);
+  });
+
   it("считает конверсию от предыдущего и от первого шага", async () => {
     mockQueryRaw.mockResolvedValue([
       { funnel: "gazebos", step: "view", events: 100, sessions: 100 },

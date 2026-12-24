@@ -1,61 +1,77 @@
 "use client";
 
+import { newField, type ConfigField, type FieldKind } from "./config-fields";
+
 type Props = {
-  config: Record<string, unknown>;
-  onChange: (config: Record<string, unknown>) => void;
+  fields: ConfigField[];
+  onChange: (fields: ConfigField[]) => void;
 };
 
-export function ConfigEditor({ config, onChange }: Props) {
-  const entries = Object.entries(config);
+const KIND_LABELS: Record<FieldKind, string> = {
+  string: "Текст",
+  number: "Число",
+  boolean: "Да/нет",
+  json: "JSON",
+};
 
-  function handleValueChange(key: string, value: string) {
-    onChange({ ...config, [key]: value });
-  }
+const INPUT_CLASS =
+  "rounded border border-zinc-300 px-2 py-1 text-xs font-mono text-zinc-700 focus:outline-none focus:ring-1 focus:ring-blue-400";
 
-  function handleKeyChange(oldKey: string, newKey: string) {
-    const updated: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(config)) {
-      updated[k === oldKey ? newKey : k] = v;
-    }
-    onChange(updated);
-  }
-
-  function handleRemove(key: string) {
-    const updated = { ...config };
-    delete updated[key];
-    onChange(updated);
-  }
-
-  function handleAddKey() {
-    const newKey = `key${entries.length + 1}`;
-    onChange({ ...config, [newKey]: "" });
+export function ConfigEditor({ fields, onChange }: Props) {
+  function update(id: string, patch: Partial<ConfigField>) {
+    onChange(fields.map((f) => (f.id === id ? { ...f, ...patch } : f)));
   }
 
   return (
     <div className="space-y-2">
-      {entries.length === 0 && (
+      {fields.length === 0 && (
         <p className="text-sm text-zinc-400">Конфиг пуст. Добавьте параметры ниже.</p>
       )}
-      {entries.map(([key, val]) => (
-        <div key={key} className="flex items-center gap-2">
+      {fields.map((field) => (
+        <div key={field.id} className="flex items-center gap-2">
           <input
             type="text"
-            value={key}
-            onChange={(e) => handleKeyChange(key, e.target.value)}
-            className="w-36 rounded border border-zinc-300 px-2 py-1 text-xs font-mono text-zinc-700 focus:outline-none focus:ring-1 focus:ring-blue-400"
+            value={field.key}
+            onChange={(e) => update(field.id, { key: e.target.value })}
+            className={`w-36 ${INPUT_CLASS}`}
             placeholder="ключ"
+            aria-label="Ключ"
           />
-          <span className="text-zinc-400 text-sm">:</span>
-          <input
-            type="text"
-            value={String(val ?? "")}
-            onChange={(e) => handleValueChange(key, e.target.value)}
-            className="flex-1 rounded border border-zinc-300 px-2 py-1 text-xs font-mono text-zinc-700 focus:outline-none focus:ring-1 focus:ring-blue-400"
-            placeholder="значение"
-          />
+          <select
+            value={field.kind}
+            onChange={(e) => update(field.id, { kind: e.target.value as FieldKind })}
+            className={INPUT_CLASS}
+            aria-label="Тип значения"
+          >
+            {Object.entries(KIND_LABELS).map(([kind, label]) => (
+              <option key={kind} value={kind}>
+                {label}
+              </option>
+            ))}
+          </select>
+          {field.kind === "boolean" ? (
+            <select
+              value={field.text === "true" ? "true" : "false"}
+              onChange={(e) => update(field.id, { text: e.target.value })}
+              className={`flex-1 ${INPUT_CLASS}`}
+              aria-label="Значение"
+            >
+              <option value="true">Да</option>
+              <option value="false">Нет</option>
+            </select>
+          ) : (
+            <input
+              type="text"
+              value={field.text}
+              onChange={(e) => update(field.id, { text: e.target.value })}
+              className={`flex-1 ${INPUT_CLASS}`}
+              placeholder="значение"
+              aria-label="Значение"
+            />
+          )}
           <button
             type="button"
-            onClick={() => handleRemove(key)}
+            onClick={() => onChange(fields.filter((f) => f.id !== field.id))}
             className="text-zinc-400 hover:text-red-500 text-xs px-1"
             aria-label="Удалить"
           >
@@ -65,7 +81,7 @@ export function ConfigEditor({ config, onChange }: Props) {
       ))}
       <button
         type="button"
-        onClick={handleAddKey}
+        onClick={() => onChange([...fields, newField()])}
         className="mt-1 text-xs text-blue-600 hover:underline"
       >
         + Добавить параметр

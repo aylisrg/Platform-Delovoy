@@ -40,6 +40,11 @@ describe("DirectClient", () => {
     });
   });
 
+  it("«--» вместо показателя — ноль, а не NaN", async () => {
+    mockFetch.mockResolvedValueOnce({ status: 200, text: async () => "h\n1\tA\tACCEPTED\t10\t0\t0.00\t0.00\t--" });
+    expect((await client.getCampaignStats("2026-04-01", "2026-04-15"))[0]).toMatchObject({ ctr: 0, cost: 0, avgCpc: 0 });
+  });
+
   it("retries on HTTP 201/202", async () => {
     mockFetch
       .mockResolvedValueOnce({

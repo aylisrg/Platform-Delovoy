@@ -6,6 +6,7 @@ import { MobileTopBar } from "@/components/admin/mobile-top-bar";
 import { VersionFooter } from "@/components/admin/version-footer";
 import { FeedbackButton } from "@/components/public/feedback-button";
 import { AdminHelperWrapper } from "@/components/admin/admin-helper-wrapper";
+import { AdminLiveProvider } from "@/components/admin/live-provider";
 import { AdminThemeProvider } from "@/components/admin/theme-provider";
 import { SessionWatcher } from "@/components/admin/session-watcher";
 
@@ -30,14 +31,16 @@ export default function AdminLayout({
 }) {
   return (
     <AdminThemeProvider>
-      <Sidebar />
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <MobileTopBar />
-        <main data-admin-scroll className="min-w-0 flex-1 overflow-auto bg-zinc-50 flex flex-col">
-          <AdminScrollRestoration /><div className="flex-1">{children}</div>
-          <VersionFooter />
-        </main>
-      </div>
+      <AdminLiveProvider>
+        <Sidebar />
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          <MobileTopBar />
+          <main data-admin-scroll className="min-w-0 flex-1 overflow-auto bg-zinc-50 flex flex-col">
+            <AdminScrollRestoration /><div className="flex-1">{children}</div>
+            <VersionFooter />
+          </main>
+        </div>
+      </AdminLiveProvider>
       <div data-admin-print-chrome>
         <FeedbackButton />
         <AdminHelperWrapper />

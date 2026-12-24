@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { TelegramSettings } from "@/components/admin/telegram/telegram-settings";
 import { NotificationFlowMap } from "@/components/admin/notifications/NotificationFlowMap";
 import { NotificationChannelTests } from "@/components/admin/notifications/NotificationChannelTests";
+import { requireAdminSectionPage } from "@/lib/require-admin-section-page";
 import { getRecentEvents, getEventStats } from "@/modules/monitoring/service";
 import { notificationsHealth } from "@/modules/notifications/health";
 import type { EventLevel } from "@prisma/client";
@@ -19,6 +20,8 @@ const levelVariant: Record<EventLevel, "success" | "warning" | "danger" | "info"
 };
 
 export default async function MonitoringPage() {
+  await requireAdminSectionPage("monitoring");
+
   let stats = { last24h: 0, lastHour: 0, criticalCount: 0 };
   let events: Awaited<ReturnType<typeof getRecentEvents>>["events"] = [];
   let tgHealth: Awaited<ReturnType<typeof notificationsHealth>> | null = null;

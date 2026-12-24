@@ -1,12 +1,16 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { Prisma } from "@prisma/client";
 
-vi.mock("@/lib/db", () => ({
-  prisma: {
+vi.mock("@/lib/db", () => {
+  const prisma = {
+    $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(prisma)),
+    $executeRaw: vi.fn(),
+    user: {
+      findUnique: vi.fn(),
+    },
     avitoMessage: {
       create: vi.fn(),
       findUnique: vi.fn(),
-      findFirst: vi.fn(),
+      findMany: vi.fn(),
       update: vi.fn(),
     },
     avitoItem: {
@@ -29,7 +33,7 @@ vi.mock("@/lib/db", () => ({
     },
     taskCategory: {
       findUnique: vi.fn(),
-      create: vi.fn(),
+      createMany: vi.fn(),
     },
     taskComment: {
       create: vi.fn(),
@@ -40,8 +44,9 @@ vi.mock("@/lib/db", () => ({
     taskAssignee: {
       create: vi.fn(),
     },
-  },
-}));
+  };
+  return { prisma };
+});
 
 const { routeInboundMessage, AVITO_LEAD_REOPEN_WINDOW_DAYS } = await import(
   "../lead-routing"
@@ -53,7 +58,8 @@ type MockFn = ReturnType<typeof vi.fn>;
 const m = {
   avitoMessageCreate: prisma.avitoMessage.create as unknown as MockFn,
   avitoMessageFindUnique: prisma.avitoMessage.findUnique as unknown as MockFn,
-  avitoMessageFindFirst: prisma.avitoMessage.findFirst as unknown as MockFn,
+  avitoMessageFindMany: prisma.avitoMessage.findMany as unknown as MockFn,
+  userFindUnique: prisma.user.findUnique as unknown as MockFn,
   avitoMessageUpdate: prisma.avitoMessage.update as unknown as MockFn,
   avitoItemFindUnique: prisma.avitoItem.findUnique as unknown as MockFn,
   taskFindUnique: prisma.task.findUnique as unknown as MockFn,
@@ -66,7 +72,7 @@ const m = {
   taskBoardFindFirst: prisma.taskBoard.findFirst as unknown as MockFn,
   taskBoardCreate: prisma.taskBoard.create as unknown as MockFn,
   taskCategoryFindUnique: prisma.taskCategory.findUnique as unknown as MockFn,
-  taskCategoryCreate: prisma.taskCategory.create as unknown as MockFn,
+  taskCategoryCreateMany: prisma.taskCategory.createMany as unknown as MockFn,
   taskCommentCreate: prisma.taskComment.create as unknown as MockFn,
   taskEventCreate: prisma.taskEvent.create as unknown as MockFn,
   taskAssigneeCreate: prisma.taskAssignee.create as unknown as MockFn,
@@ -84,6 +90,8 @@ beforeEach(() => {
   m.taskEventCreate.mockResolvedValue({ id: "event-id" });
   m.taskAssigneeCreate.mockResolvedValue({ id: "assignee-id" });
   m.avitoMessageUpdate.mockResolvedValue({ id: "msg-row" });
+  m.avitoMessageFindMany.mockResolvedValue([]);
+  m.taskFindFirst.mockResolvedValue(null);
   m.taskUpdate.mockImplementation(async ({ where, data }: { where: { id: string }; data: unknown }) => ({
     id: where.id,
     ...(data as Record<string, unknown>),
@@ -114,10 +122,8 @@ describe("routeInboundMessage — branch 1: open task exists", () => {
       title: "Беседка №1",
       url: "https://avito.ru/x",
     });
-    // Step "find open" — return a message linking to an open task.
-    m.avitoMessageFindFirst
-      .mockResolvedValueOnce({ taskId: "task-open" }); // findOpenTaskByChatId
-    m.taskFindUnique.mockResolvedValueOnce({
+    m.avitoMessageFindMany.mockResolvedValueOnce([{ taskId: "task-open" }]);
+    m.taskFindFirst.mockResolvedValueOnce({
       id: "task-open",
       publicId: "TASK-OPENX",
       boardId: "board-1",
@@ -137,6 +143,13 @@ describe("routeInboundMessage — branch 1: open task exists", () => {
     expect(m.taskCommentCreate).toHaveBeenCalledOnce();
     expect(m.taskCreate).not.toHaveBeenCalled();
     expect(m.taskUpdate).toHaveBeenCalled(); // for touchTaskMetadata
+    expect(m.avitoMessageUpdate).toHaveBeenLastCalledWith({
+      where: { id: "row-1" },
+      data: { taskId: "task-open", taskCommentId: "comment-id" },
+    });
+    // Связи task у AvitoMessage в схеме нет: настоящий Prisma такой запрос отвергает.
+    expect(m.avitoMessageFindMany.mock.calls[0][0].where).toEqual({ avitoChatId: "chat-1", taskId: { not: null } });
+    expect(m.taskFindFirst.mock.calls[0][0].where).toEqual({ id: { in: ["task-open"] }, deletedAt: null, closedAt: null });
   });
 });
 
@@ -149,11 +162,8 @@ describe("routeInboundMessage — branch 2: closed task within reopen window", (
       title: "Беседка №1",
       url: null,
     });
-    // No open task found.
-    m.avitoMessageFindFirst
-      .mockResolvedValueOnce(null) // findOpenTaskByChatId
-      .mockResolvedValueOnce({ taskId: "task-closed" }); // findRecentlyClosed
-    m.taskFindUnique.mockResolvedValueOnce({
+    m.avitoMessageFindMany.mockResolvedValueOnce([{ taskId: "task-closed" }]);
+    m.taskFindFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({
       id: "task-closed",
       boardId: "board-1",
       columnId: "col-old",
@@ -184,9 +194,6 @@ describe("routeInboundMessage — branch 3: no related task, create new", () => 
       title: "Беседка №1",
       url: "https://avito.ru/x",
     });
-    m.avitoMessageFindFirst
-      .mockResolvedValueOnce(null) // findOpenTaskByChatId
-      .mockResolvedValueOnce(null); // findRecentlyClosed
     m.taskCategoryFindUnique.mockResolvedValueOnce({
       id: "cat-gazebos",
       slug: "avito-lead-gazebos",
@@ -228,9 +235,6 @@ describe("routeInboundMessage — branch 3: no related task, create new", () => 
       title: "Объявление",
       url: null,
     });
-    m.avitoMessageFindFirst
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(null);
     m.taskCategoryFindUnique.mockResolvedValueOnce({
       id: "cat-un",
       slug: "avito-lead-unassigned",
@@ -260,13 +264,24 @@ describe("routeInboundMessage — branch 3: no related task, create new", () => 
   });
 });
 
+describe("routeInboundMessage — первая заявка модуля", () => {
+  it("заводит категорию без риска оборвать транзакцию конфликтом", async () => {
+    m.avitoMessageCreate.mockResolvedValueOnce({ id: "row-1" });
+    m.taskCategoryFindUnique.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      id: "cat", slug: "avito-lead-unassigned", defaultBoardId: null, priorityHint: "HIGH", defaultResponsibleUserId: null,
+    });
+    m.taskBoardFindFirst.mockResolvedValueOnce({ id: "board" });
+    m.taskColumnFindFirst.mockResolvedValueOnce({ id: "col" });
+    m.taskCreate.mockResolvedValueOnce({ id: "task-new", publicId: "TASK-NEW" });
+
+    expect((await routeInboundMessage(baseInput)).created).toBe(true);
+    expect(m.taskCategoryCreateMany).toHaveBeenCalledWith(expect.objectContaining({ skipDuplicates: true }));
+    expect(m.taskCreate.mock.calls[0][0].data.categoryId).toBe("cat");
+  });
+});
+
 describe("routeInboundMessage — idempotency", () => {
-  it("on UNIQUE conflict (P2002) returns idempotent without side effects", async () => {
-    const conflictErr = new Prisma.PrismaClientKnownRequestError(
-      "Unique constraint failed",
-      { code: "P2002", clientVersion: "test" }
-    );
-    m.avitoMessageCreate.mockRejectedValueOnce(conflictErr);
+  it("repeated webhook returns idempotent without side effects", async () => {
     m.avitoMessageFindUnique.mockResolvedValueOnce({
       taskId: "task-existing",
       avitoItem: { moduleSlug: "gazebos" },
@@ -284,8 +299,31 @@ describe("routeInboundMessage — idempotency", () => {
     expect(result.idempotent).toBe(true);
     expect(result.task.id).toBe("task-existing");
     expect(result.moduleSlug).toBe("gazebos");
+    expect(m.avitoMessageCreate).not.toHaveBeenCalled();
     expect(m.taskCreate).not.toHaveBeenCalled();
     expect(m.taskCommentCreate).not.toHaveBeenCalled();
     expect(m.taskEventCreate).not.toHaveBeenCalled();
+  });
+
+  it("сообщение без задачи доводит до новой задачи, а не отдаёт чужую последнюю", async () => {
+    m.avitoMessageFindUnique.mockResolvedValueOnce({ id: "row-old", taskId: null, avitoItem: null });
+    m.taskCategoryFindUnique.mockResolvedValueOnce({
+      id: "cat", slug: "avito-lead-unassigned", defaultBoardId: null, priorityHint: "HIGH", defaultResponsibleUserId: "gone",
+    });
+    m.userFindUnique.mockResolvedValueOnce(null);
+    m.taskBoardFindFirst.mockResolvedValueOnce({ id: "board" });
+    m.taskColumnFindFirst.mockResolvedValueOnce({ id: "col" });
+    m.taskCreate.mockResolvedValueOnce({ id: "task-new", publicId: "TASK-NEW" });
+
+    const result = await routeInboundMessage(baseInput);
+
+    expect(result).toMatchObject({ idempotent: false, created: true, task: { id: "task-new" } });
+    expect(m.avitoMessageCreate).not.toHaveBeenCalled();
+    expect(m.avitoMessageUpdate).toHaveBeenLastCalledWith({
+      where: { id: "row-old" },
+      data: { taskId: "task-new", taskCommentId: "comment-id" },
+    });
+    // Ответственного уже удалили — задача всё равно заведена.
+    expect(m.taskAssigneeCreate).not.toHaveBeenCalled();
   });
 });

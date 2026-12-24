@@ -78,18 +78,48 @@ type TaskAvitoMetadata = {
 };
 
 /**
- * Idempotent entry point. Safe to call concurrently — UNIQUE on
- * `AvitoMessage.avitoMessageId` guarantees exactly-once side effects.
+ * Idempotent entry point. Всё — в одной транзакции под блокировкой чата: сбой
+ * посередине не оставляет сообщение без задачи, а два первых сообщения подряд
+ * не заводят две задачи.
  */
 export async function routeInboundMessage(
   input: RouteInboundInput
 ): Promise<RouteInboundResult> {
-  // Step 1 — idempotency. Use create+catch instead of findFirst+create to be
-  // race-safe under concurrent webhooks.
-  let alreadyKnown = false;
-  let avitoMessageRowId: string | null = null;
-  try {
-    const created = await prisma.avitoMessage.create({
+  return prisma.$transaction((tx) => routeInTransaction(tx, input), { timeout: 15_000 });
+}
+
+async function routeInTransaction(
+  tx: Prisma.TransactionClient,
+  input: RouteInboundInput
+): Promise<RouteInboundResult> {
+  await tx.$executeRaw(
+    Prisma.sql`SELECT pg_advisory_xact_lock(hashtext(${`avito-chat:${input.avitoChatId}`})::bigint)`
+  );
+
+  // Step 1 — idempotency.
+  const existing = await tx.avitoMessage.findUnique({
+    where: { avitoMessageId: input.avitoMessageId },
+    select: { id: true, taskId: true, avitoItem: { select: { moduleSlug: true } } },
+  });
+  const existingTask = existing?.taskId
+    ? await tx.task.findUnique({ where: { id: existing.taskId } })
+    : null;
+  if (existingTask) {
+    return {
+      task: existingTask,
+      comment: null,
+      reopened: false,
+      created: false,
+      autoReplyEligible: false,
+      moduleSlug: existing?.avitoItem?.moduleSlug ?? null,
+      idempotent: true,
+    };
+  }
+
+  // Сообщение без задачи осталось от прежнего сбоя — доводим его до задачи.
+  const { id: avitoMessageRowId } =
+    existing ??
+    (await tx.avitoMessage.create({
       data: {
         avitoMessageId: input.avitoMessageId,
         avitoChatId: input.avitoChatId,
@@ -102,52 +132,11 @@ export async function routeInboundMessage(
         rawPayload: (input.rawPayload as Prisma.InputJsonValue) ?? Prisma.DbNull,
       },
       select: { id: true },
-    });
-    avitoMessageRowId = created.id;
-  } catch (err) {
-    if (
-      err instanceof Prisma.PrismaClientKnownRequestError &&
-      err.code === "P2002"
-    ) {
-      alreadyKnown = true;
-    } else {
-      throw err;
-    }
-  }
-
-  if (alreadyKnown) {
-    // Find linked task for the response. We don't repeat side effects.
-    const existingMsg = await prisma.avitoMessage.findUnique({
-      where: { avitoMessageId: input.avitoMessageId },
-      select: { taskId: true, avitoItem: { select: { moduleSlug: true } } },
-    });
-    let task: Task | null = null;
-    if (existingMsg?.taskId) {
-      task = await prisma.task.findUnique({ where: { id: existingMsg.taskId } });
-    }
-    if (!task) {
-      // No linked task — race with sibling webhook completing concurrently.
-      // Treat as idempotent fall-through.
-      const placeholder = await prisma.task.findFirst({ orderBy: { createdAt: "desc" } });
-      if (!placeholder) {
-        throw new Error("avito.routeInbound: idempotent path but no Task exists");
-      }
-      task = placeholder;
-    }
-    return {
-      task,
-      comment: null,
-      reopened: false,
-      created: false,
-      autoReplyEligible: false,
-      moduleSlug: existingMsg?.avitoItem?.moduleSlug ?? null,
-      idempotent: true,
-    };
-  }
+    }));
 
   // Step 2 — resolve AvitoItem (FK + module routing).
   const avitoItem = input.avitoItemId
-    ? await prisma.avitoItem.findUnique({
+    ? await tx.avitoItem.findUnique({
         where: { avitoItemId: input.avitoItemId },
         select: { id: true, moduleSlug: true, title: true, url: true },
       })
@@ -155,24 +144,23 @@ export async function routeInboundMessage(
   const moduleSlug = avitoItem?.moduleSlug ?? null;
 
   // Update AvitoMessage with the resolved AvitoItem FK if available.
-  if (avitoMessageRowId && avitoItem) {
-    await prisma.avitoMessage.update({
+  if (avitoItem) {
+    await tx.avitoMessage.update({
       where: { id: avitoMessageRowId },
       data: { avitoItemId: avitoItem.id },
     });
   }
 
   // Step 3 — locate target Task (open, recently-closed, or new).
-  const openTask = await findOpenTaskByChatId(input.avitoChatId);
+  const taskIds = await chatTaskIds(tx, input.avitoChatId);
+  const openTask = await findOpenTask(tx, taskIds);
   if (openTask) {
-    const comment = await appendInboundComment(openTask.id, input);
-    await touchTaskMetadata(openTask, input);
-    if (avitoMessageRowId) {
-      await prisma.avitoMessage.update({
-        where: { id: avitoMessageRowId },
-        data: { taskId: openTask.id, taskCommentId: comment.id },
-      });
-    }
+    const comment = await appendInboundComment(tx, openTask.id, input);
+    await touchTaskMetadata(tx, openTask, input);
+    await tx.avitoMessage.update({
+      where: { id: avitoMessageRowId },
+      data: { taskId: openTask.id, taskCommentId: comment.id },
+    });
     return {
       task: openTask,
       comment,
@@ -184,16 +172,14 @@ export async function routeInboundMessage(
     };
   }
 
-  const recentlyClosed = await findRecentlyClosedTaskByChatId(input.avitoChatId);
+  const recentlyClosed = await findRecentlyClosedTask(tx, taskIds);
   if (recentlyClosed) {
-    const reopened = await reopenTask(recentlyClosed, input);
-    const comment = await appendInboundComment(reopened.id, input);
-    if (avitoMessageRowId) {
-      await prisma.avitoMessage.update({
-        where: { id: avitoMessageRowId },
-        data: { taskId: reopened.id, taskCommentId: comment.id },
-      });
-    }
+    const reopened = await reopenTask(tx, recentlyClosed, input);
+    const comment = await appendInboundComment(tx, reopened.id, input);
+    await tx.avitoMessage.update({
+      where: { id: avitoMessageRowId },
+      data: { taskId: reopened.id, taskCommentId: comment.id },
+    });
     return {
       task: reopened,
       comment,
@@ -205,14 +191,12 @@ export async function routeInboundMessage(
     };
   }
 
-  const fresh = await createNewLeadTask(input, avitoItem, moduleSlug);
-  const comment = await appendInboundComment(fresh.id, input);
-  if (avitoMessageRowId) {
-    await prisma.avitoMessage.update({
-      where: { id: avitoMessageRowId },
-      data: { taskId: fresh.id, taskCommentId: comment.id },
-    });
-  }
+  const fresh = await createNewLeadTask(tx, input, avitoItem, moduleSlug);
+  const comment = await appendInboundComment(tx, fresh.id, input);
+  await tx.avitoMessage.update({
+    where: { id: avitoMessageRowId },
+    data: { taskId: fresh.id, taskCommentId: comment.id },
+  });
   return {
     task: fresh,
     comment,
@@ -228,57 +212,50 @@ export async function routeInboundMessage(
 // Helpers
 // ---------------------------------------------------------------------------
 
-async function findOpenTaskByChatId(avitoChatId: string): Promise<Task | null> {
-  // Prisma JSON path filter — JSONB equals on metadata.avitoChatId in
-  // task.externalContact OR through the AvitoMessage table.
-  // We rely on AvitoMessage which always carries chatId; pick most recently
-  // touched open task from messages of this chat.
-  const msg = await prisma.avitoMessage.findFirst({
-    where: {
-      avitoChatId,
-      taskId: { not: null },
-      task: { deletedAt: null, closedAt: null },
-    },
-    orderBy: { receivedAt: "desc" },
+/** Задачи этого чата. У AvitoMessage нет связи с Task — только колонка taskId. */
+async function chatTaskIds(tx: Prisma.TransactionClient, avitoChatId: string): Promise<string[]> {
+  const rows = await tx.avitoMessage.findMany({
+    where: { avitoChatId, taskId: { not: null } },
+    distinct: ["taskId"],
     select: { taskId: true },
   });
-  if (!msg?.taskId) return null;
-  return prisma.task.findUnique({ where: { id: msg.taskId } });
+  return rows.flatMap((row) => row.taskId ?? []);
 }
 
-async function findRecentlyClosedTaskByChatId(
-  avitoChatId: string
+async function findOpenTask(tx: Prisma.TransactionClient, taskIds: string[]): Promise<Task | null> {
+  return tx.task.findFirst({
+    where: { id: { in: taskIds }, deletedAt: null, closedAt: null },
+    orderBy: { createdAt: "desc" },
+  });
+}
+
+async function findRecentlyClosedTask(
+  tx: Prisma.TransactionClient,
+  taskIds: string[]
 ): Promise<Task | null> {
   const cutoff = new Date(
     Date.now() - AVITO_LEAD_REOPEN_WINDOW_DAYS * 24 * 60 * 60 * 1000
   );
-  const msg = await prisma.avitoMessage.findFirst({
-    where: {
-      avitoChatId,
-      taskId: { not: null },
-      task: { deletedAt: null, closedAt: { not: null, gte: cutoff } },
-    },
-    orderBy: { receivedAt: "desc" },
-    select: { taskId: true },
+  return tx.task.findFirst({
+    where: { id: { in: taskIds }, deletedAt: null, closedAt: { gte: cutoff } },
+    orderBy: { closedAt: "desc" },
   });
-  if (!msg?.taskId) return null;
-  return prisma.task.findUnique({ where: { id: msg.taskId } });
 }
 
-async function reopenTask(task: Task, input: RouteInboundInput): Promise<Task> {
-  const firstColumn = await prisma.taskColumn.findFirst({
+async function reopenTask(tx: Prisma.TransactionClient, task: Task, input: RouteInboundInput): Promise<Task> {
+  const firstColumn = await tx.taskColumn.findFirst({
     where: { boardId: task.boardId },
     orderBy: { sortOrder: "asc" },
     select: { id: true },
   });
-  const updated = await prisma.task.update({
+  const updated = await tx.task.update({
     where: { id: task.id },
     data: {
       closedAt: null,
       columnId: firstColumn?.id ?? task.columnId,
     },
   });
-  await prisma.taskEvent.create({
+  await tx.taskEvent.create({
     data: {
       taskId: task.id,
       kind: "STATUS_CHANGED",
@@ -288,11 +265,12 @@ async function reopenTask(task: Task, input: RouteInboundInput): Promise<Task> {
       },
     },
   });
-  await touchTaskMetadata(updated, input);
+  await touchTaskMetadata(tx, updated, input);
   return updated;
 }
 
 async function appendInboundComment(
+  tx: Prisma.TransactionClient,
   taskId: string,
   input: RouteInboundInput
 ): Promise<TaskComment> {
@@ -300,7 +278,7 @@ async function appendInboundComment(
     avitoUserId: input.authorAvitoUserId,
     name: input.authorName ?? null,
   };
-  const comment = await prisma.taskComment.create({
+  const comment = await tx.taskComment.create({
     data: {
       taskId,
       body: input.body,
@@ -309,7 +287,7 @@ async function appendInboundComment(
       externalAuthor: externalAuthor as Prisma.InputJsonValue,
     },
   });
-  await prisma.taskEvent.create({
+  await tx.taskEvent.create({
     data: {
       taskId,
       kind: "COMMENT_ADDED",
@@ -324,7 +302,7 @@ async function appendInboundComment(
   return comment;
 }
 
-async function touchTaskMetadata(task: Task, input: RouteInboundInput): Promise<void> {
+async function touchTaskMetadata(tx: Prisma.TransactionClient, task: Task, input: RouteInboundInput): Promise<void> {
   // We can't strictly read existing metadata as a typed object; treat
   // externalContact as opaque JSON and just update lastInboundAt. The Task
   // metadata convention (Avito) is documented in src/lib/avito/types.ts.
@@ -334,20 +312,21 @@ async function touchTaskMetadata(task: Task, input: RouteInboundInput): Promise<
     merged = { ...(ec as Record<string, unknown>) };
   }
   merged.lastInboundAt = input.receivedAt.toISOString();
-  await prisma.task.update({
+  await tx.task.update({
     where: { id: task.id },
     data: { externalContact: merged as Prisma.InputJsonValue },
   });
 }
 
 async function createNewLeadTask(
+  tx: Prisma.TransactionClient,
   input: RouteInboundInput,
   avitoItem: { id: string; title: string; url: string | null } | null,
   moduleSlug: string | null
 ): Promise<Task> {
-  const category = await ensureLeadCategory(moduleSlug);
-  const boardId = await resolveBoardId(moduleSlug, category);
-  const columnId = await resolveFirstColumnId(boardId);
+  const category = await ensureLeadCategory(tx, moduleSlug);
+  const boardId = await resolveBoardId(tx, moduleSlug, category);
+  const columnId = await resolveFirstColumnId(tx, boardId);
 
   const title = buildTitle(avitoItem, input);
   const description = buildDescription(avitoItem, input);
@@ -363,37 +342,27 @@ async function createNewLeadTask(
     lastInboundAt: input.receivedAt.toISOString(),
   } satisfies Record<string, unknown> & TaskAvitoMetadata;
 
-  let task: Task | null = null;
+  // Свободный номер ищем заранее: конфликт UNIQUE оборвал бы всю транзакцию.
+  let publicId = generatePublicId();
   for (let attempt = 0; attempt < 5; attempt++) {
-    const publicId = generatePublicId();
-    try {
-      task = await prisma.task.create({
-        data: {
-          publicId,
-          boardId,
-          columnId,
-          categoryId: category?.id ?? null,
-          title: title.slice(0, 200),
-          description,
-          priority: category?.priorityHint ?? "HIGH",
-          source: "API",
-          externalContact: externalContact as Prisma.InputJsonValue,
-        },
-      });
-      break;
-    } catch (err) {
-      if (
-        err instanceof Prisma.PrismaClientKnownRequestError &&
-        err.code === "P2002"
-      ) {
-        continue;
-      }
-      throw err;
-    }
+    if (!(await tx.task.findUnique({ where: { publicId }, select: { id: true } }))) break;
+    publicId = generatePublicId();
   }
-  if (!task) throw new Error("avito.createNewLeadTask: failed to allocate publicId");
+  const task = await tx.task.create({
+    data: {
+      publicId,
+      boardId,
+      columnId,
+      categoryId: category?.id ?? null,
+      title: title.slice(0, 200),
+      description,
+      priority: category?.priorityHint ?? "HIGH",
+      source: "API",
+      externalContact: externalContact as Prisma.InputJsonValue,
+    },
+  });
 
-  await prisma.taskEvent.create({
+  await tx.taskEvent.create({
     data: {
       taskId: task.id,
       kind: "CREATED",
@@ -406,19 +375,15 @@ async function createNewLeadTask(
     },
   });
 
-  // Auto-assign default responsible from the category, if configured.
-  if (category?.defaultResponsibleUserId) {
-    await prisma.taskAssignee
-      .create({
-        data: {
-          taskId: task.id,
-          userId: category.defaultResponsibleUserId,
-          role: "RESPONSIBLE",
-        },
-      })
-      .catch(() => {
-        // ignore unique-conflict (e.g. retry path)
-      });
+  // Auto-assign default responsible from the category, if configured. Ссылка в
+  // категории не FK: сотрудника могли удалить.
+  const responsible = category?.defaultResponsibleUserId
+    ? await tx.user.findUnique({ where: { id: category.defaultResponsibleUserId }, select: { id: true } })
+    : null;
+  if (responsible) {
+    await tx.taskAssignee.create({
+      data: { taskId: task.id, userId: responsible.id, role: "RESPONSIBLE" },
+    });
   }
 
   return task;
@@ -447,33 +412,33 @@ function buildDescription(
 }
 
 async function ensureLeadCategory(
+  tx: Prisma.TransactionClient,
   moduleSlug: string | null
 ): Promise<TaskCategory | null> {
   const slug = moduleSlug
     ? CATEGORY_SLUG_BY_MODULE[moduleSlug] ?? UNASSIGNED_CATEGORY_SLUG
     : UNASSIGNED_CATEGORY_SLUG;
 
-  const existing = await prisma.taskCategory.findUnique({ where: { slug } });
+  const existing = await tx.taskCategory.findUnique({ where: { slug } });
   if (existing) return existing;
 
   const name = CATEGORY_NAME_BY_SLUG[slug] ?? "Авито лид";
-  return prisma.taskCategory.create({
-    data: {
-      slug,
-      name,
-      color: "#10B981",
-      priorityHint: "HIGH",
-      keywords: [],
-    },
+  // Первую заявку модуля могут одновременно прислать два чата, а конфликт UNIQUE
+  // оборвал бы транзакцию.
+  await tx.taskCategory.createMany({
+    data: [{ slug, name, color: "#10B981", priorityHint: "HIGH", keywords: [] }],
+    skipDuplicates: true,
   });
+  return tx.taskCategory.findUnique({ where: { slug } });
 }
 
 async function resolveBoardId(
+  tx: Prisma.TransactionClient,
   moduleSlug: string | null,
   category: TaskCategory | null
 ): Promise<string> {
   if (category?.defaultBoardId) {
-    const board = await prisma.taskBoard.findUnique({
+    const board = await tx.taskBoard.findUnique({
       where: { id: category.defaultBoardId },
       select: { id: true, isArchived: true },
     });
@@ -482,14 +447,14 @@ async function resolveBoardId(
 
   const targetSlug = moduleSlug ? TASK_BOARD_BY_MODULE[moduleSlug] : null;
   if (targetSlug) {
-    const board = await prisma.taskBoard.findUnique({
+    const board = await tx.taskBoard.findUnique({
       where: { slug: targetSlug },
       select: { id: true, isArchived: true },
     });
     if (board && !board.isArchived) return board.id;
   }
 
-  const def = await prisma.taskBoard.findFirst({
+  const def = await tx.taskBoard.findFirst({
     where: { OR: [{ slug: DEFAULT_BOARD_SLUG }, { isDefault: true }], isArchived: false },
     orderBy: { sortOrder: "asc" },
     select: { id: true },
@@ -497,7 +462,7 @@ async function resolveBoardId(
   if (def) return def.id;
 
   // Last resort — create a default board so the system works on a fresh DB.
-  const created = await prisma.taskBoard.create({
+  const created = await tx.taskBoard.create({
     data: {
       slug: DEFAULT_BOARD_SLUG,
       name: "Основная доска",
@@ -505,21 +470,21 @@ async function resolveBoardId(
       sortOrder: 0,
     },
   });
-  await prisma.taskColumn.create({
+  await tx.taskColumn.create({
     data: { boardId: created.id, name: "Новые", color: "#9CA3AF", sortOrder: 0 },
   });
   return created.id;
 }
 
-async function resolveFirstColumnId(boardId: string): Promise<string> {
-  const col = await prisma.taskColumn.findFirst({
+async function resolveFirstColumnId(tx: Prisma.TransactionClient, boardId: string): Promise<string> {
+  const col = await tx.taskColumn.findFirst({
     where: { boardId },
     orderBy: { sortOrder: "asc" },
     select: { id: true },
   });
   if (col) return col.id;
   // Auto-bootstrap a "Новые" column for the board.
-  const created = await prisma.taskColumn.create({
+  const created = await tx.taskColumn.create({
     data: { boardId, name: "Новые", color: "#9CA3AF", sortOrder: 0 },
   });
   return created.id;
