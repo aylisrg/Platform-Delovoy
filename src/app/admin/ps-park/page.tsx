@@ -14,6 +14,7 @@ import { ShiftPanel } from "@/components/admin/ps-park/shift-panel";
 import { ActiveSessionsPanel } from "@/components/admin/ps-park/active-sessions-panel";
 import { getTimeline, getActiveSessions } from "@/modules/ps-park/service";
 import { getBookingPaymentSummaries } from "@/modules/payments/service";
+import { requireAdminSectionPage } from "@/lib/require-admin-section-page";
 import { formatDate as formatDateUnified, formatTime as formatTimeUnified, toISODate } from "@/lib/format";
 import { CallButton } from "@/components/admin/telephony/call-button";
 import { RecentBookingsTable, type RecentBooking } from "@/components/admin/ps-park/recent-bookings-table";
@@ -56,7 +57,28 @@ function getClientDisplay(b: {
   return { name, phone };
 }
 
+/**
+ * Только поля, которые рисует очередь: строка уходит в клиентские компоненты,
+ * и полная запись вынесла бы в HTML хеш гостевого токена и IP акцепта оферты.
+ */
+const PENDING_BOOKING_SELECT = {
+  id: true,
+  date: true,
+  startTime: true,
+  endTime: true,
+  status: true,
+  clientName: true,
+  clientPhone: true,
+  resourceId: true,
+  metadata: true,
+  cashAmount: true,
+  cardAmount: true,
+  user: { select: { name: true, email: true, phone: true } },
+} as const;
+
 export default async function PSParkManagerPage() {
+  await requireAdminSectionPage("ps-park");
+
   const todayStr = toISODate(new Date());
   const today = new Date(todayStr);
 
@@ -71,6 +93,7 @@ export default async function PSParkManagerPage() {
   ] = await Promise.all([
     prisma.resource.findMany({
       where: { moduleSlug: "ps-park" },
+      select: { id: true, name: true, capacity: true, pricePerHour: true, isActive: true, deletedAt: true },
       orderBy: { name: "asc" },
     }),
     getTimeline(todayStr),
@@ -84,7 +107,7 @@ export default async function PSParkManagerPage() {
         // Публичные брони с акцептом ждут ЮKassa, остальные — сотрудника.
         acceptedOfferAt: null,
       },
-      include: { user: { select: { name: true, email: true, phone: true } } },
+      select: PENDING_BOOKING_SELECT,
       orderBy: [{ date: "asc" }, { startTime: "asc" }],
       take: 20,
     }),
@@ -112,7 +135,16 @@ export default async function PSParkManagerPage() {
     recentCompleted.map((b) => b.id)
   );
 
+  const pendingRows = pendingBookings.map((b) => ({
+    ...b,
+    // Prisma Decimal — экземпляр класса, в клиентский компонент уходит строкой.
+    cashAmount: b.cashAmount?.toString() ?? null,
+    cardAmount: b.cardAmount?.toString() ?? null,
+  }));
+
+  // Удалённые столы нужны только ради названия в истории броней.
   const resourceMap = new Map(resources.map((r) => [r.id, r.name]));
+  const tables = resources.filter((r) => r.deletedAt === null);
 
   return (
     <>
@@ -123,9 +155,9 @@ export default async function PSParkManagerPage() {
         <div className="grid grid-cols-1 gap-6 sm:grid-cols-3 mb-6">
           <StatusWidget
             title="Столы"
-            value={resources.length}
+            value={tables.length}
             status="info"
-            description={`${resources.filter((r) => r.isActive).length} активных`}
+            description={`${tables.filter((r) => r.isActive).length} активных`}
           />
           <StatusWidget
             title="Бронирования сегодня"
@@ -178,14 +210,14 @@ export default async function PSParkManagerPage() {
             <CardContent>
               <div className="hidden lg:block">
                 <BookingTable
-                  bookings={pendingBookings}
+                  bookings={pendingRows}
                   resourceMap={resourceMap}
                   showAddItems
                 />
               </div>
               <div className="lg:hidden">
                 <BookingListMobile
-                  bookings={pendingBookings}
+                  bookings={pendingRows}
                   resourceMap={resourceMap}
                   showAddItems
                   emphasizePending
@@ -198,7 +230,7 @@ export default async function PSParkManagerPage() {
         {/* Resources (collapsible) */}
         <details className="mb-6">
           <summary className="cursor-pointer text-sm font-semibold text-zinc-700 hover:text-zinc-900 mb-3 min-h-[44px] flex items-center">
-            Управление столами ({resources.length})
+            Управление столами ({tables.length})
           </summary>
           <Card>
             <CardContent className="overflow-x-auto">
@@ -213,7 +245,7 @@ export default async function PSParkManagerPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {resources.map((r) => (
+                  {tables.map((r) => (
                     <tr key={r.id} className="border-b border-zinc-50">
                       <td className="py-3 text-zinc-900 font-medium">{r.name}</td>
                       <td className="py-3 text-zinc-600">{r.capacity ?? "—"} чел.</td>
@@ -224,7 +256,15 @@ export default async function PSParkManagerPage() {
                         </Badge>
                       </td>
                       <td className="py-3">
-                        <TableEditor table={{ ...r, pricePerHour: r.pricePerHour != null ? Number(r.pricePerHour) : null }} />
+                        <TableEditor
+                          table={{
+                            id: r.id,
+                            name: r.name,
+                            capacity: r.capacity,
+                            pricePerHour: r.pricePerHour != null ? Number(r.pricePerHour) : null,
+                            isActive: r.isActive,
+                          }}
+                        />
                       </td>
                     </tr>
                   ))}

@@ -50,6 +50,8 @@ export type ReconcileReport = {
   transitioned: number;
   expired: number;
   errors: number;
+  /** Возвраты с неизвестным исходом, досверенные у провайдера. */
+  refundsChecked: number;
 };
 
 export type PaymentWithRefunds = Payment & { refunds: PaymentRefund[] };
@@ -60,12 +62,15 @@ export type PublicPaymentStatus = {
   status: Payment["status"];
   confirmationUrl: string | null;
   moduleSlug: string;
-  /** Для subjectType ORDER (кафе): номер и состав заказа на экран «Оплачено». */
+  /** Предоплата брони (беседка, стол Плей Парка): жива ли бронь после оплаты. */
   reservationStatus?: string;
+  /** Для subjectType ORDER (кафе): номер и состав заказа на экран «Оплачено». */
   order: {
     orderNumber: string;
     deliveryTo: string | null;
     items: { name: string; quantity: number }[];
+    /** Заказ отменён: деньги пришли, но выдавать его не будут. */
+    cancelled?: true;
   } | null;
 };
 

@@ -63,8 +63,10 @@ function mockTx(overrides: Record<string, unknown> = {}) {
       create: vi.fn(),
     },
     subscription: {
-      findUniqueOrThrow: vi.fn(async () => ({ status: "ACTIVE" })),
+      findUniqueOrThrow: vi.fn(async () => ({ status: "ACTIVE", userId: "guest-1" })),
+      findFirst: vi.fn(async () => null),
       update: vi.fn(async () => ({ remainingHours: 0 })),
+      updateMany: vi.fn(async () => ({ count: 0 })),
     },
     user: {
       findUnique: vi.fn(async () => ({ name: "Админ", email: "admin@example.com" })),
@@ -293,8 +295,10 @@ describe("restoreBooking возвращает часы абонемента (#43
         create: vi.fn(),
       },
       subscription: {
-        findUniqueOrThrow: vi.fn(async () => ({ status: "DEPLETED" })),
+        findUniqueOrThrow: vi.fn(async () => ({ status: "DEPLETED", userId: "guest-1" })),
+        findFirst: vi.fn(async () => null),
         update: vi.fn(async () => ({ remainingHours: 3 })),
+        updateMany: vi.fn(async () => ({ count: 0 })),
       },
     });
 
@@ -305,6 +309,28 @@ describe("restoreBooking возвращает часы абонемента (#43
         data: expect.objectContaining({ status: "ACTIVE" }),
       })
     );
+  });
+
+  it("у гостя уже действует новый абонемент — понятный отказ вместо 500", async () => {
+    mp.booking.findFirst.mockResolvedValue(makeBooking({ moduleSlug: "ps-park" }));
+    const tx = mockTx({
+      subscriptionTransaction: {
+        findMany: vi.fn(async () => [{ subscriptionId: "sub-1", hoursDelta: -3 }]),
+        create: vi.fn(),
+      },
+      subscription: {
+        findUniqueOrThrow: vi.fn(async () => ({ status: "DEPLETED", userId: "guest-1" })),
+        findFirst: vi.fn(async () => ({ id: "sub-2" })),
+        update: vi.fn(),
+        updateMany: vi.fn(async () => ({ count: 0 })),
+      },
+    });
+
+    const error = await restoreBooking(psParkInput).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(BookingRestoreError);
+    expect(error).toMatchObject({ code: "ACTIVE_SUBSCRIPTION_EXISTS" });
+    expect(tx.subscription.update).not.toHaveBeenCalled();
   });
 
   it("не возвращает часы повторно, если уже возвращены (net owed = 0)", async () => {

@@ -7,6 +7,7 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 
+import { DISCOUNT_REASON_LABELS } from "../discount";
 import { getBookingHistory } from "../history";
 import { prisma } from "@/lib/db";
 
@@ -106,6 +107,70 @@ describe("getBookingHistory", () => {
 
     expect(entry.details).toContain("Скидка 10%");
     expect(entry.details).toContain("Причина: loyalty");
+  });
+
+  it("причину скидки показывает словами, а не кодом", async () => {
+    mp.auditLog.findMany.mockResolvedValue([
+      log({ action: "booking.discount_applied", metadata: { discountReason: "permanent_client" } }),
+    ]);
+
+    const [entry] = await getBookingHistory("bk-1", "gazebos");
+
+    expect(entry.details).toEqual([`Причина: ${DISCOUNT_REASON_LABELS.permanent_client}`]);
+  });
+
+  it("перенос беседки показывает прежние и новые дату и время", async () => {
+    mp.auditLog.findMany.mockResolvedValue([
+      log({
+        action: "booking.reschedule",
+        metadata: {
+          before: { date: "2026-08-13", startTime: "12:00", endTime: "16:00", resourceId: "r1" },
+          after: { date: "2026-08-14", startTime: "13:00", endTime: "17:00", resourceId: "r1" },
+        },
+      }),
+    ]);
+
+    const [entry] = await getBookingHistory("bk-1", "gazebos");
+
+    expect(entry.details).toEqual(["13-08-2026, 12:00–16:00 → 14-08-2026, 13:00–17:00"]);
+  });
+
+  it("перенос сессии Плей Парка — время в записи хранится в ISO, показываем московское", async () => {
+    mp.auditLog.findMany.mockResolvedValue([
+      log({
+        action: "booking.reschedule",
+        metadata: {
+          from: {
+            date: "2026-08-13",
+            startTime: "2026-08-13T12:00:00.000Z",
+            endTime: "2026-08-13T14:00:00.000Z",
+          },
+          to: {
+            date: "2026-08-14",
+            startTime: "2026-08-14T13:00:00.000Z",
+            endTime: "2026-08-14T15:00:00.000Z",
+          },
+        },
+      }),
+    ]);
+
+    const [entry] = await getBookingHistory("bk-1", "ps-park");
+
+    expect(entry.details).toEqual(["13-08-2026, 15:00–17:00 → 14-08-2026, 16:00–18:00"]);
+  });
+
+  it("правка контакта без переноса не выглядит переносом на то же время", async () => {
+    const slot = { date: "2026-08-13", startTime: "12:00", endTime: "16:00", resourceId: "r1" };
+    mp.auditLog.findMany.mockResolvedValue([
+      log({
+        action: "booking.reschedule",
+        metadata: { before: slot, after: slot, clientPhoneChanged: true },
+      }),
+    ]);
+
+    const [entry] = await getBookingHistory("bk-1", "gazebos");
+
+    expect(entry.details).toEqual(["Изменён телефон гостя"]);
   });
 
   it("автоматические действия подписаны «Система», а не именем крон-юзера", async () => {

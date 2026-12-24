@@ -114,3 +114,46 @@ describe("BookingActions (gazebos) — Заехал / Не пришёл (#436)",
     expect(screen.queryByText("Не пришёл")).toBeNull();
   });
 });
+
+describe("BookingActions (gazebos) — счёт и повторные клики", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn());
+    refreshMock.mockClear();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    cleanup();
+  });
+
+  it("счёт вычитает онлайн-оплату и предоплату на месте", async () => {
+    render(
+      <BookingActions
+        bookingId="booking-1"
+        currentStatus="CONFIRMED"
+        totalPrice={3000}
+        onlinePaidAmount={1000}
+        prepaidAmount={500}
+      />
+    );
+    fireEvent.click(screen.getByText("Завершить"));
+    await screen.findByText("Завершение брони беседки");
+
+    const [cash] = screen.getAllByRole("spinbutton") as HTMLInputElement[];
+    expect(cash.value).toBe("1500");
+  });
+
+  it("пока запрос в пути, быстрые кнопки заблокированы", async () => {
+    let respond!: (r: Response) => void;
+    vi.mocked(fetch).mockReturnValue(new Promise((resolve) => { respond = resolve; }));
+
+    renderActions("CONFIRMED");
+    fireEvent.click(screen.getByText("Заехал"));
+    fireEvent.click(screen.getByText("Заехал"));
+    fireEvent.click(screen.getByText("Не пришёл"));
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+    respond(jsonResponse({ success: true, data: {} }));
+    await waitFor(() => expect((screen.getByText("Заехал") as HTMLButtonElement).disabled).toBe(false));
+  });
+});

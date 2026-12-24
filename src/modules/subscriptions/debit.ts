@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { closeStaleSubscriptions } from "./stale";
 
 export class SubscriptionDebitError extends Error {
   code: string;
@@ -153,6 +154,9 @@ export type RefundToSubscriptionResult = {
  * subscriptions are left in that status — the refund still corrects the
  * balance/ledger, it just doesn't resurrect a subscription past its
  * `validTo` or one the guest/manager intentionally cancelled.
+ *
+ * Если у гостя уже есть другой активный абонемент, вернуть израсходованный в
+ * ACTIVE нельзя (один ACTIVE на гостя) — бросает ACTIVE_SUBSCRIPTION_EXISTS.
  */
 export async function refundToSubscription(
   tx: Prisma.TransactionClient,
@@ -170,9 +174,24 @@ export async function refundToSubscription(
 
   const sub = await tx.subscription.findUniqueOrThrow({
     where: { id: subscriptionId },
-    select: { status: true },
+    select: { status: true, userId: true },
   });
   const reactivate = sub.status === "DEPLETED";
+
+  if (reactivate) {
+    await closeStaleSubscriptions(tx, sub.userId);
+    const otherActive = await tx.subscription.findFirst({
+      where: { userId: sub.userId, status: "ACTIVE", id: { not: subscriptionId } },
+      select: { id: true },
+    });
+    if (otherActive) {
+      throw new SubscriptionDebitError(
+        "ACTIVE_SUBSCRIPTION_EXISTS",
+        "Часы списаны с израсходованного абонемента, а у гостя уже действует новый. Вернуть часы автоматически нельзя",
+        { subscriptionId, activeSubscriptionId: otherActive.id }
+      );
+    }
+  }
 
   const updated = await tx.subscription.update({
     where: { id: subscriptionId },

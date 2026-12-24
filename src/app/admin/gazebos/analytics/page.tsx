@@ -3,5 +3,5 @@ import { AnalyticsDashboard } from "@/components/admin/shared/analytics-dashboar
 export const dynamic = "force-dynamic";
 
 export default function GazebosAnalyticsPage() {
-  return <AnalyticsDashboard moduleSlug="gazebos" resourceLabel="Беседка" />;
+  return <AnalyticsDashboard moduleSlug="gazebos" resourcesLabel="беседки" />;
 }

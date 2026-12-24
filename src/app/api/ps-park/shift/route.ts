@@ -7,12 +7,23 @@ import {
   requireAdminSection,
 } from "@/lib/api-response";
 import { auth } from "@/lib/auth";
-import { getDayReport, getTodayShift, openShift, closeShift, recordShiftHandover, PSBookingError } from "@/modules/ps-park/service";
-import { shiftHandoverSchema } from "@/modules/ps-park/validation";
+import {
+  getDayReport,
+  getTodayShift,
+  getUnfinishedPreviousShift,
+  openShift,
+  closeShift,
+  recordShiftHandover,
+  PSBookingError,
+} from "@/modules/ps-park/service";
+import { shiftActionSchema, shiftDateSchema, shiftHandoverSchema } from "@/modules/ps-park/validation";
+import { toISODate } from "@/lib/format";
+import { logAudit } from "@/lib/logger";
 
 /**
  * GET /api/ps-park/shift?date=YYYY-MM-DD
- * Returns today's shift status + day report aggregation
+ * Returns the day's shift status + report aggregation, plus the latest earlier
+ * shift that was never closed or whose cash was never handed over.
  */
 export async function GET(request: NextRequest) {
   try {
@@ -22,14 +33,20 @@ export async function GET(request: NextRequest) {
     if (denied) return denied;
 
     const { searchParams } = new URL(request.url);
-    const date = searchParams.get("date") ?? new Date().toISOString().split("T")[0];
+    // «Сегодня» — московский день: по UTC до 03:00 это была бы вчерашняя смена.
+    const parsed = shiftDateSchema.safeParse(searchParams.get("date") ?? toISODate(new Date()));
+    if (!parsed.success) {
+      return apiError("VALIDATION_ERROR", parsed.error.issues[0].message, 422);
+    }
+    const date = parsed.data;
 
-    const [shift, report] = await Promise.all([
+    const [shift, report, previous] = await Promise.all([
       getTodayShift(date),
       getDayReport(date),
+      getUnfinishedPreviousShift(date),
     ]);
 
-    return apiResponse({ shift, report });
+    return apiResponse({ shift, report, previous });
   } catch {
     return apiServerError();
   }
@@ -51,34 +68,35 @@ export async function POST(request: NextRequest) {
     const denied = await requireAdminSection(session, "ps-park");
     if (denied) return denied;
 
-    const body = await request.json();
-    const { action, date, notes } = body as {
-      action: "open" | "close" | "handover";
-      date: string;
-      notes?: string;
-    };
-
-    if (!action || !date) {
-      return apiError("VALIDATION_ERROR", "Укажите action и date", 422);
+    const body = await request.json().catch(() => null);
+    const input = shiftActionSchema.safeParse(body);
+    if (!input.success) {
+      return apiError("VALIDATION_ERROR", input.error.issues[0].message, 422);
     }
+    const { action, date, notes } = input.data;
 
     const managerName = session.user.name ?? session.user.email ?? "Менеджер";
 
     if (action === "open") {
       const shift = await openShift(date, session.user.id, managerName);
+      await logAudit(session.user.id, "shift.open", "ShiftHandover", shift.id, { moduleSlug: "ps-park", date });
       return apiResponse(shift);
     } else if (action === "close") {
       const shift = await closeShift(date, session.user.id, managerName, notes);
+      await logAudit(session.user.id, "shift.close", "ShiftHandover", shift.id, {
+        moduleSlug: "ps-park",
+        date,
+        cashTotal: shift.cashTotal,
+        cardTotal: shift.cardTotal,
+      });
       return apiResponse(shift);
-    } else if (action === "handover") {
+    } else {
       const parsed = shiftHandoverSchema.safeParse(body);
       if (!parsed.success) {
         return apiError("VALIDATION_ERROR", parsed.error.issues[0].message, 422);
       }
       const shift = await recordShiftHandover(date, session.user.id, managerName, parsed.data);
       return apiResponse(shift);
-    } else {
-      return apiError("VALIDATION_ERROR", "Неизвестное действие", 422);
     }
   } catch (error) {
     if (error instanceof PSBookingError) {

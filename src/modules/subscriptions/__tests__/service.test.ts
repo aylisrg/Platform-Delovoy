@@ -20,6 +20,7 @@ vi.mock("@/lib/db", () => ({
       create: vi.fn(),
     },
     $transaction: vi.fn(),
+    $executeRaw: vi.fn(),
   },
 }));
 
@@ -152,6 +153,33 @@ describe("createSubscription (F6)", () => {
       code: "ACTIVE_SUBSCRIPTION_EXISTS",
       metadata: { existingSubscriptionId: "existing-sub" },
     });
+  });
+
+  it("просроченный абонемент, который никто не открывал, новой продаже не мешает", async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValue(mockUser() as never);
+    let staleStatus = "ACTIVE";
+    vi.mocked(prisma.subscription.updateMany).mockImplementation((async (args: {
+      where: { userId?: string; validTo?: unknown }; data: { status: string };
+    }) => {
+      if (args.where.userId === "user-1" && args.where.validTo) staleStatus = args.data.status;
+      return { count: 1 };
+    }) as never);
+    vi.mocked(prisma.subscription.create).mockImplementation((async () => {
+      if (staleStatus === "ACTIVE") {
+        throw new Prisma.PrismaClientKnownRequestError("unique", { code: "P2002", clientVersion: "x" });
+      }
+      return { id: "sub-2" };
+    }) as never);
+
+    await expect(
+      createSubscription(
+        {
+          userId: "user-1", totalHours: 10, pricePaid: 5000, validFrom: "2026-05-01",
+          validTo: "2026-12-31", notes: null, paymentMethod: "manual" as const,
+        },
+        "manager-1"
+      )
+    ).resolves.toEqual({ id: "sub-2" });
   });
 
   it("rejects non-USER role", async () => {
@@ -345,6 +373,32 @@ describe("adjustSubscriptionHours (F6)", () => {
         }),
       })
     );
+  });
+
+  it("баланс читается под блокировкой: параллельное списание сессии не теряется", async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({ name: "Менеджер", email: null } as never);
+    // Списание 3 ч держит строку, пока корректировка ждёт блокировку: увидеть
+    // остаток она обязана уже после него.
+    let remaining = 10;
+    vi.mocked(prisma.$executeRaw).mockImplementation((async (sql: TemplateStringsArray) => {
+      expect(sql.join("?")).toContain("FOR UPDATE");
+      remaining -= 3;
+      return 1;
+    }) as never);
+    vi.mocked(prisma.subscription.findUnique).mockImplementation((async () => ({
+      id: "sub-1",
+      status: "ACTIVE",
+      validTo: new Date("2026-12-31"),
+      remainingHours: dec(remaining),
+    })) as never);
+
+    const result = await adjustSubscriptionHours(
+      "sub-1",
+      { type: "MANUAL_TOPUP", hours: 1, reason: "compensation" },
+      "manager-1"
+    );
+
+    expect(result.balanceAfter).toBe("8");
   });
 
   it("MANUAL_DEDUCT to zero auto-marks DEPLETED", async () => {

@@ -260,7 +260,7 @@ export function MenuManager({ initialItems, canDelete }: Props) {
                             fill
                             sizes="56px"
                             className="object-cover"
-                            unoptimized
+                            unoptimized={!item.imageUrl.startsWith("/")}
                           />
                         </div>
                       ) : (

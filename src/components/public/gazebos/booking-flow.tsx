@@ -14,7 +14,7 @@ import {
   type ResolvedBookingItem,
 } from "@/components/inventory-item-picker";
 import { pickRandom, TOAST_BOOKING_SUCCESS } from "@/lib/easter-eggs";
-import { formatDate as formatDateUnified } from "@/lib/format";
+import { formatDate as formatDateUnified, toISODate } from "@/lib/format";
 import { OfferAcceptance, type SummaryLine } from "@/components/public/offer-acceptance";
 import {
   calcBookingPrice,
@@ -50,7 +50,7 @@ export function BookingFlow() {
   const { data: session, status: sessionStatus } = useSession();
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [step, setStep] = useState<BookingStep>("date");
-  const [date, setDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [date, setDate] = useState(() => toISODate(new Date()));
   const [availability, setAvailability] = useState<ResourceAvailability[]>([]);
   const [minBookingHours, setMinBookingHours] = useState(4);
   const [loading, setLoading] = useState(false);
@@ -376,7 +376,7 @@ export function BookingFlow() {
                     type="date"
                     value={date}
                     onChange={(e) => setDate(e.target.value)}
-                    min={new Date().toISOString().split("T")[0]}
+                    min={toISODate(new Date())}
                     className="bg-white border border-black/[0.08] rounded-xl px-4 py-3 text-[#1d1d1f] text-sm font-[family-name:var(--font-inter)] focus:outline-none focus:border-[#0071e3] focus:ring-1 focus:ring-[#0071e3]/20 transition-colors"
                   />
                 </div>
@@ -868,5 +868,5 @@ function StepIndicator({ current }: { current: BookingStep }) {
 }
 
 function formatDate(dateStr: string): string {
-  return formatDateUnified(dateStr + "T00:00:00");
+  return formatDateUnified(dateStr);
 }

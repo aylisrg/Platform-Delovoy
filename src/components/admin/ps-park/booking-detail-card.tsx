@@ -564,13 +564,17 @@ export function BookingDetailCard({
         onConfirm={handleConfirmComplete}
       />
 
-      <BookingPaymentModal
-        open={payOpen}
-        outstanding={payment.outstanding > 0 ? payment.outstanding : (totalPrice ?? totalBill)}
-        bookingLabel={`${resourceName} · ${booking.clientName ?? "без имени"}`}
-        onCancel={() => setPayOpen(false)}
-        onConfirm={handleRecordPayment}
-      />
+      {/* Монтируем только на время показа: поле суммы заполняется остатком при
+          открытии, а не тем, что был при первом рендере карточки. */}
+      {payOpen && (
+        <BookingPaymentModal
+          open
+          outstanding={payment.outstanding > 0 ? payment.outstanding : (totalPrice ?? totalBill)}
+          bookingLabel={`${resourceName} · ${booking.clientName ?? "без имени"}`}
+          onCancel={() => setPayOpen(false)}
+          onConfirm={handleRecordPayment}
+        />
+      )}
     </div>
   );
 }

@@ -17,6 +17,14 @@ vi.mock("@/lib/db", () => ({
 }));
 vi.mock("@/lib/redis", () => ({ redis: { set: vi.fn() }, redisAvailable: false }));
 
+const mockRateLimit = vi.fn();
+vi.mock("@/lib/rate-limit", () => ({ rateLimit: (...args: unknown[]) => mockRateLimit(...args) }));
+
+const mockTrackServerGoal = vi.fn();
+vi.mock("@/lib/metrika-server", () => ({
+  trackServerGoal: (...args: unknown[]) => mockTrackServerGoal(...args),
+}));
+
 const mockCreateBooking = vi.fn();
 vi.mock("@/modules/gazebos/service", async () => {
   const actual = await vi.importActual<typeof import("@/modules/gazebos/service")>(
@@ -51,6 +59,7 @@ const validBody = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockRateLimit.mockResolvedValue(null);
   mockAuth.mockResolvedValue({ user: { id: "user-1", role: "USER" } });
   mockCreateBooking.mockResolvedValue({ id: "bk-1", metadata: {}, manageToken: "raw-token" });
   mockProductEventCreate.mockRejectedValue(new Error("db down"));
@@ -70,6 +79,24 @@ describe("POST /api/gazebos/book", () => {
     );
     expect(mockLogAudit).toHaveBeenCalledWith("user-1", "booking.create", "Booking", "bk-1", expect.any(Object));
     expect(mockLogInfo).not.toHaveBeenCalled();
+  });
+
+  it("превышен лимит запросов — 429, бронь не создаётся", async () => {
+    mockRateLimit.mockResolvedValue(Response.json({ success: false }, { status: 429 }));
+
+    const res = await POST(makeRequest(validBody));
+
+    expect(res.status).toBe(429);
+    expect(mockRateLimit).toHaveBeenCalledWith(expect.any(NextRequest), "public");
+    expect(mockCreateBooking).not.toHaveBeenCalled();
+  });
+
+  it("передаёт в Метрику сумму брони — сервис хранит её строкой", async () => {
+    mockCreateBooking.mockResolvedValue({ id: "bk-1", metadata: { totalPrice: "8800.50" } });
+
+    await POST(makeRequest(validBody));
+
+    expect(mockTrackServerGoal).toHaveBeenCalledWith(expect.objectContaining({ price: 8800.5 }));
   });
 
   it("гостевое бронирование с именем и телефоном — без сессии", async () => {

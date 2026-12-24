@@ -7,6 +7,7 @@ import {
   formatTime as formatTimeUnified,
   getMoscowHour as getMoscowHourUnified,
   parseMoscowDateTime,
+  toISODate,
 } from "@/lib/format";
 import {
   validateAndSnapshotItems,
@@ -17,6 +18,12 @@ import type { BookingItemSnapshot, BookingItemInput } from "@/modules/inventory/
 import { assertValidTransition, ACTIVE_BOOKING_STATUSES } from "@/modules/booking/state-machine";
 import { computeCancellationPenalty } from "@/modules/booking/cancellation";
 import { lockSlot, handleOverlapBackstop } from "@/modules/booking/slot-lock";
+import { getAnalyticsRange } from "@/modules/booking/analytics-range";
+import {
+  BOOKING_CHANGED,
+  BOOKING_CHANGED_MESSAGE,
+  updateUnchangedBooking,
+} from "@/modules/booking/write-guard";
 import { getPrepaidAmount } from "@/modules/booking/prepayment";
 import { computeBookingPricing } from "@/modules/booking/pricing";
 import { buildCheckInMetadata, buildNoShowMetadata } from "@/modules/booking/checkin";
@@ -327,10 +334,12 @@ export async function createBooking(userId: string | null, input: CreatePSBookin
   const start = parseDatetime(date, startTime);
   const end = parseDatetime(date, endTime);
 
+  const { openHour, closeHour } = await getOpenCloseHours();
+  const outsideWorkingHours = Number(startTime.slice(0, 2)) < openHour ||
+    Number(endTime.slice(0, 2)) + Number(endTime.slice(3)) / 60 > closeHour;
+
   if (checkout) {
-    const { openHour, closeHour } = await getOpenCloseHours();
-    if (start <= new Date() || end <= start || Number(startTime.slice(0, 2)) < openHour ||
-        Number(endTime.slice(0, 2)) + Number(endTime.slice(3)) / 60 > closeHour) {
+    if (start <= new Date() || end <= start || outsideWorkingHours) {
       throw new PSBookingError("INVALID_BOOKING_TIME", "Выберите будущее время в пределах часов работы");
     }
     if (!resource.pricePerHour || Number(resource.pricePerHour) <= 0) {
@@ -338,8 +347,17 @@ export async function createBooking(userId: string | null, input: CreatePSBookin
     }
   }
 
-  if (bookingDate < new Date(new Date().toISOString().split("T")[0])) {
-    throw new PSBookingError("DATE_IN_PAST", "Нельзя бронировать на прошедшую дату");
+  // Бот и Mini App приходят сюда без checkout. Сравниваем момент начала, а не
+  // календарную дату: в UTC она отстаёт от московской до 03:00, а прошедшие
+  // часы сегодняшнего дня проверка по дате пропускала.
+  if (start <= new Date()) {
+    throw new PSBookingError("DATE_IN_PAST", "Нельзя бронировать на прошедшее время");
+  }
+  if (outsideWorkingHours) {
+    throw new PSBookingError(
+      "OUTSIDE_WORKING_HOURS",
+      `Время должно быть в пределах ${String(openHour).padStart(2, "0")}:00–${String(closeHour).padStart(2, "0")}:00`
+    );
   }
 
   const minHours = await getMinBookingHours();
@@ -457,22 +475,15 @@ export async function createBooking(userId: string | null, input: CreatePSBookin
   return booking;
 }
 
-function reservationWriteGuard(booking: Booking) {
-  return isPSParkReservation(booking) ? {
-    updatedAt: booking.updatedAt, startTime: booking.startTime, endTime: booking.endTime, status: booking.status,
-  } : {};
-}
-
-/** Do not apply a delayed manager/cron write over a moved or newly paid reservation. */
-async function writeBookingSnapshot(tx: Prisma.TransactionClient, booking: Booking, data: Prisma.BookingUpdateInput) {
-  try {
-    return await tx.booking.update({ where: { id: booking.id, ...reservationWriteGuard(booking) }, data });
-  } catch (error) {
-    if (isPSParkReservation(booking) && (error as { code?: string }).code === "P2025") {
-      throw new PSBookingError("BOOKING_CHANGED", "Бронь уже изменена. Обновите страницу");
-    }
-    throw error;
-  }
+/** Не даёт записать поверх брони, которую успели изменить, перенести или оплатить после чтения. */
+async function writeBookingSnapshot(
+  db: Pick<Prisma.TransactionClient, "booking">,
+  booking: Booking,
+  data: Prisma.BookingUncheckedUpdateInput
+): Promise<Booking> {
+  const updated = await updateUnchangedBooking(db, booking, data);
+  if (!updated) throw new PSBookingError(BOOKING_CHANGED, BOOKING_CHANGED_MESSAGE);
+  return updated;
 }
 
 export async function updateBookingStatus(
@@ -511,6 +522,12 @@ export async function updateBookingStatus(
     const e = err as { code?: string; message?: string };
     throw new PSBookingError(e.code ?? "INVALID_STATUS_TRANSITION", e.message ?? "Недопустимый переход");
   }
+
+  // Заезд и неявка — не просто смена статуса: им нужны отметка времени в
+  // metadata и проверка, что слот неявки не отдали другому гостю. Здесь же
+  // клиенту ушло бы «сессия завершена».
+  if (managerId && status === "CHECKED_IN") return checkInBooking(id, managerId);
+  if (managerId && status === "NO_SHOW") return markNoShow(id, managerId);
 
   const resource = await prisma.resource.findUnique({ where: { id: booking.resourceId } });
 
@@ -580,12 +597,9 @@ export async function updateBookingStatus(
   if (status === "CONFIRMED" && items.length > 0) {
     // Atomically update booking status + deduct inventory
     updated = await prisma.$transaction(async (tx) => {
-      const b = await tx.booking.update({
-        where: { id },
-        data: {
-          status,
-          ...(managerId && { managerId }),
-        },
+      const b = await writeBookingSnapshot(tx, booking, {
+        status,
+        ...(managerId && { managerId }),
       });
       await saleBookingItems(tx, id, MODULE_SLUG, items, performedById);
       return b;
@@ -600,15 +614,18 @@ export async function updateBookingStatus(
     // cron, second manager) cannot trigger a duplicate cancellation.
     updated = await prisma.$transaction(async (tx) => {
       const res = await tx.booking.updateMany({
-        where: { id, status: { in: ["PENDING", "CONFIRMED", "CHECKED_IN", "NO_SHOW"] }, ...reservationWriteGuard(booking) },
+        where: { id, status: { in: ["PENDING", "CONFIRMED", "CHECKED_IN", "NO_SHOW"] }, updatedAt: booking.updatedAt },
         data: {
           status,
           ...(managerId && { managerId }),
           ...(cancelReason && { cancelReason }),
         },
       });
+      const b = await tx.booking.findUniqueOrThrow({ where: { id } });
       if (res.count === 0) {
-        throw new PSBookingError("ALREADY_CANCELLED", "Бронирование уже завершено или отменено");
+        throw b.status === booking.status
+          ? new PSBookingError(BOOKING_CHANGED, BOOKING_CHANGED_MESSAGE)
+          : new PSBookingError("ALREADY_CANCELLED", "Бронирование уже завершено или отменено");
       }
       await returnBookingItems(tx, id, MODULE_SLUG, items, performedById);
       await tx.auditLog.create({
@@ -627,7 +644,7 @@ export async function updateBookingStatus(
           },
         },
       });
-      return tx.booking.findUniqueOrThrow({ where: { id } });
+      return b;
     });
   } else if (status === "COMPLETED") {
     // === Apply discount if provided ===
@@ -742,9 +759,9 @@ export async function updateBookingStatus(
     if (actorRole !== "CRON" && completedTotalBill > 0) {
       const paidByOperator = (cashAmount ?? 0) + (cardAmount ?? 0);
       const totalCovered = paidByOperator + subscriptionCredit + onlinePaid + prepaid;
-      if (totalCovered < completedTotalBill) {
-        const shortfall =
-          Math.round((completedTotalBill - totalCovered) * 100) / 100;
+      // В копейках: иначе 100.1 + 200.2 «не дотягивает» до счёта 300.3.
+      const shortfall = Math.round((completedTotalBill - totalCovered) * 100) / 100;
+      if (shortfall > 0) {
         throw new PSBookingError(
           "PAYMENT_REQUIRED",
           `Необходимо принять оплату: не хватает ${shortfall.toLocaleString("ru-RU")} ₽`,
@@ -760,14 +777,18 @@ export async function updateBookingStatus(
       }
     }
 
+    const resolvedCard = cardAmount ?? 0;
     const resolvedCash =
       cashAmount ??
-      (subscriptionId ? 0 : Math.max(0, completedTotalBill - onlinePaid - prepaid));
-    const resolvedCard = cardAmount ?? 0;
+      (subscriptionId ? 0 : Math.max(0, completedTotalBill - onlinePaid - prepaid - resolvedCard));
     const managerUser = managerId
       ? await prisma.user.findUnique({ where: { id: managerId }, select: { name: true, email: true } })
       : null;
     const managerName = managerUser?.name ?? managerUser?.email ?? "Менеджер";
+
+    // Счёт, закрытый часами, не оставляет денег на брони — без отметки она
+    // показывалась бы неоплаченной.
+    if (subscriptionId && billSnapshot) billSnapshot.paidBySubscriptionId = subscriptionId;
 
     // Add discount to booking metadata
     const finalMetadata = discountData && metadataWithBill
@@ -779,7 +800,7 @@ export async function updateBookingStatus(
       // is already COMPLETED/CANCELLED (double click, cron-vs-manager race),
       // count===0 and we throw ALREADY_COMPLETED — FT is NOT created twice.
       const res = await tx.booking.updateMany({
-        where: { id, status: { in: ["CONFIRMED", "CHECKED_IN"] }, ...reservationWriteGuard(booking) },
+        where: { id, status: { in: ["CONFIRMED", "CHECKED_IN"] }, updatedAt: booking.updatedAt },
         data: {
           status,
           ...(managerId && { managerId }),
@@ -789,10 +810,14 @@ export async function updateBookingStatus(
           ...(actualEndTime.getTime() !== booking.endTime.getTime() && { endTime: actualEndTime }),
         },
       });
-      if (res.count === 0) {
-        throw new PSBookingError("ALREADY_COMPLETED", "Сессия уже завершена");
-      }
       const b = await tx.booking.findUniqueOrThrow({ where: { id } });
+      if (res.count === 0) {
+        // Статус прежний — значит, изменилось другое (оплата, товары,
+        // продление): счёт надо пересчитать, а не считать сессию закрытой.
+        throw b.status === booking.status
+          ? new PSBookingError(BOOKING_CHANGED, BOOKING_CHANGED_MESSAGE)
+          : new PSBookingError("ALREADY_COMPLETED", "Сессия уже завершена");
+      }
 
       // F7: subscription debit inside the same tx — must precede FT.create
       // so race-loss rolls back the booking flip too.
@@ -919,7 +944,7 @@ export async function updateBookingStatus(
         where: {
           id,
           status: { in: ["PENDING", "CONFIRMED", "CHECKED_IN", "NO_SHOW"] },
-          ...reservationWriteGuard(booking),
+          updatedAt: booking.updatedAt,
         },
         data: {
           status,
@@ -927,8 +952,11 @@ export async function updateBookingStatus(
           ...(cancelReason && { cancelReason }),
         },
       });
+      const b = await tx.booking.findUniqueOrThrow({ where: { id } });
       if (res.count === 0) {
-        throw new PSBookingError("ALREADY_CANCELLED", "Бронирование уже завершено или отменено");
+        throw b.status === booking.status
+          ? new PSBookingError(BOOKING_CHANGED, BOOKING_CHANGED_MESSAGE)
+          : new PSBookingError("ALREADY_CANCELLED", "Бронирование уже завершено или отменено");
       }
       await tx.auditLog.create({
         data: {
@@ -946,17 +974,14 @@ export async function updateBookingStatus(
           },
         },
       });
-      return tx.booking.findUniqueOrThrow({ where: { id } });
+      return b;
     });
   } else {
-    updated = await prisma.booking.update({
-      where: { id },
-      data: {
-        status,
-        ...(managerId && { managerId }),
-        ...(cancelReason && { cancelReason }),
-        ...(metadataWithBill && { metadata: metadataWithBill as unknown as import("@prisma/client").Prisma.InputJsonValue }),
-      },
+    updated = await writeBookingSnapshot(prisma, booking, {
+      status,
+      ...(managerId && { managerId }),
+      ...(cancelReason && { cancelReason }),
+      ...(metadataWithBill && { metadata: metadataWithBill as unknown as Prisma.InputJsonValue }),
     });
   }
 
@@ -1000,8 +1025,13 @@ export async function cancelBooking(
   if (isPSParkReservation(booking)) {
     throw new PSBookingError("RESCHEDULE_REQUIRED", `Для переноса оплаченного времени или обращения по оплате свяжитесь с администратором: ${PUBLIC_CONTACTS["ps-park"].displayPhone}`);
   }
-  if (booking.status === "CANCELLED" || booking.status === "COMPLETED") {
-    throw new PSBookingError("INVALID_STATUS_TRANSITION", "Бронирование уже завершено или отменено");
+  // Клиент отменяет только предстоящую бронь. Заезд и неявку закрывает парк:
+  // отмена после них стёрла бы отметку о визите и приписала бы штраф.
+  if (booking.status !== "PENDING" && booking.status !== "CONFIRMED") {
+    throw new PSBookingError(
+      "INVALID_STATUS_TRANSITION",
+      "Эту бронь уже нельзя отменить самостоятельно — свяжитесь с нами"
+    );
   }
 
   const metadata = booking.metadata as BookingMetadata | null;
@@ -1050,25 +1080,19 @@ export async function cancelBooking(
   let updated;
   if (wasConfirmed && items.length > 0) {
     updated = await prisma.$transaction(async (tx) => {
-      const b = await tx.booking.update({
-        where: { id },
-        data: {
-          status: "CANCELLED",
-          ...(cancelReason && { cancelReason }),
-          metadata: updatedMetadata,
-        },
+      const b = await writeBookingSnapshot(tx, booking, {
+        status: "CANCELLED",
+        ...(cancelReason && { cancelReason }),
+        metadata: updatedMetadata,
       });
       await returnBookingItems(tx, id, MODULE_SLUG, items, userId);
       return b;
     });
   } else {
-    updated = await prisma.booking.update({
-      where: { id },
-      data: {
-        status: "CANCELLED",
-        ...(cancelReason && { cancelReason }),
-        metadata: updatedMetadata,
-      },
+    updated = await writeBookingSnapshot(prisma, booking, {
+      status: "CANCELLED",
+      ...(cancelReason && { cancelReason }),
+      metadata: updatedMetadata,
     });
   }
 
@@ -1500,10 +1524,7 @@ export async function addItemsToBooking(
   }
 
   // PENDING — snapshot only; stock deducted on confirmation
-  return prisma.booking.update({
-    where: { id: bookingId },
-    data: { metadata: newMetadata },
-  });
+  return writeBookingSnapshot(prisma, booking, { metadata: newMetadata });
 }
 
 // === AVAILABILITY ===
@@ -1517,6 +1538,7 @@ export async function getAvailability(date: string, resourceId?: string): Promis
   ]);
 
   const bookingDate = new Date(date);
+  const now = new Date();
 
   const existingBookings = await prisma.booking.findMany({
     where: {
@@ -1542,7 +1564,8 @@ export async function getAvailability(date: string, resourceId?: string): Promis
         (b) => b.startTime < slotEndDt && b.endTime > slotStartDt
       );
 
-      slots.push({ startTime: slotStart, endTime: slotEnd, isAvailable: !isBooked });
+      // Начавшийся слот createBooking уже не примет — не предлагаем его.
+      slots.push({ startTime: slotStart, endTime: slotEnd, isAvailable: !isBooked && slotStartDt > now });
     }
 
     return { date, resource, slots };
@@ -1573,6 +1596,7 @@ export async function getTimeline(date: string): Promise<TimelineData> {
       status: true,
       clientName: true,
       clientPhone: true,
+      user: { select: { name: true, phone: true } },
       metadata: true,
       cashAmount: true,
       cardAmount: true,
@@ -1608,8 +1632,9 @@ export async function getTimeline(date: string): Promise<TimelineData> {
       startTime: b.startTime.toISOString(),
       endTime: b.endTime.toISOString(),
       status: b.status as "PENDING" | "CONFIRMED" | "CHECKED_IN",
-      clientName: b.clientName,
-      clientPhone: b.clientPhone,
+      // Бронь из личного кабинета и бота хранит гостя в учётной записи.
+      clientName: b.clientName ?? b.user?.name ?? null,
+      clientPhone: b.clientPhone ?? b.user?.phone ?? null,
       metadata: b.metadata as Record<string, unknown> | null,
       cashAmount: b.cashAmount?.toString() ?? null,
       cardAmount: b.cardAmount?.toString() ?? null,
@@ -1621,19 +1646,26 @@ export async function getTimeline(date: string): Promise<TimelineData> {
 
 // === ACTIVE SESSIONS ===
 
+/**
+ * Идущие сессии: начались и ещё не закрыты менеджером. Время окончания их не
+ * убирает — просроченная карточка становится красной и висит, пока гостя не
+ * рассчитают (ADR 2026-05-04-ps-park-expired-session-red-card).
+ */
+const UNCLOSED_SESSION_DAYS = 7;
+
 export async function getActiveSessions(): Promise<ActiveSession[]> {
   const now = new Date();
-  const today = new Date(now.toISOString().split("T")[0]);
 
   const bookings = await prisma.booking.findMany({
     where: {
       moduleSlug: MODULE_SLUG,
       deletedAt: null,
       status: { in: ["CONFIRMED", "CHECKED_IN"] },
-      date: today,
-      startTime: { lte: now },
-      endTime: { gt: now },
+      // Забытые на днях сессии смена должна закрыть, а давние — уже дело списка
+      // броней: их «Завершить» записало бы старую выручку в сегодняшнюю смену.
+      startTime: { gte: new Date(now.getTime() - UNCLOSED_SESSION_DAYS * 86_400_000), lte: now },
     },
+    include: { user: { select: { name: true, phone: true } } },
     orderBy: { startTime: "asc" },
   });
 
@@ -1660,8 +1692,8 @@ export async function getActiveSessions(): Promise<ActiveSession[]> {
       bookingId: b.id,
       resourceId: b.resourceId,
       resourceName: resource?.name ?? "—",
-      clientName: b.clientName ?? "—",
-      clientPhone: b.clientPhone,
+      clientName: b.clientName ?? b.user?.name ?? "—",
+      clientPhone: b.clientPhone ?? b.user?.phone ?? null,
       startTime: b.startTime.toISOString(),
       endTime: b.endTime.toISOString(),
       status: "CONFIRMED" as const,
@@ -1734,7 +1766,9 @@ export async function autoCompleteExpiredSessions(
       const code = err instanceof PSBookingError ? err.code : "UNKNOWN";
       if (
         code === "ALREADY_COMPLETED" ||
-        code === "INVALID_STATUS_TRANSITION"
+        code === "INVALID_STATUS_TRANSITION" ||
+        // Бронь меняют прямо сейчас — доберём её следующим запуском.
+        code === BOOKING_CHANGED
       ) {
         skipped += 1;
       } else {
@@ -1803,7 +1837,7 @@ export async function extendBooking(bookingId: string, managerId: string) {
     });
   }).catch(async (err) => {
     if ((err as { code?: string }).code === "P2025") {
-      throw new PSBookingError("BOOKING_CHANGED", "Бронь уже изменена. Обновите страницу");
+      throw new PSBookingError(BOOKING_CHANGED, BOOKING_CHANGED_MESSAGE);
     }
     if (await handleOverlapBackstop(err, MODULE_SLUG, booking.resourceId)) {
       throw new PSBookingError("BOOKING_CONFLICT", "Следующий час занят другим бронированием");
@@ -1817,6 +1851,7 @@ export async function extendBooking(bookingId: string, managerId: string) {
 export async function getBookingBill(bookingId: string): Promise<BookingBill> {
   const booking = await prisma.booking.findFirst({
     where: { id: bookingId, moduleSlug: MODULE_SLUG, deletedAt: null },
+    include: { user: { select: { name: true } } },
   });
   if (!booking) throw new PSBookingError("BOOKING_NOT_FOUND", "Бронирование не найдено");
 
@@ -1846,7 +1881,7 @@ export async function getBookingBill(bookingId: string): Promise<BookingBill> {
   return {
     bookingId: booking.id,
     resourceName: resource?.name ?? "—",
-    clientName: booking.clientName ?? "—",
+    clientName: booking.clientName ?? booking.user?.name ?? "—",
     date: booking.date.toISOString().split("T")[0],
     startTime: formatMoscowTime(booking.startTime),
     endTime: formatMoscowTime(liveEnd),
@@ -2022,6 +2057,32 @@ export async function getTodayShift(date: string): Promise<ShiftHandoverData | n
   return toShiftData(shift);
 }
 
+/** Сколько дней назад искать недоделанную смену: старше — уже не забывчивость, а архив. */
+const UNFINISHED_SHIFT_LOOKBACK_DAYS = 7;
+
+/**
+ * Последняя смена до `date`, по которой осталось дело: её не закрыли или
+ * закрыли, но наличные в бухгалтерию не передали. Экран знал только
+ * сегодняшний день, поэтому забытая вчера смена оставалась открытой навсегда,
+ * а выручку, закрытую поздно вечером, утром было нечем передать.
+ */
+export async function getUnfinishedPreviousShift(date: string): Promise<ShiftHandoverData | null> {
+  const from = new Date(`${date}T00:00:00.000Z`);
+  from.setUTCDate(from.getUTCDate() - UNFINISHED_SHIFT_LOOKBACK_DAYS);
+  const shift = await prisma.shiftHandover.findFirst({
+    where: {
+      moduleSlug: MODULE_SLUG,
+      date: { gte: from.toISOString().slice(0, 10), lt: date },
+      OR: [
+        { status: "OPEN" },
+        { status: "CLOSED", handedOverAt: null, cashTotal: { gt: 0 } },
+      ],
+    },
+    orderBy: { date: "desc" },
+  });
+  return shift ? toShiftData(shift) : null;
+}
+
 export async function openShift(
   date: string,
   managerId: string,
@@ -2033,16 +2094,22 @@ export async function openShift(
   if (existing) {
     throw new PSBookingError("SHIFT_ALREADY_OPEN", "Смена на эту дату уже открыта");
   }
-  const shift = await prisma.shiftHandover.create({
-    data: {
-      moduleSlug: MODULE_SLUG,
-      date,
-      openedById: managerId,
-      openedByName: managerName,
-      status: "OPEN",
-    },
-  });
-  return toShiftData(shift);
+  try {
+    const shift = await prisma.shiftHandover.create({
+      data: {
+        moduleSlug: MODULE_SLUG,
+        date,
+        openedById: managerId,
+        openedByName: managerName,
+        status: "OPEN",
+      },
+    });
+    return toShiftData(shift);
+  } catch (error) {
+    // Двое нажали «Принять смену» одновременно: второму — понятный отказ, а не 500.
+    if ((error as { code?: string }).code !== "P2002") throw error;
+    throw new PSBookingError("SHIFT_ALREADY_OPEN", "Смена на эту дату уже открыта");
+  }
 }
 
 export async function closeShift(
@@ -2062,8 +2129,10 @@ export async function closeShift(
   }
   const report = await getDayReport(date);
 
-  const shift = await prisma.shiftHandover.update({
-    where: { id: existing.id },
+  // Условие на статус, а не только на id: иначе второе одновременное закрытие
+  // перезаписало бы, кто сдал смену, и сумму, которую уже могли передать.
+  const closed = await prisma.shiftHandover.updateMany({
+    where: { id: existing.id, status: "OPEN" },
     data: {
       status: "CLOSED",
       closedAt: new Date(),
@@ -2074,7 +2143,12 @@ export async function closeShift(
       ...(notes && { notes }),
     },
   });
-  return toShiftData(shift);
+  if (closed.count === 0) {
+    throw new PSBookingError("SHIFT_ALREADY_CLOSED", "Смена уже закрыта");
+  }
+  return toShiftData(
+    await prisma.shiftHandover.findUniqueOrThrow({ where: { id: existing.id } })
+  );
 }
 
 /**
@@ -2233,11 +2307,7 @@ export type PSAnalytics = {
 };
 
 export async function getAnalytics(period: "week" | "month" | "quarter"): Promise<PSAnalytics> {
-  const now = new Date();
-  const dateFrom = new Date(now);
-  if (period === "week") dateFrom.setDate(dateFrom.getDate() - 7);
-  else if (period === "month") dateFrom.setMonth(dateFrom.getMonth() - 1);
-  else dateFrom.setMonth(dateFrom.getMonth() - 3);
+  const { from: dateFrom, to: dateTo, fromInstant, days } = getAnalyticsRange(period);
 
   const resources = await prisma.resource.findMany({
     where: { moduleSlug: MODULE_SLUG, isActive: true },
@@ -2245,7 +2315,8 @@ export async function getAnalytics(period: "week" | "month" | "quarter"): Promis
   const resourceMap = new Map(resources.map((r) => [r.id, r]));
 
   const bookings = await prisma.booking.findMany({
-    where: { moduleSlug: MODULE_SLUG, deletedAt: null, date: { gte: dateFrom } },
+    // Без верхней границы в «прошлую неделю» попадали будущие брони.
+    where: { moduleSlug: MODULE_SLUG, deletedAt: null, date: { gte: dateFrom, lte: dateTo } },
   });
 
   const completed = bookings.filter((b) => b.status === "COMPLETED");
@@ -2254,35 +2325,46 @@ export async function getAnalytics(period: "week" | "month" | "quarter"): Promis
   // Revenue from financial transactions (more accurate for PS Park).
   // Exclude transactions linked to soft-deleted bookings so analytics match
   // the list/timeline views after hard-deletion by SUPERADMIN.
+  // Все типы строк, а не только касса: онлайн-оплата и доплаты — тоже выручка,
+  // а возвраты хранятся со знаком минус и вычитаются сами.
   const allTransactions = await prisma.financialTransaction.findMany({
     where: {
       moduleSlug: MODULE_SLUG,
-      type: "SESSION_PAYMENT",
-      createdAt: { gte: dateFrom },
+      createdAt: { gte: fromInstant },
     },
   });
   const txBookingIds = allTransactions
     .map((t) => t.bookingId)
     .filter((id): id is string => Boolean(id));
-  const deletedBookingIds = txBookingIds.length
-    ? (
-        await prisma.booking.findMany({
-          where: { id: { in: txBookingIds }, deletedAt: { not: null } },
-          select: { id: true },
-        })
-      ).map((b) => b.id)
+  // Не из `bookings`: деньги за период приходят и по броням вне его.
+  const txBookings = txBookingIds.length
+    ? await prisma.booking.findMany({
+        where: { id: { in: txBookingIds } },
+        select: { id: true, resourceId: true, deletedAt: true },
+      })
     : [];
-  const deletedSet = new Set(deletedBookingIds);
+  const deletedSet = new Set(txBookings.filter((b) => b.deletedAt).map((b) => b.id));
+  const txResource = new Map(txBookings.map((b) => [b.id, b.resourceId]));
   const transactions = allTransactions.filter(
     (t) => !t.bookingId || !deletedSet.has(t.bookingId)
   );
   const totalRevenue = transactions.reduce((sum, t) => sum + Number(t.totalAmount), 0);
-  const averageCheck = completed.length > 0 ? Math.round(totalRevenue / completed.length) : 0;
+  // Средний чек — по завершённым сессиям: продажа абонементов и предоплаты
+  // будущих броней чеками ещё не стали.
+  const completedIds = new Set(completed.map((b) => b.id));
+  const completedRevenue = transactions
+    .filter((t) => t.bookingId && completedIds.has(t.bookingId))
+    .reduce((sum, t) => sum + Number(t.totalAmount), 0);
+  const averageCheck = completed.length > 0 ? Math.round(completedRevenue / completed.length) : 0;
 
   const { openHour, closeHour } = await getOpenCloseHours();
-  const totalSlots = resources.length * (closeHour - openHour) * Math.ceil((now.getTime() - dateFrom.getTime()) / (1000 * 60 * 60 * 24));
-  const bookedSlots = bookings.filter((b) => ["CONFIRMED", "COMPLETED", "CHECKED_IN"].includes(b.status)).length;
-  const occupancyRate = totalSlots > 0 ? Math.round((bookedSlots / totalSlots) * 100) / 100 : 0;
+  // Загрузка = занятые часы ÷ рабочие часы. Число броней вместо часов
+  // занижало её кратно средней длительности сессии.
+  const totalHours = resources.length * (closeHour - openHour) * days;
+  const bookedHours = bookings
+    .filter((b) => resourceMap.has(b.resourceId) && ["CONFIRMED", "COMPLETED", "CHECKED_IN"].includes(b.status))
+    .reduce((sum, b) => sum + (b.endTime.getTime() - b.startTime.getTime()) / 3_600_000, 0);
+  const occupancyRate = totalHours > 0 ? Math.round((bookedHours / totalHours) * 100) / 100 : 0;
 
   const byDayMap = new Map<string, { bookings: number; revenue: number }>();
   for (const b of bookings) {
@@ -2292,7 +2374,8 @@ export async function getAnalytics(period: "week" | "month" | "quarter"): Promis
     byDayMap.set(day, entry);
   }
   for (const t of transactions) {
-    const day = t.createdAt.toISOString().split("T")[0];
+    // Сутки парка: вечерняя выручка в UTC уехала бы на соседний день.
+    const day = toISODate(t.createdAt);
     const entry = byDayMap.get(day) ?? { bookings: 0, revenue: 0 };
     entry.revenue += Number(t.totalAmount);
     byDayMap.set(day, entry);
@@ -2311,13 +2394,25 @@ export async function getAnalytics(period: "week" | "month" | "quarter"): Promis
     entry.bookings++;
     byResourceMap.set(b.resourceId, entry);
   }
+  for (const t of transactions) {
+    // Продажа абонемента к столу не привязана — остаётся только в общей сумме.
+    const resourceId = t.bookingId ? txResource.get(t.bookingId) : undefined;
+    if (!resourceId) continue;
+    const entry = byResourceMap.get(resourceId) ?? {
+      resourceName: resourceMap.get(resourceId)?.name ?? "—",
+      bookings: 0, revenue: 0,
+    };
+    entry.revenue += Number(t.totalAmount);
+    byResourceMap.set(resourceId, entry);
+  }
   const byResource = Array.from(byResourceMap.entries())
     .map(([resourceId, data]) => ({ resourceId, ...data }))
     .sort((a, b) => b.bookings - a.bookings);
 
   const hourCounts = new Map<number, number>();
   for (const b of bookings) {
-    const hour = b.startTime.getHours();
+    // Московский час, а не серверный (getHours на UTC-сервере давал бы сдвиг).
+    const hour = getMoscowHour(b.startTime);
     hourCounts.set(hour, (hourCounts.get(hour) ?? 0) + 1);
   }
   const topHours = Array.from(hourCounts.entries())
@@ -2364,6 +2459,8 @@ export async function listBookingsPaginated(params: {
     where.OR = [
       { clientName: { contains: params.search, mode: "insensitive" } },
       { clientPhone: { contains: params.search, mode: "insensitive" } },
+      { user: { name: { contains: params.search, mode: "insensitive" } } },
+      { user: { phone: { contains: params.search, mode: "insensitive" } } },
     ];
   }
 
@@ -2412,19 +2509,13 @@ export async function softDeleteBooking(id: string, performedById: string) {
 
   if (shouldReturn) {
     return prisma.$transaction(async (tx) => {
-      const b = await tx.booking.update({
-        where: { id },
-        data: { deletedAt: new Date() },
-      });
+      const b = await writeBookingSnapshot(tx, booking, { deletedAt: new Date() });
       await returnBookingItems(tx, id, MODULE_SLUG, items, performedById);
       return b;
     });
   }
 
-  return prisma.booking.update({
-    where: { id },
-    data: { deletedAt: new Date() },
-  });
+  return writeBookingSnapshot(prisma, booking, { deletedAt: new Date() });
 }
 
 /**
@@ -2561,7 +2652,8 @@ export async function getSessionDetail(id: string): Promise<SessionDetailDTO | n
       }),
       prisma.financialTransaction.findFirst({
         where: { bookingId: id, type: "SESSION_PAYMENT" },
-        orderBy: { createdAt: "asc" },
+        // Последняя: чекаут идёт после предоплат, а у них тот же тип строки.
+        orderBy: { createdAt: "desc" },
       }),
       prisma.subscriptionTransaction.findFirst({
         where: { bookingId: id, type: "CHARGE" },
@@ -2588,8 +2680,9 @@ export async function getSessionDetail(id: string): Promise<SessionDetailDTO | n
   const durationMinVal = Number(billMeta.durationMin ?? 0);
   const totalBillVal = Number(billMeta.totalBill ?? meta?.totalPrice ?? 0);
 
-  const cash = Number(booking.cashAmount ?? 0);
-  const card = Number(booking.cardAmount ?? 0);
+  // Колонки — снимок чекаута; предоплата, принятая на месте, лежит в metadata.
+  const cash = Number(booking.cashAmount ?? 0) + Number(meta?.prepaidCashAmount ?? 0);
+  const card = Number(booking.cardAmount ?? 0) + Number(meta?.prepaidCardAmount ?? 0);
 
   const onlineSummary = paymentSummaries.get(id);
   const onlineAmount = onlineSummary ? Number(onlineSummary.amount) : 0;
@@ -2654,7 +2747,7 @@ export async function getSessionDetail(id: string): Promise<SessionDetailDTO | n
     })),
     payment: {
       method,
-      totalAmount: financialTx ? Number(financialTx.totalAmount) : onlineAmount,
+      totalAmount: cash + card + onlineAmount,
       cashAmount: cash,
       cardAmount: card,
       discount: discountMeta

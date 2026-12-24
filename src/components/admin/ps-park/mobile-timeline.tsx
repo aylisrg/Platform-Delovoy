@@ -1,8 +1,8 @@
 "use client";
 import { useScheduleUrl } from "@/hooks/use-schedule-url";
-import { updateUrlState } from "@/hooks/use-url-state";
+import { useTimelineData } from "@/hooks/use-timeline-data";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import { DateNavigator } from "@/components/admin/shared/date-navigator";
 import { MobileBookingSheet } from "./mobile-booking-sheet";
 import { BookingDetailCard } from "./booking-detail-card";
@@ -10,6 +10,9 @@ import {
   generateHalfHourSlots,
   getMaxEndFromBookings,
   isSlotFree,
+  layoutBlocks,
+  CLOSE_HHMM,
+  OPEN_HHMM,
 } from "@/lib/booking-time";
 import type { TimelineData, TimelineBooking } from "@/modules/ps-park/types";
 import { formatTime } from "@/lib/format";
@@ -33,37 +36,26 @@ type Props = {
 };
 
 export function MobileTimeline({ initialData, initialDate }: Props) {
-  const [date, setDate] = useState(initialDate);
-  const [data, setData] = useState(initialData);
-  const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState(false);
-  const timelineRequest = useRef(0);
+  const { date, data, loading, loadError, ready, load } =
+    useTimelineData("/api/ps-park/timeline", initialData, initialDate);
   const [slot, setSlot] = useState<SlotState>(null);
   const [selectedBooking, setSelectedBooking] =
     useState<TimelineBooking | null>(null);
 
-  const slots = generateHalfHourSlots();
+  // Границы ленты — из data.hours (бэкенд считает их из Module.config), как в
+  // ленте беседок и в десктопной сетке: иначе телефон предлагает часы, в
+  // которые сервер бронь не примет, и прячет те, в которые примет.
+  const openHHMM = data.hours[0] ?? OPEN_HHMM;
+  const closeHHMM = data.hours.length
+    ? `${String(parseInt(data.hours[data.hours.length - 1].split(":")[0], 10) + 1).padStart(2, "0")}:00`
+    : CLOSE_HHMM;
+  const slots = generateHalfHourSlots(openHHMM, closeHHMM);
 
-  const loadTimeline = useCallback(async (newDate: string) => {
-    if (!newDate) return;
-    const request = ++timelineRequest.current;
-    updateUrlState({ date: newDate });
-    setDate(newDate);
-    setLoading(true);
-    setLoadError(false);
+  const loadTimeline = useCallback((newDate: string) => {
     setSelectedBooking(null);
     setSlot(null);
-    try {
-      const res = await fetch(`/api/ps-park/timeline?date=${newDate}`);
-      const json = await res.json();
-      if (res.ok === false || !json.success) throw new Error("Timeline unavailable");
-      if (request === timelineRequest.current) setData(json.data);
-    } catch {
-      if (request === timelineRequest.current) setLoadError(true);
-    } finally {
-      if (request === timelineRequest.current) setLoading(false);
-    }
-  }, []);
+    return load(newDate);
+  }, [load]);
   useScheduleUrl(date, initialDate, loadTimeline);
 
   function getResourceBookings(resourceId: string) {
@@ -89,7 +81,7 @@ export function MobileTimeline({ initialData, initialDate }: Props) {
       resourceId,
       resourceName: resource.name,
       startTime: startHHMM,
-      maxEndTime: getMaxEndFromBookings(startHHMM, bookings),
+      maxEndTime: getMaxEndFromBookings(startHHMM, bookings, closeHHMM),
       pricePerHour: resource.pricePerHour ? Number(resource.pricePerHour) : null,
     });
   }
@@ -117,7 +109,7 @@ export function MobileTimeline({ initialData, initialDate }: Props) {
         </div>
       )}
 
-      {!loading && !loadError && (data.resources.length === 0 ? (
+      {ready && (data.resources.length === 0 ? (
         <div className="rounded-xl border border-dashed border-zinc-200 p-6 text-center text-sm text-zinc-400">
           Нет активных столов
         </div>
@@ -129,6 +121,7 @@ export function MobileTimeline({ initialData, initialDate }: Props) {
               startHHMM: b.startHHMM,
               endHHMM: b.endHHMM,
             }));
+            const bookingSlots = layoutBlocks(slots, bookings);
             return (
               <li
                 key={resource.id}
@@ -151,14 +144,10 @@ export function MobileTimeline({ initialData, initialDate }: Props) {
                 <div className="flex gap-2 overflow-x-auto px-3 pb-3 snap-x">
                   {slots.map((s) => {
                     const free = isSlotFree(s, bookingsHHMM);
-                    const activeBooking = bookings.find((b) => {
-                      return b.startHHMM <= s && s < b.endHHMM;
-                    });
-                    if (activeBooking) {
-                      const isStart = activeBooking.startHHMM === s;
-                      if (!isStart) return null; // skip, only render at booking start cell and span
+                    const startingBookings = bookingSlots.get(s);
+                    if (startingBookings) return startingBookings.map((activeBooking) => {
                       // Compute visual span — count number of half-hour slots from start to end
-                      const startIdx = slots.indexOf(activeBooking.startHHMM);
+                      const startIdx = slots.indexOf(s);
                       const endIdx = slots.findIndex(
                         (x) => x >= activeBooking.endHHMM,
                       );
@@ -167,7 +156,7 @@ export function MobileTimeline({ initialData, initialDate }: Props) {
                       const isPending = activeBooking.booking.status === "PENDING";
                       return (
                         <button
-                          key={s}
+                          key={activeBooking.id}
                           type="button"
                           onClick={() =>
                             setSelectedBooking(activeBooking.booking)
@@ -192,7 +181,7 @@ export function MobileTimeline({ initialData, initialDate }: Props) {
                           </span>
                         </button>
                       );
-                    }
+                    });
                     return (
                       <button
                         key={s}
@@ -227,11 +216,13 @@ export function MobileTimeline({ initialData, initialDate }: Props) {
           startTime={slot.startTime}
           maxEndTime={slot.maxEndTime}
           pricePerHour={slot.pricePerHour}
+          minBookingHours={data.minBookingHours}
         />
       )}
 
       {selectedBooking && (
         <BookingDetailCard
+          key={selectedBooking.id}
           booking={selectedBooking}
           resourceName={
             data.resources.find((r) => r.id === selectedBooking.resourceId)

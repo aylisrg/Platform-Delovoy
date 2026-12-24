@@ -6,11 +6,17 @@ const imageUrlSchema = z.union([
   z.string().regex(/^\/api\/cafe\/menu\/images\/[\w.-]+$/, "Некорректный путь изображения"),
 ]);
 
+/** Копейки — минимум: иначе сумма позиций чека разойдётся с суммой платежа. */
+const priceSchema = z
+  .number()
+  .positive("Цена должна быть положительной")
+  .refine((v) => Math.abs(v * 100 - Math.round(v * 100)) < 1e-6, "Цена — не точнее копейки");
+
 export const createMenuItemSchema = z.object({
   category: z.string().min(1, "Категория обязательна").max(100),
   name: z.string().min(1, "Название обязательно").max(200),
   description: z.string().max(500).optional(),
-  price: z.number().positive("Цена должна быть положительной"),
+  price: priceSchema,
   imageUrl: imageUrlSchema.optional(),
   sortOrder: z.number().int().optional(),
 });
@@ -19,15 +25,36 @@ export const updateMenuItemSchema = createMenuItemSchema.partial().extend({
   isAvailable: z.boolean().optional(),
 });
 
+/** Те же пределы держит корзина: форма не даёт собрать заказ, который сервер отвергнет. */
+export const ORDER_LIMITS = {
+  quantity: 99,
+  items: 100,
+  deliveryTo: 50,
+  comment: 500,
+} as const;
+
 export const orderItemSchema = z.object({
   menuItemId: z.string().min(1),
-  quantity: z.number().int().positive("Количество должно быть положительным"),
+  quantity: z
+    .number()
+    .int()
+    .positive("Количество должно быть положительным")
+    .max(ORDER_LIMITS.quantity, `Не больше ${ORDER_LIMITS.quantity} штук одной позиции`),
 });
 
 export const createOrderSchema = z.object({
-  items: z.array(orderItemSchema).min(1, "Заказ должен содержать хотя бы один товар"),
-  deliveryTo: z.string().max(50).optional(),
-  comment: z.string().max(500).optional(),
+  items: z
+    .array(orderItemSchema)
+    .min(1, "Заказ должен содержать хотя бы один товар")
+    .max(ORDER_LIMITS.items, "Слишком много позиций в одном заказе"),
+  deliveryTo: z
+    .string()
+    .max(ORDER_LIMITS.deliveryTo, `Адрес доставки — не длиннее ${ORDER_LIMITS.deliveryTo} символов`)
+    .optional(),
+  comment: z
+    .string()
+    .max(ORDER_LIMITS.comment, `Комментарий — не длиннее ${ORDER_LIMITS.comment} символов`)
+    .optional(),
   bookingId: z.string().cuid("bookingId должен быть валидным CUID").optional(),
 });
 

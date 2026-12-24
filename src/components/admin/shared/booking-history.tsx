@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { formatDateTime } from "@/lib/format";
 import { ConfirmDialog } from "./confirm-dialog";
 
 export type BookingHistoryEntry = {
@@ -39,17 +40,6 @@ type Props = {
    */
   open?: boolean;
 };
-
-function formatMoment(iso: string): string {
-  const d = new Date(iso);
-  return d.toLocaleString("ru-RU", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
 
 /**
  * Лента событий брони с кнопкой восстановления (#511).
@@ -161,7 +151,7 @@ export function BookingHistory({
                 <li key={e.id} className="border-l-2 border-zinc-200 pl-3 text-xs">
                   <div className="font-medium text-zinc-900">{e.label}</div>
                   <div className="text-zinc-500">
-                    {formatMoment(e.at)} · {e.actor}
+                    {formatDateTime(e.at)} · {e.actor}
                   </div>
                   {e.details.length > 0 && (
                     <div className="mt-0.5 text-zinc-600">{e.details.join(" · ")}</div>

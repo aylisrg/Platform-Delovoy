@@ -153,4 +153,23 @@ describe("GazeboBookingEditForm — смена даты и беседки (#439)
     const body = JSON.parse((patchCall![1] as RequestInit).body as string);
     expect(body).toMatchObject({ resourceId: "resource-1", date: "2026-09-01" });
   });
+
+  it("время до 08:00 решает сервер по часам работы модуля, а не форма", async () => {
+    vi.mocked(fetch).mockResolvedValue(jsonResponse({ success: true, data: resourcesList }));
+    const { onSaved } = renderForm();
+    fireEvent.change(screen.getByDisplayValue("13:00"), { target: { value: "07:00" } });
+    fireEvent.click(screen.getByText("Сохранить"));
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+  });
+
+  it("стёртый телефон — ошибка, а не молча сохранённый старый", async () => {
+    vi.mocked(fetch).mockResolvedValue(jsonResponse({ success: true, data: resourcesList }));
+    const { onSaved } = renderForm();
+    fireEvent.change(screen.getByPlaceholderText("Телефон"), { target: { value: " " } });
+    fireEvent.click(screen.getByText("Сохранить"));
+
+    expect(await screen.findByText("Нельзя оставить пустым: телефон")).toBeTruthy();
+    expect(onSaved).not.toHaveBeenCalled();
+  });
 });

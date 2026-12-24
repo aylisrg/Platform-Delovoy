@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Prisma } from "@prisma/client";
 
 vi.mock("@/modules/notifications/queue", () => ({
@@ -648,7 +648,7 @@ describe("addItemsToBooking", () => {
     await addItemsToBooking("booking-1", "manager-1", newItems);
 
     expect(prisma.booking.update).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: "booking-1" } })
+      expect.objectContaining({ where: expect.objectContaining({ id: "booking-1" }) })
     );
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
@@ -893,6 +893,9 @@ describe("getActiveSessions", () => {
 
     const result = await getActiveSessions();
     expect(result).toHaveLength(0);
+    // Забытые сессии — за неделю: более старые в сегодняшнюю смену не попадают.
+    const { gte, lte } = vi.mocked(prisma.booking.findMany).mock.calls.at(-1)![0]!.where!.startTime as { gte: Date; lte: Date };
+    expect(lte.getTime() - gte.getTime()).toBe(7 * 86_400_000);
   });
 
   it("calculates bill summary correctly", async () => {
@@ -1138,6 +1141,145 @@ describe("extendBooking", () => {
   });
 });
 
+// ===== Прошедшее время =====
+
+describe("прошедшее время закрыто для клиентов", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.mocked(prisma.resource.findFirst).mockResolvedValue(mockTable() as never);
+    vi.mocked(prisma.resource.findMany).mockResolvedValue([mockTable()] as never);
+    vi.mocked(prisma.booking.findFirst).mockResolvedValue(null);
+    vi.mocked(prisma.booking.findMany).mockResolvedValue([] as never);
+    vi.mocked(prisma.booking.create).mockResolvedValue(mockBooking() as never);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  const today = { resourceId: "table-1", date: "2030-08-20" };
+
+  it("бот и Mini App не бронируют начавшийся час, следующий — можно", async () => {
+    vi.setSystemTime(new Date("2030-08-20T13:00:00+03:00"));
+
+    await expect(
+      createBooking("user-1", { ...today, startTime: "13:00", endTime: "14:00" })
+    ).rejects.toMatchObject({ code: "DATE_IN_PAST" });
+    expect(prisma.booking.create).not.toHaveBeenCalled();
+    await expect(
+      createBooking("user-1", { ...today, startTime: "14:00", endTime: "15:00" })
+    ).resolves.toBeDefined();
+  });
+
+  it("«сегодня» считается по Москве: в 01:30 МСК вчерашний вечер закрыт", async () => {
+    // В UTC ещё 20 августа — старая проверка по дате такую бронь пропускала.
+    vi.setSystemTime(new Date("2030-08-21T01:30:00+03:00"));
+
+    await expect(
+      createBooking("user-1", { ...today, startTime: "20:00", endTime: "21:00" })
+    ).rejects.toMatchObject({ code: "DATE_IN_PAST" });
+  });
+
+  it("не принимает бронь вне часов работы", async () => {
+    vi.setSystemTime(new Date("2030-08-19T12:00:00+03:00"));
+
+    for (const [startTime, endTime] of [["06:00", "08:00"], ["22:00", "23:30"]]) {
+      await expect(
+        createBooking("user-1", { ...today, startTime, endTime })
+      ).rejects.toMatchObject({ code: "OUTSIDE_WORKING_HOURS" });
+    }
+  });
+
+  it("getAvailability закрывает начавшиеся слоты сегодняшнего дня", async () => {
+    vi.setSystemTime(new Date("2030-08-20T10:30:00+03:00"));
+
+    const [day] = await getAvailability("2030-08-20");
+    expect(day.slots.filter((s) => !s.isAvailable).map((s) => s.startTime)).toEqual(["08:00", "09:00", "10:00"]);
+    const [next] = await getAvailability("2030-08-21");
+    expect(next.slots.every((s) => s.isAvailable)).toBe(true);
+  });
+});
+
+// ===== Просроченные сессии =====
+
+describe("getActiveSessions — просроченная сессия остаётся на экране", () => {
+  it("не отсекает её ни по времени окончания, ни по дате и показывает счёт до планового конца", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    // 01:30 МСК следующего дня: сессия закончилась в 23:00, гость не рассчитан.
+    vi.setSystemTime(new Date("2030-08-21T01:30:00+03:00"));
+    vi.mocked(prisma.booking.findMany).mockResolvedValue([
+      mockBooking({
+        status: "CHECKED_IN", clientName: null, clientPhone: null, user: { name: "Анна", phone: "+79001112233" },
+        startTime: new Date("2030-08-20T21:00:00+03:00"), endTime: new Date("2030-08-20T23:00:00+03:00"),
+      }),
+    ] as never);
+    vi.mocked(prisma.resource.findMany).mockResolvedValue([mockTable({ pricePerHour: 300 })] as never);
+
+    const [session] = await getActiveSessions();
+    vi.useRealTimers();
+
+    const where = vi.mocked(prisma.booking.findMany).mock.calls[0][0]!.where;
+    expect(where).not.toHaveProperty("endTime");
+    expect(where).not.toHaveProperty("date");
+    expect(where).toMatchObject({ status: { in: ["CONFIRMED", "CHECKED_IN"] }, deletedAt: null });
+    expect(session).toMatchObject({ billedHours: 2, totalBill: 600, clientName: "Анна", clientPhone: "+79001112233" });
+  });
+});
+
+// ===== getAnalytics =====
+
+describe("getAnalytics", () => {
+  const session = (overrides = {}) => mockBooking({
+    startTime: new Date("2026-10-20T20:00:00+03:00"), endTime: new Date("2026-10-20T23:00:00+03:00"),
+    date: new Date("2026-10-20"), status: "COMPLETED", ...overrides,
+  });
+  const tx = (overrides: object) => ({ bookingId: "b1", createdAt: new Date("2026-10-20T20:00:00Z"), ...overrides });
+
+  beforeEach(() => {
+    vi.mocked(prisma.module.findUnique).mockResolvedValue({ config: { openHour: 8, closeHour: 23 } } as never);
+    vi.mocked(prisma.resource.findMany).mockResolvedValue([mockTable()] as never);
+  });
+
+  it("выручка — все проводки: касса, онлайн, доплаты минус возвраты; по столам и дням МСК", async () => {
+    vi.mocked(prisma.booking.findMany)
+      .mockResolvedValueOnce([session({ id: "b1" }), session({ id: "b2" })] as never)
+      .mockResolvedValueOnce([
+        { id: "b1", resourceId: "table-1", deletedAt: null },
+        { id: "b2", resourceId: "table-1", deletedAt: null },
+      ] as never);
+    vi.mocked(prisma.financialTransaction.findMany).mockResolvedValue([
+      tx({ type: "SESSION_PAYMENT", totalAmount: 900 }),
+      tx({ type: "ADJUSTMENT", totalAmount: 100 }),
+      tx({ type: "ONLINE_PAYMENT", totalAmount: 1000, bookingId: "b2" }),
+      tx({ type: "REFUND", totalAmount: -400, bookingId: "b2" }),
+      // Продажа абонемента, 01:00 МСК следующих суток: не чек и не доход стола.
+      tx({ type: "ONLINE_PAYMENT", totalAmount: 5000, bookingId: null, createdAt: new Date("2026-10-20T22:00:00Z") }),
+    ] as never);
+
+    const result = await getAnalytics("week");
+
+    expect(vi.mocked(prisma.financialTransaction.findMany).mock.calls[0][0]!.where).not.toHaveProperty("type");
+    expect(result.totalRevenue).toBe(6600);
+    expect(result.averageCheck).toBe(800);
+    expect(result.byResource).toEqual([expect.objectContaining({ resourceId: "table-1", bookings: 2, revenue: 1600 })]);
+    expect(result.byDay).toEqual([
+      { date: "2026-10-20", bookings: 2, revenue: 1600 },
+      { date: "2026-10-21", bookings: 0, revenue: 5000 },
+    ]);
+  });
+
+  it("час пик — московский, загрузка — по занятым часам, будущие брони не входят", async () => {
+    vi.mocked(prisma.booking.findMany).mockResolvedValueOnce([
+      session({ id: "b1" }), session({ id: "b2" }), session({ id: "b3", status: "CANCELLED" }),
+    ] as never);
+    vi.mocked(prisma.financialTransaction.findMany).mockResolvedValue([] as never);
+
+    const result = await getAnalytics("week");
+
+    expect(result.topHours).toEqual([{ hour: 20, bookings: 3 }]);
+    expect(result.occupancyRate).toBe(0.05); // 2 × 3 ч из 8 дней × 15 ч
+    const { date } = vi.mocked(prisma.booking.findMany).mock.calls[0][0]!.where as { date: { gte: Date; lte: Date } };
+    expect(date.lte.getTime() - date.gte.getTime()).toBe(7 * 24 * 3_600_000);
+  });
+});
+
 // ===== getBookingBill =====
 
 describe("getBookingBill", () => {
@@ -1156,9 +1298,9 @@ describe("getBookingBill", () => {
     expect(bill.totalBill).toBe(1000);
     expect(bill.prepaidAmount).toBeCloseTo(350.30);
     expect(bill.onlinePaidAmount).toBe(300);
-    expect(prisma.booking.findFirst).toHaveBeenCalledWith({
+    expect(prisma.booking.findFirst).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: "booking-1", moduleSlug: "ps-park", deletedAt: null },
-    });
+    }));
   });
 
   it("calculates bill correctly", async () => {
@@ -1645,8 +1787,11 @@ describe("soft-delete filter (deletedAt: null) in read functions", () => {
     vi.mocked(prisma.booking.findMany)
       // 1st call: non-deleted bookings
       .mockResolvedValueOnce([mockBooking({ status: "COMPLETED" })] as never)
-      // 2nd call: inside the "deletedBookingIds" lookup
-      .mockResolvedValueOnce([{ id: "deleted-1" }] as never);
+      // 2nd call: брони, к которым относятся проводки
+      .mockResolvedValueOnce([
+        { id: "alive", resourceId: "table-1", deletedAt: null },
+        { id: "deleted-1", resourceId: "table-1", deletedAt: new Date() },
+      ] as never);
     vi.mocked(prisma.financialTransaction.findMany).mockResolvedValue([
       { id: "tx-1", bookingId: "alive", totalAmount: 500, createdAt: new Date() },
       { id: "tx-2", bookingId: "deleted-1", totalAmount: 1000, createdAt: new Date() },
@@ -1691,6 +1836,8 @@ describe("soft-delete filter (deletedAt: null) in read functions", () => {
           OR: [
             { clientName: { contains: "Петров", mode: "insensitive" } },
             { clientPhone: { contains: "Петров", mode: "insensitive" } },
+            { user: { name: { contains: "Петров", mode: "insensitive" } } },
+            { user: { phone: { contains: "Петров", mode: "insensitive" } } },
           ],
         }),
       })
@@ -1765,7 +1912,7 @@ describe("softDeleteBooking", () => {
 
     expect(prisma.booking.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "booking-1" },
+        where: expect.objectContaining({ id: "booking-1" }),
         data: expect.objectContaining({ deletedAt: expect.any(Date) }),
       })
     );
@@ -2046,6 +2193,16 @@ describe("updateBookingStatus subscription path (F7)", () => {
           cashAmount: 0,
           cardAmount: 0,
           metadata: expect.objectContaining({ paymentMethod: "SUBSCRIPTION" }),
+        }),
+      })
+    );
+    // Отметка на самой брони: денег на ней нет, но счёт закрыт.
+    expect(prisma.booking.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          metadata: expect.objectContaining({
+            bill: expect.objectContaining({ paidBySubscriptionId: "sub-1" }),
+          }),
         }),
       })
     );

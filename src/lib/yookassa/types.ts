@@ -82,6 +82,10 @@ export const yooRefundSchema = z.object({
 
 export type YooRefund = z.infer<typeof yooRefundSchema>;
 
+export const yooRefundListSchema = z.object({
+  items: z.array(yooRefundSchema),
+});
+
 // === Ошибка API ===
 
 export const yooErrorSchema = z.object({

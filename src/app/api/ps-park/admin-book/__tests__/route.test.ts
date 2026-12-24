@@ -31,6 +31,7 @@ vi.mock("@/modules/ps-park/service", async () => {
 
 import { POST } from "../route";
 import { PSBookingError } from "@/modules/ps-park/service";
+import { ClientError } from "@/modules/clients/service";
 
 function makeRequest(body: unknown) {
   return new NextRequest("http://localhost/api/ps-park/admin-book", {
@@ -64,6 +65,21 @@ describe("POST /api/ps-park/admin-book", () => {
     expect(body.success).toBe(true);
     expect(mockCreateAdminBooking).toHaveBeenCalledWith("mgr-1", expect.objectContaining({ clientName: "Иван" }));
     expect(mockLogAudit).toHaveBeenCalledWith("mgr-1", "booking.admin_create", "Booking", "bk-1", expect.any(Object));
+  });
+
+  it("телефон не удалось разобрать — 422 с причиной, а не 500", async () => {
+    mockCreateAdminBooking.mockRejectedValue(
+      new ClientError("INVALID_PHONE", "Некорректный формат телефона")
+    );
+
+    const res = await POST(makeRequest(validBody));
+
+    expect(res.status).toBe(422);
+    expect((await res.json()).error).toEqual({
+      code: "INVALID_PHONE",
+      message: "Некорректный формат телефона",
+    });
+    expect(mockLogAudit).not.toHaveBeenCalled();
   });
 
   it("требует авторизацию — 401", async () => {

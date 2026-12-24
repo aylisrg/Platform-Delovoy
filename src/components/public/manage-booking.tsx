@@ -8,7 +8,7 @@ import {
   OfferAcceptance,
   type SummaryLine,
 } from "@/components/public/offer-acceptance";
-import { formatDate } from "@/lib/format";
+import { formatDate, toISODate } from "@/lib/format";
 import { trackDashboard } from "@/components/public/dashboard/tracking";
 
 /**
@@ -56,6 +56,15 @@ export function ManageBooking({
   const [penaltyAmount, setPenaltyAmount] = useState(0);
 
   const summary = buildCancellationSummary();
+  const isOpen = view.status === "PENDING" || view.status === "CONFIRMED";
+  // По ссылке из письма право на оплату решает сама бронь: кабинет считает его
+  // на сервере и передаёт флагом, страница по токену — нет.
+  const canRetryPayment =
+    allowPaymentRetry ||
+    (!!token &&
+      view.totalPrice > 0 &&
+      view.paidAmount === 0 &&
+      view.refund.hoursUntilStart > 0);
   const Heading = endpoint ? "h2" : "h1";
 
   async function call(body: Record<string, unknown>) {
@@ -135,7 +144,7 @@ export function ManageBooking({
 
   const orderLines: SummaryLine[] = [
     {
-      label: `${view.resourceName} · ${formatDate(view.date + "T00:00:00")}`,
+      label: `${view.resourceName} · ${formatDate(view.date)}`,
       value: "",
       muted: true,
     },
@@ -192,7 +201,7 @@ export function ManageBooking({
         <dl className="space-y-2 text-sm">
           {[
             ["Беседка", view.resourceName],
-            ["Дата", formatDate(view.date + "T00:00:00")],
+            ["Дата", formatDate(view.date)],
             ["Время", `${view.startTime}–${view.endTime}`],
             ...(view.guestName ? [["Гость", view.guestName]] : []),
           ].map(([label, value]) => (
@@ -299,7 +308,7 @@ export function ManageBooking({
                     <input
                       type="date"
                       value={newDate}
-                      min={new Date().toISOString().split("T")[0]}
+                      min={toISODate(new Date())}
                       onChange={(e) => setNewDate(e.target.value)}
                       className="w-full rounded-xl border border-black/[0.08] px-3 py-2.5 text-sm"
                     />
@@ -361,7 +370,7 @@ export function ManageBooking({
           <p className="text-sm text-[#86868b]">{view.reschedule.reason}</p>
         ))}
 
-      {allowPaymentRetry &&
+      {canRetryPayment &&
         !view.acceptanceRequired &&
         !view.paymentUrl &&
         view.status === "PENDING" && (
@@ -379,8 +388,8 @@ export function ManageBooking({
           </button>
         )}
 
-      {/* Отмена — всегда доступна, без объяснения причин */}
-      {canCancel && (
+      {/* Отмена — доступна, пока бронь не началась и не закрыта, без объяснения причин */}
+      {canCancel && isOpen && (
         <section className="rounded-2xl border border-black/[0.08] p-5">
           <h2 className="font-[family-name:var(--font-manrope)] text-base font-semibold text-[#1d1d1f]">
             Отменить бронирование

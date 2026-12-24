@@ -66,6 +66,15 @@ afterEach(() => {
 });
 
 describe("getGazebosMarketingStats", () => {
+  it("не кэширует сбой Яндекса", async () => {
+    vi.mocked(getYandexMarketingStats).mockResolvedValue({
+      ...mockYandexStats,
+      direct: { ...mockYandexStats.direct, failed: true },
+    });
+    await getGazebosMarketingStats();
+    expect(redis.setex).not.toHaveBeenCalled();
+  });
+
   it("returns combined avito and yandex stats", async () => {
     const result = await getGazebosMarketingStats();
 

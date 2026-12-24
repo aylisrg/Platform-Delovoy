@@ -49,6 +49,13 @@ describe("createMenuItemSchema", () => {
     expect(result.success).toBe(false);
   });
 
+  it("цена — не точнее копейки", () => {
+    const parse = (price: number) =>
+      createMenuItemSchema.safeParse({ category: "Кофе", name: "Латте", price }).success;
+    for (const price of [250, 149.9, 8.2, 0.29, 1.005 * 100, 19999.99]) expect(parse(price), String(price)).toBe(true);
+    for (const price of [149.999, 0.001, 33.333]) expect(parse(price), String(price)).toBe(false);
+  });
+
   it("rejects zero price", () => {
     const result = createMenuItemSchema.safeParse({
       category: "Напитки",
@@ -110,6 +117,22 @@ describe("createOrderSchema", () => {
       comment: "Без острого",
     });
     expect(result.success).toBe(true);
+  });
+
+  it("ограничивает количество и число позиций — тем же, что даёт набрать корзина", () => {
+    const line = (quantity: number) => ({ menuItemId: "item-1", quantity });
+    expect(createOrderSchema.safeParse({ items: [line(99)] }).success).toBe(true);
+    expect(createOrderSchema.safeParse({ items: [line(100)] }).success).toBe(false);
+    expect(createOrderSchema.safeParse({ items: Array(100).fill(line(1)) }).success).toBe(true);
+    expect(createOrderSchema.safeParse({ items: Array(101).fill(line(1)) }).success).toBe(false);
+  });
+
+  it("слишком длинные адрес и комментарий: понятное сообщение по-русски", () => {
+    const items = [{ menuItemId: "item-1", quantity: 1 }];
+    const office = createOrderSchema.safeParse({ items, deliveryTo: "x".repeat(51) });
+    const comment = createOrderSchema.safeParse({ items, comment: "x".repeat(501) });
+    expect(office.error?.issues[0].message).toContain("не длиннее 50");
+    expect(comment.error?.issues[0].message).toContain("не длиннее 500");
   });
 
   it("rejects empty items array", () => {

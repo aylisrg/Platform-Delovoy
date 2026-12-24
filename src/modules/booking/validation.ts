@@ -162,3 +162,13 @@ export const weekTimelineQuerySchema = z.object({
   weekStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Формат даты: YYYY-MM-DD"),
 });
 export type WeekTimelineQuery = z.infer<typeof weekTimelineQuerySchema>;
+
+const slotTimeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Формат времени: HH:mm");
+
+/** Слот из бота и Mini App: без проверки мусор в дате доходил до базы и давал 500. */
+export const slotRequestSchema = z.object({
+  resourceId: z.string().min(1, "ID ресурса обязателен").max(100),
+  date: z.iso.date("Формат даты: YYYY-MM-DD"),
+  startTime: slotTimeSchema,
+  endTime: slotTimeSchema,
+});

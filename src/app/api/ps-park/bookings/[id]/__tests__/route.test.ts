@@ -37,7 +37,7 @@ vi.mock("@/lib/deletion", () => ({
 vi.mock("@/lib/db", () => ({ prisma: {} }));
 
 import { GET, PATCH } from "../route";
-import { getBooking as mockGetBooking } from "@/modules/ps-park/service";
+import { PSBookingError, getBooking as mockGetBooking } from "@/modules/ps-park/service";
 
 const params = Promise.resolve({ id: "bk-1" });
 
@@ -238,5 +238,16 @@ describe("PATCH /api/ps-park/bookings/:id — валидация тела (#432)
 
     expect(res.status).toBe(401);
     expect(mockUpdateBookingStatus).not.toHaveBeenCalled();
+  });
+});
+
+describe("PATCH /api/ps-park/bookings/:id — коды ответа сервиса", () => {
+  it.each(["BOOKING_CHANGED", "BOOKING_CONFLICT"])("%s → 409", async (code) => {
+    mockUpdateBookingStatus.mockRejectedValue(new PSBookingError(code, "причина"));
+
+    const res = await PATCH(makeRequest({ status: "CONFIRMED" }), { params });
+
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toMatchObject({ code, message: "причина" });
   });
 });

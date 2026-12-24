@@ -11,7 +11,8 @@ import {
 import { auth } from "@/lib/auth";
 import { logAudit } from "@/lib/logger";
 import { authorizeSuperadminDeletion, logDeletion } from "@/lib/deletion";
-import { getBooking, updateBookingStatus, cancelBooking, rescheduleBooking, BookingError } from "@/modules/gazebos/service";
+import { getBooking, updateBookingStatus, cancelBooking, rescheduleBooking, softDeleteBooking, BookingError } from "@/modules/gazebos/service";
+import { BOOKING_CHANGED } from "@/modules/booking/write-guard";
 import { enqueueNotification } from "@/modules/notifications/queue";
 import { formatTime } from "@/lib/format";
 import { hasRole } from "@/lib/permissions";
@@ -173,10 +174,12 @@ export async function PATCH(
         "ALREADY_CANCELLED",
         "BOOKING_CONFLICT",
         "BOOKING_NOT_EDITABLE",
+        BOOKING_CHANGED,
       ]);
       const unprocessableCodes = new Set([
         "DISCOUNT_EXCEEDS_LIMIT",
         "PAYMENT_REQUIRED",
+        "PAYMENT_EXCEEDS_BILL",
         "OUTSIDE_WORKING_HOURS",
         "INVALID_TIME_RANGE",
         "DURATION_BELOW_MIN",
@@ -217,11 +220,7 @@ export async function DELETE(
     const booking = await getBooking(id);
     if (!booking) return apiNotFound("Бронирование не найдено");
 
-    const { prisma } = await import("@/lib/db");
-    await prisma.booking.update({
-      where: { id },
-      data: { deletedAt: new Date() },
-    });
+    await softDeleteBooking(id, authz.actor.id);
 
     await logDeletion(authz, {
       entity: "Booking",
@@ -232,6 +231,7 @@ export async function DELETE(
     });
 
     // Notify the dedicated gazebos Telegram channel (if enabled for this event).
+    const { prisma } = await import("@/lib/db");
     const resource = await prisma.resource.findUnique({
       where: { id: booking.resourceId },
       select: { name: true },
@@ -251,7 +251,10 @@ export async function DELETE(
     });
 
     return apiResponse({ id, deletedAt: new Date().toISOString() });
-  } catch {
+  } catch (error) {
+    if (error instanceof BookingError) {
+      return apiError(error.code, error.message, error.code === BOOKING_CHANGED ? 409 : 400);
+    }
     return apiServerError();
   }
 }

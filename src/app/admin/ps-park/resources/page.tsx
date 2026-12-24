@@ -3,10 +3,13 @@ import { Badge } from "@/components/ui/badge";
 import { listTables } from "@/modules/ps-park/service";
 import { TableEditor } from "@/components/admin/ps-park/table-editor";
 import { TableCreator } from "@/components/admin/ps-park/table-creator";
+import { requireAdminSectionPage } from "@/lib/require-admin-section-page";
 
 export const dynamic = "force-dynamic";
 
 export default async function PSParkResourcesPage() {
+  await requireAdminSectionPage("ps-park");
+
   // activeOnly=false — админ видит и отключённые столы (бейдж «Отключен»),
   // но не мягко удалённые: listTables() всегда фильтрует deletedAt (#675).
   const resources = await listTables(false);

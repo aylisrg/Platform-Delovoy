@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db";
 import type { OrderStatus } from "@prisma/client";
+import { parseMoscowDateTime, toISODate } from "@/lib/format";
 import { enqueueNotification } from "@/modules/notifications/queue";
 import { createOnlinePayment } from "@/modules/payments/service";
 import { PaymentError } from "@/modules/payments/types";
@@ -366,6 +367,22 @@ export async function getOrder(id: string) {
   });
 }
 
+/** CAS по статусу: заказ, который успели изменить параллельно, не перезаписываем. */
+async function changeOrderStatus(id: string, from: OrderStatus, to: OrderStatus) {
+  try {
+    return await prisma.order.update({
+      where: { id, status: from },
+      data: { status: to },
+      include: { items: true },
+    });
+  } catch (err) {
+    if ((err as { code?: string }).code === "P2025") {
+      throw new OrderError("ORDER_CHANGED", "Заказ уже изменён. Обновите страницу");
+    }
+    throw err;
+  }
+}
+
 export async function updateOrderStatus(id: string, status: OrderStatus) {
   const order = await prisma.order.findFirst({
     where: { id, moduleSlug: MODULE_SLUG },
@@ -388,11 +405,7 @@ export async function updateOrderStatus(id: string, status: OrderStatus) {
     );
   }
 
-  const updated = await prisma.order.update({
-    where: { id },
-    data: { status },
-    include: { items: true },
-  });
+  const updated = await changeOrderStatus(id, order.status, status);
 
   const eventMap: Record<string, string> = {
     PREPARING: "order.preparing",
@@ -429,11 +442,7 @@ export async function cancelOrder(id: string, userId: string) {
     throw new OrderError("INVALID_STATUS_TRANSITION", "Можно отменить только новый заказ");
   }
 
-  const updated = await prisma.order.update({
-    where: { id },
-    data: { status: "CANCELLED" },
-    include: { items: true },
-  });
+  const updated = await changeOrderStatus(id, order.status, "CANCELLED");
 
   enqueueNotification({
     type: "order.cancelled",
@@ -452,14 +461,16 @@ export async function cancelOrder(id: string, userId: string) {
 
 // === STATS (статистика продаж для админки) ===
 
+const DAY_MS = 86_400_000;
+
 /**
  * «Учитываемый заказ»: не удалён, не отменён, и либо оплачен онлайн (paidAt),
  * либо доведён до выдачи (DELIVERED — менеджерские/кассовые заказы без
  * онлайн-оплаты). Дата продажи — paidAt ?? createdAt.
  */
 export async function getCafeStats(query: CafeStatsQuery): Promise<CafeStats> {
-  const from = new Date(query.dateFrom);
-  const to = new Date(`${query.dateTo}T23:59:59.999`);
+  const from = parseMoscowDateTime(query.dateFrom, "00:00");
+  const to = new Date(parseMoscowDateTime(query.dateTo, "00:00").getTime() + DAY_MS - 1);
 
   const orders = await prisma.order.findMany({
     where: {
@@ -492,7 +503,7 @@ export async function getCafeStats(query: CafeStatsQuery): Promise<CafeStats> {
       onlineCount += 1;
     }
 
-    const saleDate = (order.paidAt ?? order.createdAt).toISOString().split("T")[0];
+    const saleDate = toISODate(order.paidAt ?? order.createdAt);
     const day = byDayMap.get(saleDate) ?? { orders: 0, revenue: 0 };
     day.orders += 1;
     day.revenue += amount;

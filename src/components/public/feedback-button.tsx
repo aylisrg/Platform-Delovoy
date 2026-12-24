@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { useEffect, useState, useRef } from "react";
 import { useSession } from "next-auth/react";
+import { useModalFocus } from "@/hooks/use-modal-focus";
 import { OfficeCombobox, type OfficeOption } from "@/components/ui/office-combobox";
 
 type FeedbackType = "BUG" | "SUGGESTION";
@@ -16,8 +17,20 @@ export function FeedbackButton() {
   const [screenshot, setScreenshot] = useState<File | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [success, setSuccess] = useState(false);
+  const [screenshotFailed, setScreenshotFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dialogRef = useModalFocus<HTMLDivElement>(isOpen, () => {
+    if (!isSubmitting) setIsOpen(false);
+  });
+
+  useEffect(
+    () => () => {
+      if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+    },
+    [],
+  );
 
   // Only show for authenticated users
   if (!session?.user) return null;
@@ -56,9 +69,13 @@ export function FeedbackButton() {
         return;
       }
 
+      resetForm();
       setSuccess(true);
-      setTimeout(() => {
-        resetForm();
+      const failed = Boolean(data.data?.screenshotFailed);
+      setScreenshotFailed(failed);
+      // С предупреждением окно закрывает сам человек: за две секунды не прочесть.
+      if (failed) return;
+      closeTimerRef.current = setTimeout(() => {
         setIsOpen(false);
         setSuccess(false);
       }, 2000);
@@ -104,6 +121,8 @@ export function FeedbackButton() {
       {/* Floating button */}
       <button
         onClick={() => {
+          // Иначе таймер прошлой отправки закроет только что открытое окно.
+          if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
           setIsOpen(true);
           setSuccess(false);
           setError(null);
@@ -131,9 +150,17 @@ export function FeedbackButton() {
           />
 
           {/* Modal */}
-          <div className="relative w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+          <div
+            ref={dialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="feedback-dialog-title"
+            className="relative w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl"
+          >
             {/* Close button */}
             <button
+              type="button"
+              aria-label="Закрыть"
               onClick={() => setIsOpen(false)}
               disabled={isSubmitting}
               className="absolute right-4 top-4 text-zinc-400 hover:text-zinc-600"
@@ -143,16 +170,22 @@ export function FeedbackButton() {
               </svg>
             </button>
 
-            <h2 className="mb-4 text-lg font-semibold text-zinc-900">Обратная связь</h2>
+            <h2 id="feedback-dialog-title" className="mb-4 text-lg font-semibold text-zinc-900">Обратная связь</h2>
 
             {success ? (
-              <div className="flex flex-col items-center gap-3 py-8">
+              <div role="status" className="flex flex-col items-center gap-3 py-8">
                 <div className="flex h-12 w-12 items-center justify-center rounded-full bg-green-100">
                   <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#16a34a" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M20 6L9 17l-5-5" />
                   </svg>
                 </div>
                 <p className="text-sm font-medium text-zinc-700">Обращение отправлено. Спасибо!</p>
+                {screenshotFailed && (
+                  <p className="text-center text-sm text-amber-700">
+                    Снимок экрана не сохранился. Если без него не обойтись, опишите проблему
+                    подробнее ещё одним обращением.
+                  </p>
+                )}
               </div>
             ) : (
               <form onSubmit={handleSubmit} className="space-y-4">
@@ -160,6 +193,7 @@ export function FeedbackButton() {
                 <div className="flex gap-2">
                   <button
                     type="button"
+                    aria-pressed={type === "BUG"}
                     onClick={() => setType("BUG")}
                     className={`flex-1 rounded-lg border px-3 py-2 text-sm font-medium transition-colors ${
                       type === "BUG"
@@ -171,6 +205,7 @@ export function FeedbackButton() {
                   </button>
                   <button
                     type="button"
+                    aria-pressed={type === "SUGGESTION"}
                     onClick={() => setType("SUGGESTION")}
                     className={`flex-1 rounded-lg border px-3 py-2 text-sm font-medium transition-colors ${
                       type === "SUGGESTION"
@@ -185,6 +220,7 @@ export function FeedbackButton() {
                 {/* Description */}
                 <div>
                   <textarea
+                    aria-label="Описание"
                     value={description}
                     onChange={(e) => setDescription(e.target.value)}
                     placeholder="Опишите проблему или предложение..."
@@ -245,6 +281,7 @@ export function FeedbackButton() {
                 {/* Urgent toggle */}
                 <button
                   type="button"
+                  aria-pressed={isUrgent}
                   onClick={() => setIsUrgent(!isUrgent)}
                   className={`w-full rounded-lg border-2 px-4 py-2.5 text-sm font-semibold transition-all ${
                     isUrgent
@@ -262,7 +299,7 @@ export function FeedbackButton() {
 
                 {/* Error */}
                 {error && (
-                  <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">{error}</p>
+                  <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">{error}</p>
                 )}
 
                 {/* Submit */}

@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/db";
 import { bufferedOverlapWhere, getCleaningBufferMinutes, isSlotBlocked } from "@/modules/booking/cleaning-buffer";
-import type { BookingStatus } from "@prisma/client";
+import type { Booking, BookingStatus, Prisma } from "@prisma/client";
 import { enqueueNotification } from "@/modules/notifications/queue";
 import {
   validateAndSnapshotItems,
@@ -12,6 +12,13 @@ import { assertValidTransition, ACTIVE_BOOKING_STATUSES } from "@/modules/bookin
 import { computeCancellationPenalty } from "@/modules/booking/cancellation";
 import { buildCheckInMetadata, buildNoShowMetadata } from "@/modules/booking/checkin";
 import { lockSlot, handleOverlapBackstop } from "@/modules/booking/slot-lock";
+import { getAnalyticsRange } from "@/modules/booking/analytics-range";
+import {
+  BOOKING_CHANGED,
+  BOOKING_CHANGED_MESSAGE,
+  updateUnchangedBooking,
+} from "@/modules/booking/write-guard";
+import { findLiveBookingPayment } from "@/modules/booking/live-payment";
 import { getPrepaidAmount } from "@/modules/booking/prepayment";
 import { isHiddenFromStaff } from "@/modules/booking/payment-flow";
 import type {
@@ -38,7 +45,7 @@ import {
 } from "@/modules/booking/offer";
 import { checkRescheduleEligibility, markRescheduleUsed } from "@/modules/booking/manage";
 import { RESCHEDULE_WINDOW_DAYS } from "@/modules/booking/cancellation-summary";
-import { getResourcePricing, computeGazeboPricing, gazeboBookingRevenue } from "./pricing";
+import { getResourcePricing, computeGazeboPricing, gazeboBookingRevenue, getCheckoutTotal } from "./pricing";
 import { formatTime, getMoscowHour, parseMoscowDateTime } from "@/lib/format";
 import { log, logAudit } from "@/lib/logger";
 import { upsertClientByPhone } from "@/modules/clients/service";
@@ -356,9 +363,10 @@ export async function createBooking(
   const start = parseDatetime(date, startTime);
   const end = parseDatetime(date, endTime);
 
-  // Check date is not in the past
-  if (bookingDate < new Date(new Date().toISOString().split("T")[0])) {
-    throw new BookingError("DATE_IN_PAST", "Нельзя бронировать на прошедшую дату");
+  // Сравниваем момент начала, а не календарную дату: дата в UTC отставала бы от
+  // московской до 03:00, а уже прошедшие часы сегодняшнего дня продавались бы.
+  if (start <= new Date()) {
+    throw new BookingError("DATE_IN_PAST", "Нельзя бронировать на прошедшее время");
   }
 
   // Единственная верхняя граница — часы работы. Раньше не проверялись нигде,
@@ -436,6 +444,9 @@ export async function createBooking(
         metadata: {
           ...(guestCount && { guestCount }),
           ...(comment && { comment }),
+          // У гостя нет профиля: без сохранённого адреса некуда отправить
+          // чек, подтверждение и ссылку на управление бронью.
+          ...(input.email && { email: input.email }),
           ...(itemSnapshots.length > 0 && {
             items: itemSnapshots,
             itemsTotal: itemsTotal.toFixed(2),
@@ -525,7 +536,7 @@ export async function createBooking(
     // просто узнает об отмене за неоплату, как раньше.
     try {
       await prisma.booking.update({
-        where: { id: booking.id },
+        where: { id: booking.id, status: "PENDING" },
         data: {
           metadata: {
             ...((booking.metadata as BookingMetadata | null) ?? {}),
@@ -574,13 +585,19 @@ export async function createBookingPayment(
   const amount = Number(metadata.totalPrice ?? 0);
   if (!Number.isFinite(amount) || amount <= 0) return null;
 
+  // Сразу после создания брони ссылок ещё нет — искать нечего.
+  if (!options.cancelOnDataError) {
+    const live = await findLiveBookingPayment(booking.id, amount);
+    if (live) return { id: live.id, confirmationUrl: live.confirmationUrl };
+  }
+
   const resource = await prisma.resource.findUnique({
     where: { id: booking.resourceId },
     select: { name: true },
   });
   const contact = await resolvePaymentContact(
     booking.userId,
-    undefined,
+    metadata.email,
     booking.clientPhone ?? undefined
   );
   const date = booking.date.toISOString().split("T")[0];
@@ -913,9 +930,11 @@ export async function rescheduleBooking(
   const start = parseDatetime(effDate, effStart);
   const end = parseDatetime(effDate, effEnd);
 
+  // Минимум, как и часы работы, проверяем только при смене времени: бронь,
+  // оформленная до изменения настройки, не должна мешать правке контакта.
   const minHours = await getMinBookingHours();
   const durationHours = (end.getTime() - start.getTime()) / 3_600_000;
-  if (durationHours < minHours) {
+  if (timeChanged && durationHours < minHours) {
     throw new BookingError(
       "DURATION_BELOW_MIN",
       `Минимальное бронирование — ${minHours} ${pluralHours(minHours)}`
@@ -1009,17 +1028,14 @@ export async function rescheduleBooking(
       }
     }
 
-    return tx.booking.update({
-      where: { id: bookingId },
-      data: {
-        resourceId: effResourceId,
-        date: new Date(effDate),
-        startTime: start,
-        endTime: end,
-        ...(input.clientName !== undefined && { clientName: input.clientName }),
-        ...(input.clientPhone !== undefined && { clientPhone: input.clientPhone }),
-        metadata: JSON.parse(JSON.stringify(newMeta)),
-      },
+    return writeBookingSnapshot(tx, booking, {
+      resourceId: effResourceId,
+      date: new Date(effDate),
+      startTime: start,
+      endTime: end,
+      ...(input.clientName !== undefined && { clientName: input.clientName }),
+      ...(input.clientPhone !== undefined && { clientPhone: input.clientPhone }),
+      metadata: JSON.parse(JSON.stringify(newMeta)),
     });
   }).catch(async (err) => {
     if (await handleOverlapBackstop(err, MODULE_SLUG, effResourceId)) {
@@ -1065,6 +1081,17 @@ export async function rescheduleBooking(
   return updated;
 }
 
+/** Не даёт записать поверх брони, которую успели изменить после чтения. */
+async function writeBookingSnapshot(
+  db: Pick<Prisma.TransactionClient, "booking">,
+  booking: Booking,
+  data: Prisma.BookingUncheckedUpdateInput
+): Promise<Booking> {
+  const updated = await updateUnchangedBooking(db, booking, data);
+  if (!updated) throw new BookingError(BOOKING_CHANGED, BOOKING_CHANGED_MESSAGE);
+  return updated;
+}
+
 export async function updateBookingStatus(
   id: string,
   status: BookingStatus,
@@ -1097,6 +1124,12 @@ export async function updateBookingStatus(
     throw new BookingError(e.code ?? "INVALID_STATUS_TRANSITION", e.message ?? "Недопустимый переход");
   }
 
+  // Заезд и неявка — не просто смена статуса: им нужны отметка времени в
+  // metadata и проверка, что слот неявки не отдали другому гостю. Здесь же
+  // клиенту ушло бы «бронь завершена».
+  if (managerId && status === "CHECKED_IN") return checkInBooking(id, managerId);
+  if (managerId && status === "NO_SHOW") return markNoShow(id, managerId);
+
   const resource = await prisma.resource.findUnique({
     where: { id: booking.resourceId },
   });
@@ -1118,12 +1151,9 @@ export async function updateBookingStatus(
 
   if (status === "CONFIRMED" && items.length > 0) {
     updated = await prisma.$transaction(async (tx) => {
-      const b = await tx.booking.update({
-        where: { id },
-        data: {
-          status,
-          ...(managerId && { managerId }),
-        },
+      const b = await writeBookingSnapshot(tx, booking, {
+        status,
+        ...(managerId && { managerId }),
       });
       await saleBookingItems(tx, id, MODULE_SLUG, items, performedById);
       return b;
@@ -1134,13 +1164,10 @@ export async function updateBookingStatus(
     items.length > 0
   ) {
     updated = await prisma.$transaction(async (tx) => {
-      const b = await tx.booking.update({
-        where: { id },
-        data: {
-          status,
-          ...(managerId && { managerId }),
-          ...(cancelReason && { cancelReason }),
-        },
+      const b = await writeBookingSnapshot(tx, booking, {
+        status,
+        ...(managerId && { managerId }),
+        ...(cancelReason && { cancelReason }),
       });
       await returnBookingItems(tx, id, MODULE_SLUG, items, performedById);
       return b;
@@ -1148,6 +1175,7 @@ export async function updateBookingStatus(
   } else if (status === "COMPLETED") {
     // === CHECKOUT with optional discount + payment gate ===
     const existingMeta = (booking.metadata as BookingMetadata | null) ?? {};
+    const originalTotal = getCheckoutTotal(booking, resource?.pricePerHour);
     let discountData: BookingDiscount | undefined;
 
     if (discountInput && discountInput.discountPercent > 0) {
@@ -1159,13 +1187,12 @@ export async function updateBookingStatus(
         );
       }
 
-      const originalAmount = Number(existingMeta.totalPrice ?? 0);
-      const { discountAmount, finalAmount } = applyDiscount(originalAmount, discountInput.discountPercent);
+      const { discountAmount, finalAmount } = applyDiscount(originalTotal, discountInput.discountPercent);
 
       discountData = {
         percent: discountInput.discountPercent,
         amount: discountAmount.toFixed(2),
-        originalAmount: originalAmount.toFixed(2),
+        originalAmount: originalTotal.toFixed(2),
         finalAmount: finalAmount.toFixed(2),
         reason: discountInput.discountReason,
         ...(discountInput.discountNote && { note: discountInput.discountNote }),
@@ -1176,7 +1203,6 @@ export async function updateBookingStatus(
 
     // totalBill: post-discount snapshot of metadata.totalPrice.
     // gazebos pricing is fixed-at-booking, not pay-as-you-go like PS Park.
-    const originalTotal = Number(existingMeta.totalPrice ?? 0);
     const completedTotalBill = discountData
       ? Number(discountData.finalAmount)
       : originalTotal;
@@ -1192,21 +1218,36 @@ export async function updateBookingStatus(
     // PAYMENT_REQUIRED gate — see ADR 2026-05-04-gazebos-payment-required-on-complete.
     // CRON not used in gazebos today, but the actorRole branch keeps the door
     // closed to a future cron auto-completion regression.
-    if (actorRole !== "CRON" && completedTotalBill > 0) {
+    if (actorRole !== "CRON") {
       const paidByOperator = (cashAmount ?? 0) + (cardAmount ?? 0);
-      if (paidByOperator + onlinePaid + prepaid < completedTotalBill) {
-        const shortfall =
-          Math.round((completedTotalBill - onlinePaid - prepaid - paidByOperator) * 100) / 100;
+      // В копейках: иначе 100.1 + 200.2 «не дотягивает» до счёта 300.3.
+      const shortfall =
+        Math.round((completedTotalBill - onlinePaid - prepaid - paidByOperator) * 100) / 100;
+      if (completedTotalBill > 0 && shortfall > 0) {
         throw new BookingError(
           "PAYMENT_REQUIRED",
           `Необходимо принять оплату: не хватает ${shortfall.toLocaleString("ru-RU")} ₽`,
           { shortfall, totalBill: completedTotalBill, paid: paidByOperator, onlinePaid, prepaid }
         );
       }
+      // Лишнее на месте — почти всегда полный счёт, принятый поверх уже
+      // засчитанной предоплаты: в кассу легли бы деньги, которых там нет.
+      // Нулевой приём не блокируем никогда: если онлайн заплачено больше
+      // (перенос на более дешёвое время), это разбирают возвратом, а бронь
+      // завершить всё равно нужно.
+      if (paidByOperator > 0 && shortfall < 0) {
+        const due = Math.max(0, Math.round((completedTotalBill - onlinePaid - prepaid) * 100) / 100);
+        throw new BookingError(
+          "PAYMENT_EXCEEDS_BILL",
+          `Сумма больше остатка к оплате: осталось принять ${due.toLocaleString("ru-RU")} ₽, указано ${paidByOperator.toLocaleString("ru-RU")} ₽`,
+          { due, totalBill: completedTotalBill, paid: paidByOperator, onlinePaid, prepaid }
+        );
+      }
     }
 
-    const resolvedCash = cashAmount ?? Math.max(0, completedTotalBill - onlinePaid - prepaid);
     const resolvedCard = cardAmount ?? 0;
+    const resolvedCash =
+      cashAmount ?? Math.max(0, completedTotalBill - onlinePaid - prepaid - resolvedCard);
 
     const managerUser = managerId
       ? await prisma.user.findUnique({
@@ -1227,7 +1268,7 @@ export async function updateBookingStatus(
     updated = await prisma.$transaction(async (tx) => {
       // Idempotent COMPLETE — same race-guard pattern as PS Park (F1).
       const res = await tx.booking.updateMany({
-        where: { id, status: { in: ["CONFIRMED", "CHECKED_IN"] } },
+        where: { id, status: { in: ["CONFIRMED", "CHECKED_IN"] }, updatedAt: booking.updatedAt },
         data: {
           status,
           ...(managerId && { managerId }),
@@ -1236,10 +1277,14 @@ export async function updateBookingStatus(
           cardAmount: resolvedCard,
         },
       });
-      if (res.count === 0) {
-        throw new BookingError("ALREADY_COMPLETED", "Бронирование уже завершено");
-      }
       const b = await tx.booking.findUniqueOrThrow({ where: { id } });
+      if (res.count === 0) {
+        // Статус прежний — значит, изменилось другое (например, пришла
+        // онлайн-оплата): счёт надо пересчитать, а не считать бронь закрытой.
+        throw b.status === booking.status
+          ? new BookingError(BOOKING_CHANGED, BOOKING_CHANGED_MESSAGE)
+          : new BookingError("ALREADY_COMPLETED", "Бронирование уже завершено");
+      }
 
       // Financial ledger — immutable revenue record. Онлайн-часть уже проведена
       // отдельной ONLINE_PAYMENT-строкой из вебхука; здесь фиксируется только
@@ -1328,13 +1373,10 @@ export async function updateBookingStatus(
       return b;
     });
   } else {
-    updated = await prisma.booking.update({
-      where: { id },
-      data: {
-        status,
-        ...(managerId && { managerId }),
-        ...(cancelReason && { cancelReason }),
-      },
+    updated = await writeBookingSnapshot(prisma, booking, {
+      status,
+      ...(managerId && { managerId }),
+      ...(cancelReason && { cancelReason }),
     });
   }
 
@@ -1403,8 +1445,13 @@ export async function cancelBooking(
     throw new BookingError("FORBIDDEN", "Вы не можете отменить чужое бронирование");
   }
 
-  if (booking.status === "CANCELLED" || booking.status === "COMPLETED") {
-    throw new BookingError("INVALID_STATUS_TRANSITION", "Бронирование уже завершено или отменено");
+  // Клиент отменяет только предстоящую бронь. Заезд и неявку закрывает парк:
+  // отмена после них стёрла бы отметку о визите и приписала бы штраф.
+  if (booking.status !== "PENDING" && booking.status !== "CONFIRMED") {
+    throw new BookingError(
+      "INVALID_STATUS_TRANSITION",
+      "Эту бронь уже нельзя отменить самостоятельно — свяжитесь с нами"
+    );
   }
 
   const metadata = booking.metadata as BookingMetadata | null;
@@ -1459,25 +1506,19 @@ export async function cancelBooking(
   let updated;
   if (wasConfirmed && items.length > 0) {
     updated = await prisma.$transaction(async (tx) => {
-      const b = await tx.booking.update({
-        where: { id },
-        data: {
-          status: "CANCELLED",
-          ...(cancelReason && { cancelReason }),
-          metadata: updatedMetadata,
-        },
+      const b = await writeBookingSnapshot(tx, booking, {
+        status: "CANCELLED",
+        ...(cancelReason && { cancelReason }),
+        metadata: updatedMetadata,
       });
       await returnBookingItems(tx, id, MODULE_SLUG, items, userId ?? "system");
       return b;
     });
   } else {
-    updated = await prisma.booking.update({
-      where: { id },
-      data: {
-        status: "CANCELLED",
-        ...(cancelReason && { cancelReason }),
-        metadata: updatedMetadata,
-      },
+    updated = await writeBookingSnapshot(prisma, booking, {
+      status: "CANCELLED",
+      ...(cancelReason && { cancelReason }),
+      metadata: updatedMetadata,
     });
   }
 
@@ -1553,8 +1594,8 @@ export async function rescheduleBookingByClient(
       `Перенести можно на дату в пределах ${RESCHEDULE_WINDOW_DAYS} дней с даты бронирования`
     );
   }
-  if (newDate < new Date(new Date().toISOString().split("T")[0])) {
-    throw new BookingError("DATE_IN_PAST", "Нельзя перенести на прошедшую дату");
+  if (start <= new Date()) {
+    throw new BookingError("DATE_IN_PAST", "Нельзя перенести на прошедшее время");
   }
 
   // Самоперенос по токену — тоже в пределах смены. Без этой проверки страница
@@ -1594,6 +1635,12 @@ export async function rescheduleBookingByClient(
   );
   const priceDelta = Number(pricing.totalPrice) - Number(metadata.totalPrice ?? 0);
 
+  const rescheduledFrom = {
+    date: booking.date.toISOString().split("T")[0],
+    startTime: formatTime(booking.startTime),
+    endTime: formatTime(booking.endTime),
+  };
+
   const bufferMinutes = await getCleaningBufferMinutes(MODULE_SLUG);
   const updated = await prisma
     .$transaction(async (tx) => {
@@ -1613,27 +1660,20 @@ export async function rescheduleBookingByClient(
       });
       if (conflict) throw new BookingError("BOOKING_CONFLICT", "Это время уже занято");
 
-      return tx.booking.update({
-        where: { id: booking.id },
-        data: {
-          date: newDate,
-          startTime: start,
-          endTime: end,
-          metadata: {
-            ...markRescheduleUsed(metadata),
-            rescheduledFrom: {
-              date: booking.date.toISOString().split("T")[0],
-              startTime: formatTime(booking.startTime),
-              endTime: formatTime(booking.endTime),
-            },
-            basePrice: pricing.basePrice,
-            pricePerHour: pricing.pricePerHour,
-            totalPrice: pricing.totalPrice,
-            appliedDayRate: pricing.appliedDayRate,
-            fullDay,
-            ...(priceDelta !== 0 && { reschedulePriceDelta: priceDelta.toFixed(2) }),
-          } as unknown as import("@prisma/client").Prisma.InputJsonValue,
-        },
+      return writeBookingSnapshot(tx, booking, {
+        date: newDate,
+        startTime: start,
+        endTime: end,
+        metadata: {
+          ...markRescheduleUsed(metadata),
+          rescheduledFrom,
+          basePrice: pricing.basePrice,
+          pricePerHour: pricing.pricePerHour,
+          totalPrice: pricing.totalPrice,
+          appliedDayRate: pricing.appliedDayRate,
+          fullDay,
+          ...(priceDelta !== 0 && { reschedulePriceDelta: priceDelta.toFixed(2) }),
+        } as unknown as Prisma.InputJsonValue,
       });
     })
     .catch(async (err) => {
@@ -1654,7 +1694,11 @@ export async function rescheduleBookingByClient(
       date: input.date,
       startTime: input.startTime,
       endTime: input.endTime,
+      oldDate: rescheduledFrom.date,
+      oldStartTime: rescheduledFrom.startTime,
+      oldEndTime: rescheduledFrom.endTime,
       clientName: booking.clientName ?? "",
+      ...(priceDelta !== 0 && { priceDelta }),
     },
   });
 
@@ -1694,13 +1738,10 @@ export async function checkInBooking(bookingId: string, managerId: string) {
     : { ...existingMetadata, ...checkinData }) as import("@prisma/client").Prisma.InputJsonValue;
 
   if (!isFromNoShow) {
-    return prisma.booking.update({
-      where: { id: bookingId },
-      data: {
-        status: "CHECKED_IN",
-        managerId,
-        metadata: newMetadata,
-      },
+    return writeBookingSnapshot(prisma, booking, {
+      status: "CHECKED_IN",
+      managerId,
+      metadata: newMetadata,
     });
   }
 
@@ -1727,13 +1768,10 @@ export async function checkInBooking(bookingId: string, managerId: string) {
       throw new BookingError("BOOKING_CONFLICT", "Слот уже занят другой бронью — реактивировать неявку нельзя");
     }
 
-    return tx.booking.update({
-      where: { id: bookingId },
-      data: {
-        status: "CHECKED_IN",
-        managerId,
-        metadata: newMetadata,
-      },
+    return writeBookingSnapshot(tx, booking, {
+      status: "CHECKED_IN",
+      managerId,
+      metadata: newMetadata,
     });
   }).catch(async (err) => {
     if (await handleOverlapBackstop(err, MODULE_SLUG, booking.resourceId)) {
@@ -1775,12 +1813,9 @@ export async function markNoShow(
   const noShowData = buildNoShowMetadata(reason, now, actorId);
   const existingMetadata = (booking.metadata as BookingMetadata | null) ?? {};
 
-  return prisma.booking.update({
-    where: { id: bookingId },
-    data: {
-      status: "NO_SHOW",
-      metadata: { ...existingMetadata, ...noShowData } as import("@prisma/client").Prisma.InputJsonValue,
-    },
+  return writeBookingSnapshot(prisma, booking, {
+    status: "NO_SHOW",
+    metadata: { ...existingMetadata, ...noShowData } as Prisma.InputJsonValue,
   });
 }
 
@@ -1805,6 +1840,7 @@ export async function getAvailability(
   ]);
 
   const bookingDate = new Date(date);
+  const now = new Date();
 
   const existingBookings = await prisma.booking.findMany({
     where: {
@@ -1836,7 +1872,8 @@ export async function getAvailability(
       slots.push({
         startTime: slotStart,
         endTime: slotEnd,
-        isAvailable: !isBooked,
+        // Начавшийся слот createBooking уже не примет — не предлагаем его.
+        isAvailable: !isBooked && slotStartDt > now,
       });
     }
 
@@ -1876,6 +1913,7 @@ export async function getTimeline(date: string): Promise<TimelineData> {
       status: true,
       clientName: true,
       clientPhone: true,
+      user: { select: { name: true, phone: true } },
       metadata: true,
       cashAmount: true,
       cardAmount: true,
@@ -1901,8 +1939,9 @@ export async function getTimeline(date: string): Promise<TimelineData> {
       startTime: b.startTime.toISOString(),
       endTime: b.endTime.toISOString(),
       status: b.status as "PENDING" | "CONFIRMED" | "CHECKED_IN",
-      clientName: b.clientName,
-      clientPhone: b.clientPhone,
+      // Бронь из личного кабинета и бота хранит гостя в учётной записи.
+      clientName: b.clientName ?? b.user?.name ?? null,
+      clientPhone: b.clientPhone ?? b.user?.phone ?? null,
       metadata: b.metadata as Record<string, unknown> | null,
       cashAmount: b.cashAmount?.toString() ?? null,
       cardAmount: b.cardAmount?.toString() ?? null,
@@ -1916,11 +1955,7 @@ export async function getTimeline(date: string): Promise<TimelineData> {
 // === ANALYTICS ===
 
 export async function getAnalytics(period: "week" | "month" | "quarter"): Promise<ModuleAnalytics> {
-  const now = new Date();
-  const dateFrom = new Date(now);
-  if (period === "week") dateFrom.setDate(dateFrom.getDate() - 7);
-  else if (period === "month") dateFrom.setMonth(dateFrom.getMonth() - 1);
-  else dateFrom.setMonth(dateFrom.getMonth() - 3);
+  const { from: dateFrom, to: dateTo, fromInstant, days } = getAnalyticsRange(period);
 
   // Fetch resources first for name lookup and occupancy calculation
   const resources = await prisma.resource.findMany({
@@ -1932,7 +1967,8 @@ export async function getAnalytics(period: "week" | "month" | "quarter"): Promis
     where: {
       moduleSlug: MODULE_SLUG,
       deletedAt: null,
-      date: { gte: dateFrom },
+      // Без верхней границы в «прошлую неделю» попадали будущие брони.
+      date: { gte: dateFrom, lte: dateTo },
     },
   });
 
@@ -1941,7 +1977,7 @@ export async function getAnalytics(period: "week" | "month" | "quarter"): Promis
   // сами). Не зависит от статуса брони — поэтому оплаченные, но ещё не
   // «завершённые» брони тоже видны в кассе.
   const receivedAgg = await prisma.financialTransaction.aggregate({
-    where: { moduleSlug: MODULE_SLUG, createdAt: { gte: dateFrom } },
+    where: { moduleSlug: MODULE_SLUG, createdAt: { gte: fromInstant } },
     _sum: { totalAmount: true },
   });
   const totalReceived = Number(receivedAgg._sum.totalAmount ?? 0);
@@ -1950,9 +1986,13 @@ export async function getAnalytics(period: "week" | "month" | "quarter"): Promis
   const cancelled = bookings.filter((b) => b.status === "CANCELLED");
 
   const { openHour, closeHour } = await getOpenCloseHours();
-  const totalSlots = resources.length * (closeHour - openHour) * Math.ceil((now.getTime() - dateFrom.getTime()) / (1000 * 60 * 60 * 24));
-  const bookedSlots = bookings.filter((b) => ["CONFIRMED", "COMPLETED", "CHECKED_IN"].includes(b.status)).length;
-  const occupancyRate = totalSlots > 0 ? Math.round((bookedSlots / totalSlots) * 100) / 100 : 0;
+  // Загрузка = занятые часы ÷ рабочие часы. Число броней вместо часов
+  // занижало её кратно средней длительности брони.
+  const totalHours = resources.length * (closeHour - openHour) * days;
+  const bookedHours = bookings
+    .filter((b) => resourceMap.has(b.resourceId) && ["CONFIRMED", "COMPLETED", "CHECKED_IN"].includes(b.status))
+    .reduce((sum, b) => sum + (b.endTime.getTime() - b.startTime.getTime()) / 3_600_000, 0);
+  const occupancyRate = totalHours > 0 ? Math.round((bookedHours / totalHours) * 100) / 100 : 0;
 
   // Use the same price snapshot for the total, day and gazebo breakdowns.
   let totalKopeks = 0;
@@ -2041,6 +2081,8 @@ export async function listBookingsPaginated(params: {
     where.OR = [
       { clientName: { contains: params.search, mode: "insensitive" } },
       { clientPhone: { contains: params.search, mode: "insensitive" } },
+      { user: { name: { contains: params.search, mode: "insensitive" } } },
+      { user: { phone: { contains: params.search, mode: "insensitive" } } },
     ];
   }
 
@@ -2065,6 +2107,29 @@ export async function listBookingsPaginated(params: {
   }));
 
   return { bookings, total, page, perPage };
+}
+
+// === DELETION ===
+
+/**
+ * Мягкое удаление: бронь исчезает из списков, сетки и доступности. Товары
+ * подтверждённой брони уже списаны со склада — возвращаем их вместе с ней.
+ */
+export async function softDeleteBooking(id: string, performedById: string) {
+  const booking = await prisma.booking.findFirst({
+    where: { id, moduleSlug: MODULE_SLUG, deletedAt: null },
+  });
+  if (!booking) throw new BookingError("BOOKING_NOT_FOUND", "Бронирование не найдено");
+
+  const items = ((booking.metadata as BookingMetadata | null)?.items ?? []) as BookingItemSnapshot[];
+
+  return prisma.$transaction(async (tx) => {
+    const deleted = await writeBookingSnapshot(tx, booking, { deletedAt: new Date() });
+    if (booking.status === "CONFIRMED" && items.length > 0) {
+      await returnBookingItems(tx, id, MODULE_SLUG, items, performedById);
+    }
+    return deleted;
+  });
 }
 
 // === HELPERS ===

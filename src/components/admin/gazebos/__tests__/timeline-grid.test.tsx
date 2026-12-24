@@ -350,3 +350,54 @@ describe("GazeboTimelineGrid — блок «Уборка» (issue #1085)", () =>
     expect(screen.queryByTestId("cleaning-b-late")).toBeNull();
   });
 });
+
+describe("GazeboTimelineGrid — смена даты", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn());
+    stubTrackWidth();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    cleanup();
+    history.replaceState(null, "", "/");
+  });
+
+  const pickDate = (date: string) =>
+    fireEvent.change(document.querySelector('input[type="date"]')!, { target: { value: date } });
+
+  it("при ошибке загрузки прячет брони прошлой даты и даёт повторить", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce({ ok: false, json: async () => ({ success: false }) } as Response);
+    renderGrid();
+    pickDate("2030-06-18");
+
+    expect((await screen.findByRole("alert")).textContent).toContain("Не удалось загрузить расписание");
+    expect(screen.queryByTestId("booking-b-1")).toBeNull();
+
+    vi.mocked(fetch).mockResolvedValue(
+      jsonResponse({ success: true, data: { ...DATA, date: "2030-06-18", bookings: [{ ...BOOKING, id: "b-18" }] } }),
+    );
+    fireEvent.click(screen.getByText("Повторить загрузку"));
+    expect(await screen.findByTestId("booking-b-18")).toBeTruthy();
+  });
+
+  it("отказ в переносе после ухода на другую дату не возвращает брони прошлого дня", async () => {
+    let rejectDrop!: (r: Response) => void;
+    vi.mocked(fetch).mockImplementation((url, init) => {
+      if (init?.method === "PATCH") return new Promise((resolve) => { rejectDrop = resolve; });
+      return Promise.resolve(
+        jsonResponse({ success: true, data: { ...DATA, date: "2030-06-18", bookings: [{ ...BOOKING, id: "b-18" }] } }),
+      );
+    });
+    renderGrid();
+    drag("move:b-1", "res:r-1", 120);
+    pickDate("2030-06-18");
+    await screen.findByTestId("booking-b-18");
+
+    await act(async () => rejectDrop(jsonResponse({ success: false, error: { message: "Слот занят" } })));
+
+    expect(screen.getByTestId("booking-b-18")).toBeTruthy();
+    expect(screen.queryByTestId("booking-b-1")).toBeNull();
+  });
+});

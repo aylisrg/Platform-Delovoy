@@ -158,7 +158,7 @@ export function ActiveSessionCard({ session, onUpdate }: ActiveSessionCardProps)
 
       {/* Actions */}
       <div className="flex items-center gap-2 flex-wrap">
-        <AddItemsButton bookingId={session.bookingId} />
+        <AddItemsButton bookingId={session.bookingId} onAdded={onUpdate} />
         <CafeOrderButton bookingId={session.bookingId} onCreated={onUpdate} />
         <ExtendSessionButton bookingId={session.bookingId} onExtended={onUpdate} />
         <CompleteSessionButton bookingId={session.bookingId} onCompleted={onUpdate} />

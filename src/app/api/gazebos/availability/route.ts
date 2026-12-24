@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { apiResponse, apiValidationError, apiServerError } from "@/lib/api-response";
+import { rateLimit } from "@/lib/rate-limit";
 import { getAvailability } from "@/modules/gazebos/service";
 import { availabilityQuerySchema } from "@/modules/gazebos/validation";
 
@@ -8,6 +9,9 @@ import { availabilityQuerySchema } from "@/modules/gazebos/validation";
  */
 export async function GET(request: NextRequest) {
   try {
+    const limited = await rateLimit(request, "public");
+    if (limited) return limited;
+
     const searchParams = Object.fromEntries(request.nextUrl.searchParams);
     const parsed = availabilityQuerySchema.safeParse(searchParams);
     if (!parsed.success) {

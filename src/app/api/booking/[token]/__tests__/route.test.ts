@@ -56,7 +56,15 @@ function req(body?: unknown, headers: Record<string, string> = {}) {
   });
 }
 
-const booking = { id: "bk-1", userId: null, status: "CONFIRMED", acceptedOfferAt: new Date() };
+const booking = {
+  id: "bk-1",
+  userId: null,
+  status: "CONFIRMED",
+  acceptedOfferAt: new Date(),
+  startTime: new Date(Date.now() + 48 * 3_600_000),
+  updatedAt: new Date("2026-08-01T10:00:00.000Z"),
+  metadata: { totalPrice: "8800.00" },
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -94,8 +102,26 @@ describe("POST /api/booking/[token] — отмена", () => {
       "bk-1",
       null,
       expect.any(String),
-      true
+      // Клиент ещё ничего не подтверждал — сервис решает, нужен ли вопрос о штрафе.
+      false
     );
+  });
+
+  it("штраф без онлайн-оплаты показывает до отмены, а не применяет молча", async () => {
+    mockCancelBooking.mockResolvedValue({ penaltyRequired: true, penaltyAmount: 1500, basePrice: 3000 });
+
+    const res = await POST(req({ action: "cancel" }), { params });
+    const body = await res.json();
+
+    expect(body.data).toMatchObject({ confirmationRequired: true, penaltyAmount: 1500 });
+    expect(body.data.cancelled).toBeUndefined();
+    expect(mockLogTokenAction).not.toHaveBeenCalled();
+
+    mockCancelBooking.mockResolvedValue({ penaltyRequired: false, booking: {} });
+    const confirmed = await POST(req({ action: "cancel", confirmRefund: true }), { params });
+
+    expect((await confirmed.json()).data.cancelled).toBe(true);
+    expect(mockCancelBooking).toHaveBeenLastCalledWith("bk-1", null, expect.any(String), true);
   });
 
   it("при удержаниях сначала показывает расчёт, а не отменяет молча", async () => {
@@ -192,6 +218,7 @@ describe("POST /api/booking/[token] — акцепт и оплата брони 
       acceptedUserAgent: "UA",
     });
     mockCreatePayment.mockResolvedValue({ id: "pay-1", confirmationUrl: "https://pay" });
+    mockBookingUpdate.mockResolvedValue({ id: "bk-1" });
   });
 
   it("пишет акцепт и только потом выдаёт ссылку на оплату", async () => {
@@ -202,7 +229,10 @@ describe("POST /api/booking/[token] — акцепт и оплата брони 
     const body = await res.json();
 
     expect(mockBookingUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: "bk-1" } })
+      expect.objectContaining({
+        where: { id: "bk-1", status: "PENDING", updatedAt: booking.updatedAt },
+        data: expect.objectContaining({ offerVersionId: "ov-1" }),
+      })
     );
     expect(mockCreatePayment).toHaveBeenCalledWith("bk-1");
     expect(body.data.confirmationUrl).toBe("https://pay");
@@ -231,7 +261,7 @@ describe("POST /api/booking/[token] — акцепт и оплата брони 
     );
   });
 
-  it("не принимает повторный акцепт по уже акцептованной брони", async () => {
+  it("после сбоя ЮKassa выдаёт ссылку повторно, не переписывая прежний акцепт", async () => {
     mockFindByToken.mockResolvedValue({ ...booking, status: "PENDING" });
 
     const res = await POST(req({ action: "pay", acceptOffer: true, offerVersionSlug: "v1" }), {
@@ -239,7 +269,54 @@ describe("POST /api/booking/[token] — акцепт и оплата брони 
     });
     const body = await res.json();
 
-    expect(body.error.code).toBe("ALREADY_ACCEPTED");
+    expect(res.status).toBe(200);
+    expect(body.data.confirmationUrl).toBe("https://pay");
+    expect(mockBuildAcceptance).not.toHaveBeenCalled();
+    expect(mockBookingUpdate).not.toHaveBeenCalled();
+  });
+
+  it("не выдаёт ссылку на полную сумму, если часть денег уже получена на месте", async () => {
+    mockFindByToken.mockResolvedValue({
+      ...booking,
+      status: "PENDING",
+      acceptedOfferAt: null,
+      metadata: { totalPrice: "8800.00", prepaidCashAmount: "3000.00" },
+    });
+
+    const res = await POST(req({ action: "pay", acceptOffer: true, offerVersionSlug: "v1" }), {
+      params,
+    });
+
+    expect(res.status).toBe(409);
+    expect((await res.json()).error.code).toBe("PAYMENT_UNAVAILABLE");
+    expect(mockBookingUpdate).not.toHaveBeenCalled();
+    expect(mockCreatePayment).not.toHaveBeenCalled();
+  });
+
+  it("не даёт оплатить бронь, время которой уже началось", async () => {
+    mockFindByToken.mockResolvedValue({
+      ...booking,
+      status: "PENDING",
+      startTime: new Date(Date.now() - 60_000),
+    });
+
+    const res = await POST(req({ action: "pay", acceptOffer: true, offerVersionSlug: "v1" }), {
+      params,
+    });
+
+    expect(res.status).toBe(409);
+    expect(mockCreatePayment).not.toHaveBeenCalled();
+  });
+
+  it("бронь изменилась между чтением и акцептом — 409, а не акцепт отменённой брони", async () => {
+    mockBookingUpdate.mockRejectedValue(Object.assign(new Error("not found"), { code: "P2025" }));
+
+    const res = await POST(req({ action: "pay", acceptOffer: true, offerVersionSlug: "v1" }), {
+      params,
+    });
+
+    expect(res.status).toBe(409);
+    expect((await res.json()).error.code).toBe("BOOKING_CHANGED");
     expect(mockCreatePayment).not.toHaveBeenCalled();
   });
 

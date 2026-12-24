@@ -11,6 +11,10 @@ type Props = {
   bookingId: string;
   currentStatus: BookingStatus;
   totalPrice?: number;
+  /** Уже оплачено онлайн — вычитается из суммы к приёму. */
+  onlinePaidAmount?: number;
+  /** Уже принято на месте до завершения — вычитается из суммы к приёму. */
+  prepaidAmount?: number;
   resourceName?: string;
   clientName?: string;
   date?: string;        // YYYY-MM-DD
@@ -23,6 +27,8 @@ export function BookingActions({
   bookingId,
   currentStatus,
   totalPrice = 0,
+  onlinePaidAmount = 0,
+  prepaidAmount = 0,
   resourceName = "—",
   clientName = "—",
   date = "",
@@ -37,6 +43,8 @@ export function BookingActions({
   // Счёт заполнен, но PATCH ещё не ушёл — ждём явного «Да, завершить» (AC-1).
   const [pendingSplit, setPendingSplit] = useState<PaymentSplit | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
+  // Действие без диалога уже ушло на сервер — второй клик послал бы его ещё раз.
+  const [busy, setBusy] = useState(false);
 
   /** Возвращает текст ошибки или null при успехе. */
   async function updateStatus(
@@ -66,11 +74,18 @@ export function BookingActions({
     }
   }
 
-  async function handleInlineStatus(status: BookingStatus) {
+  async function runInline(action: () => Promise<string | null>) {
     setApiError(null);
-    const message = await updateStatus(status);
-    if (message) setApiError(message);
+    setBusy(true);
+    try {
+      const message = await action();
+      if (message) setApiError(message);
+    } finally {
+      setBusy(false);
+    }
   }
+
+  const handleInlineStatus = (status: BookingStatus) => runInline(() => updateStatus(status));
 
   /**
    * Заезд/неявка идут через выделенные роуты (`/checkin`, `/no-show`), а не
@@ -100,17 +115,8 @@ export function BookingActions({
     }
   }
 
-  async function handleCheckIn() {
-    setApiError(null);
-    const message = await updateStatusVia("checkin");
-    if (message) setApiError(message);
-  }
-
-  async function handleMarkNoShow() {
-    setApiError(null);
-    const message = await updateStatusVia("no-show");
-    if (message) setApiError(message);
-  }
+  const handleCheckIn = () => runInline(() => updateStatusVia("checkin"));
+  const handleMarkNoShow = () => runInline(() => updateStatusVia("no-show"));
 
   async function handleConfirmCancel(reason: string | null) {
     const message = await updateStatus("CANCELLED", reason ? { reason } : undefined);
@@ -173,26 +179,26 @@ export function BookingActions({
     <>
       <div className="flex gap-2">
         {currentStatus === "PENDING" && (
-          <Button size="sm" onClick={() => handleInlineStatus("CONFIRMED")}>
+          <Button size="sm" disabled={busy} onClick={() => handleInlineStatus("CONFIRMED")}>
             Подтвердить
           </Button>
         )}
         {canCheckIn && (
-          <Button size="sm" onClick={handleCheckIn}>
+          <Button size="sm" disabled={busy} onClick={handleCheckIn}>
             Заехал
           </Button>
         )}
         {canMarkNoShow && (
-          <Button size="sm" variant="secondary" onClick={handleMarkNoShow}>
+          <Button size="sm" variant="secondary" disabled={busy} onClick={handleMarkNoShow}>
             Не пришёл
           </Button>
         )}
         {canComplete && (
-          <Button size="sm" variant="secondary" onClick={() => { setApiError(null); setBillOpen(true); }}>
+          <Button size="sm" variant="secondary" disabled={busy} onClick={() => { setApiError(null); setBillOpen(true); }}>
             Завершить
           </Button>
         )}
-        <Button size="sm" variant="danger" onClick={() => { setApiError(null); setCancelOpen(true); }}>
+        <Button size="sm" variant="danger" disabled={busy} onClick={() => { setApiError(null); setCancelOpen(true); }}>
           Отменить
         </Button>
       </div>
@@ -235,7 +241,16 @@ export function BookingActions({
 
       {billOpen && (
         <GazeboBillModal
-          bill={{ resourceName, clientName, date, startTime, endTime, totalBill: totalPrice }}
+          bill={{
+            resourceName,
+            clientName,
+            date,
+            startTime,
+            endTime,
+            totalBill: totalPrice,
+            onlinePaidAmount,
+            prepaidAmount,
+          }}
           isOpen={billOpen}
           onClose={() => { setBillOpen(false); setApiError(null); }}
           onConfirm={handleConfirmBill}
@@ -267,6 +282,18 @@ export function BookingActions({
             label: "Карта",
             value: `${(pendingSplit?.cardAmount ?? 0).toLocaleString("ru-RU")} ₽`,
           },
+          ...(onlinePaidAmount > 0
+            ? [{
+                label: "Оплачено онлайн",
+                value: `${onlinePaidAmount.toLocaleString("ru-RU")} ₽ (уже учтено)`,
+              }]
+            : []),
+          ...(prepaidAmount > 0
+            ? [{
+                label: "Предоплата на месте",
+                value: `${prepaidAmount.toLocaleString("ru-RU")} ₽ (уже учтено)`,
+              }]
+            : []),
         ]}
         warning="Переоткрыть бронь сможет только суперадмин и только в течение 24 часов — через «Историю брони»."
         confirmLabel="Да, завершить"

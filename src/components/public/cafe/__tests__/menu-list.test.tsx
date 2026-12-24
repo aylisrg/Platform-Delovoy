@@ -8,6 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import { MenuList } from "../menu-list";
+import { createOrderSchema } from "@/modules/cafe/validation";
 import type { CafeMenuItem } from "@/modules/cafe/types";
 vi.mock("@/lib/metrika", () => ({ reachGoal: vi.fn() }));
 vi.mock("@/lib/funnel-beacon", () => ({ sendFunnelBeacon: vi.fn() }));
@@ -22,10 +23,10 @@ const items = [
     isAvailable: true,
   },
 ] as unknown as CafeMenuItem[];
-function show() {
+function show(menu = items) {
   render(
     <MenuList
-      items={items}
+      items={menu}
       categories={["Кофе"]}
       paymentsEnabled={false}
       receiptsRequired={false}
@@ -83,4 +84,28 @@ it("requires an office for delivery, preserves failed checkout and omits office 
   const payload = JSON.parse(String(vi.mocked(fetch).mock.calls[1][1]?.body));
   expect(payload.deliveryTo).toBeUndefined();
   expect(payload.items).toEqual([{ menuItemId: "coffee", quantity: 1 }]);
+});
+it("форма не даёт набрать больше, чем примет сервер", () => {
+  show();
+  fireEvent.click(screen.getByRole("button", { name: "В корзину: Капучино" }));
+  fireEvent.click(screen.getByRole("button", { name: /Корзина · 1/ }));
+  fireEvent.click(screen.getByLabelText("Доставка в офис"));
+  const office = screen.getByLabelText("Корпус и номер офиса") as HTMLInputElement;
+  const comment = screen.getByLabelText(/Комментарий/) as HTMLTextAreaElement;
+  const order = {
+    items: [{ menuItemId: "coffee", quantity: 1 }],
+    deliveryTo: "x".repeat(office.maxLength),
+    comment: "x".repeat(comment.maxLength),
+  };
+  expect(createOrderSchema.safeParse(order).success).toBe(true);
+});
+it("своё фото проходит через оптимизатор, чужой адрес — напрямую", () => {
+  const photo = (imageUrl: string) => {
+    show([{ ...items[0], imageUrl }]);
+    const src = screen.getByAltText("Капучино").getAttribute("src");
+    cleanup();
+    return src;
+  };
+  expect(photo("/api/cafe/menu/images/coffee-1.jpg")).toContain("/_next/image?url=");
+  expect(photo("https://cdn.example.com/coffee.jpg")).toBe("https://cdn.example.com/coffee.jpg");
 });

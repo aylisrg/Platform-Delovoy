@@ -5,6 +5,10 @@ vi.mock("@/modules/notifications/queue", () => ({
   enqueueNotification: vi.fn(),
 }));
 
+vi.mock("@/lib/logger", () => ({
+  log: { critical: vi.fn() },
+}));
+
 vi.mock("@/lib/db", () => ({
   prisma: {
     order: { findUnique: vi.fn() },
@@ -13,6 +17,7 @@ vi.mock("@/lib/db", () => ({
 
 import { prisma } from "@/lib/db";
 import { enqueueNotification } from "@/modules/notifications/queue";
+import { log } from "@/lib/logger";
 import {
   onOrderPaymentSucceeded,
   onOrderPaymentCanceled,
@@ -51,6 +56,7 @@ function order(overrides: Record<string, unknown> = {}) {
 
 function makeTx() {
   return {
+    $executeRaw: vi.fn(),
     order: {
       findUnique: vi.fn(),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
@@ -200,6 +206,22 @@ describe("afterOrderPaymentSucceeded", () => {
 
     expect(vi.mocked(enqueueNotification).mock.calls[0][0].data.itemsSummary).toBe(
       "Позиция ×3"
+    );
+  });
+
+  it("оплата уже отменённого заказа: критичный сигнал смене вместо «можно готовить»", async () => {
+    vi.mocked(prisma.order.findUnique).mockResolvedValue({
+      ...order({ status: "CANCELLED" }),
+      items: [{ name: "Латте", quantity: 1 }],
+    } as never);
+
+    await afterOrderPaymentSucceeded(payment());
+
+    expect(enqueueNotification).not.toHaveBeenCalled();
+    expect(log.critical).toHaveBeenCalledExactlyOnceWith(
+      "payments",
+      expect.stringMatching(/отменённый заказ №ER1XYZ.*pay1/),
+      { orderId: "order1xyz", paymentId: "pay1" }
     );
   });
 

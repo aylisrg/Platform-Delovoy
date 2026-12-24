@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { apiResponse, apiError, apiValidationError, apiServerError } from "@/lib/api-response";
 import { auth } from "@/lib/auth";
+import { rateLimit } from "@/lib/rate-limit";
 import { log, logAudit } from "@/lib/logger";
 import { createBooking, BookingError } from "@/modules/gazebos/service";
 import { createBookingSchema } from "@/modules/gazebos/validation";
@@ -15,8 +16,9 @@ import { deriveSessionKeyFromHeaders, recordFunnelStep } from "@/modules/analyti
  */
 function extractBookingPrice(metadata: unknown): number | null {
   if (!metadata || typeof metadata !== "object") return null;
-  const price = (metadata as { totalPrice?: unknown }).totalPrice;
-  return typeof price === "number" && Number.isFinite(price) ? price : null;
+  // Сервис хранит сумму строкой ("8800.00"), чтобы не терять копейки.
+  const price = Number((metadata as { totalPrice?: unknown }).totalPrice ?? NaN);
+  return Number.isFinite(price) ? price : null;
 }
 
 /**
@@ -30,6 +32,9 @@ function extractBookingPrice(metadata: unknown): number | null {
  */
 export async function POST(request: NextRequest) {
   try {
+    const limited = await rateLimit(request, "public");
+    if (limited) return limited;
+
     const session = await auth();
     const userId = session?.user?.id ?? null;
 

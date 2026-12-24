@@ -16,6 +16,7 @@ vi.mock("@/lib/api-response", async () => {
 const mockUpdateBookingStatus = vi.fn();
 const mockCancelBooking = vi.fn();
 const mockRescheduleBooking = vi.fn();
+const mockSoftDeleteBooking = vi.fn();
 vi.mock("@/modules/gazebos/service", async () => {
   const actual = await vi.importActual<typeof import("@/modules/gazebos/service")>(
     "@/modules/gazebos/service"
@@ -26,6 +27,7 @@ vi.mock("@/modules/gazebos/service", async () => {
     updateBookingStatus: (...args: unknown[]) => mockUpdateBookingStatus(...args),
     cancelBooking: (...args: unknown[]) => mockCancelBooking(...args),
     rescheduleBooking: (...args: unknown[]) => mockRescheduleBooking(...args),
+    softDeleteBooking: (...args: unknown[]) => mockSoftDeleteBooking(...args),
   };
 });
 
@@ -35,10 +37,13 @@ vi.mock("@/lib/deletion", () => ({
   logDeletion: vi.fn(),
 }));
 vi.mock("@/modules/notifications/queue", () => ({ enqueueNotification: vi.fn() }));
-vi.mock("@/lib/db", () => ({ prisma: {} }));
+vi.mock("@/lib/db", () => ({
+  prisma: { resource: { findUnique: vi.fn().mockResolvedValue({ name: "Беседка №1" }) } },
+}));
 
-import { GET, PATCH } from "../route";
-import { getBooking as mockGetBooking } from "@/modules/gazebos/service";
+import { DELETE, GET, PATCH } from "../route";
+import { BookingError, getBooking as mockGetBooking } from "@/modules/gazebos/service";
+import { authorizeSuperadminDeletion } from "@/lib/deletion";
 
 const params = Promise.resolve({ id: "bk-1" });
 
@@ -237,5 +242,56 @@ describe("PATCH /api/gazebos/bookings/:id — валидация тела (#432)
 
     expect(res.status).toBe(401);
     expect(mockUpdateBookingStatus).not.toHaveBeenCalled();
+  });
+});
+
+describe("PATCH /api/gazebos/bookings/:id — коды ответа сервиса", () => {
+  it.each([
+    ["BOOKING_CHANGED", 409],
+    ["PAYMENT_EXCEEDS_BILL", 422],
+  ])("%s → %i", async (code, status) => {
+    mockUpdateBookingStatus.mockRejectedValue(new BookingError(code, "причина"));
+
+    const res = await PATCH(makeRequest({ status: "COMPLETED", cashAmount: 100 }), { params });
+
+    expect(res.status).toBe(status);
+    expect((await res.json()).error).toMatchObject({ code, message: "причина" });
+  });
+});
+
+describe("DELETE /api/gazebos/bookings/:id", () => {
+  const request = () =>
+    new NextRequest("http://localhost/api/gazebos/bookings/bk-1", { method: "DELETE" });
+
+  beforeEach(() => {
+    vi.mocked(authorizeSuperadminDeletion).mockResolvedValue({
+      ok: true,
+      actor: { id: "su-1" },
+    } as never);
+    vi.mocked(mockGetBooking).mockResolvedValue({
+      id: "bk-1",
+      status: "CONFIRMED",
+      resourceId: "res-1",
+      date: new Date("2030-06-15T00:00:00.000Z"),
+      startTime: new Date("2030-06-15T09:00:00.000Z"),
+      endTime: new Date("2030-06-15T13:00:00.000Z"),
+    } as never);
+  });
+
+  it("удаляет через сервис — он возвращает товары на склад", async () => {
+    mockSoftDeleteBooking.mockResolvedValue({ id: "bk-1" });
+
+    const res = await DELETE(request(), { params });
+
+    expect(res.status).toBe(200);
+    expect(mockSoftDeleteBooking).toHaveBeenCalledWith("bk-1", "su-1");
+  });
+
+  it("бронь изменилась параллельно — 409", async () => {
+    mockSoftDeleteBooking.mockRejectedValue(new BookingError("BOOKING_CHANGED", "Бронь уже изменена"));
+
+    const res = await DELETE(request(), { params });
+
+    expect(res.status).toBe(409);
   });
 });

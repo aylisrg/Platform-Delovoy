@@ -93,9 +93,9 @@ export function ParkingSection() {
             lon={PARK_LOCATION.lon}
             zoom={PARK_LOCATION.zoom}
             title="Автостоянка — бизнес-парк «Деловой», Селятино"
+            address="Селятино, Промышленная ул., 1 — бизнес-парк «Деловой»"
             theme="light"
             className="aspect-[4/3] min-h-[360px]"
-            ctaLabel="Построить маршрут"
           />
         </div>
       </div>

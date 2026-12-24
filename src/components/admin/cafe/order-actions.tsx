@@ -5,8 +5,8 @@ import { useRouter } from "next/navigation";
 import { Dialog } from "@/components/ui/dialog";
 import type { OrderStatus } from "@prisma/client";
 
-type Props = { orderId: string; currentStatus: OrderStatus };
-export function OrderActions({ orderId, currentStatus }: Props) {
+type Props = { orderId: string; currentStatus: OrderStatus; paidOnline: boolean };
+export function OrderActions({ orderId, currentStatus, paidOnline }: Props) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
@@ -55,16 +55,19 @@ export function OrderActions({ orderId, currentStatus }: Props) {
         >
           {busy ? "Сохраняем…" : next.label}
         </button>
-        <button
-          disabled={busy}
-          onClick={() => {
-            setError("");
-            setConfirmCancel(true);
-          }}
-          className="min-h-11 rounded-lg border border-red-200 px-4 text-sm text-red-700"
-        >
-          Отменить
-        </button>
+        {/* Готовый заказ сервер отменить не даёт — кнопка вела бы к ошибке. */}
+        {currentStatus !== "READY" && (
+          <button
+            disabled={busy}
+            onClick={() => {
+              setError("");
+              setConfirmCancel(true);
+            }}
+            className="min-h-11 rounded-lg border border-red-200 px-4 text-sm text-red-700"
+          >
+            Отменить
+          </button>
+        )}
       </div>
       {!confirmCancel && error && (
         <p role="alert" className="mt-2 text-sm text-red-700">
@@ -80,6 +83,12 @@ export function OrderActions({ orderId, currentStatus }: Props) {
           <p className="mb-4">
             Заказ №{orderId.slice(-6).toUpperCase()} будет отменён.
           </p>
+          {paidOnline && (
+            <p className="mb-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+              Заказ оплачен онлайн. Отмена деньги не возвращает — возврат
+              отдельно оформляет суперадмин в разделе «Платежи».
+            </p>
+          )}
           {error && (
             <p role="alert" className="mb-3 text-red-700">
               {error}

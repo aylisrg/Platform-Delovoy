@@ -1,8 +1,8 @@
-import type { Payment, Prisma } from "@prisma/client";
+import type { BookingStatus, Payment, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { formatTime } from "@/lib/format";
 import { enqueueNotification } from "@/modules/notifications/queue";
-import { saleBookingItems } from "@/modules/inventory/service";
+import { sellAvailableBookingItems } from "@/modules/inventory/service";
 import type { BookingItemSnapshot } from "@/modules/inventory/types";
 import type { BookingMetadata } from "@/modules/booking/types";
 import { isHiddenFromStaff, isPSParkReservation } from "@/modules/booking/payment-flow";
@@ -41,14 +41,29 @@ function bookingTimeStrings(booking: { date: Date; startTime: Date; endTime: Dat
   };
 }
 
-export async function onBookingPaymentSucceeded(tx: Tx, payment: Payment): Promise<void> {
+/**
+ * Сумма оплаты живёт в metadata брони и меняется чтением-записью, поэтому
+ * оплата, отмена платежа и возврат по одной брони идут строго по очереди.
+ */
+async function lockBooking(tx: Tx, bookingId: string): Promise<void> {
+  await tx.$executeRaw`SELECT 1 FROM "Booking" WHERE id = ${bookingId} FOR UPDATE`;
+}
+
+/** Деньги пришли, а брони уже нет: отменена, неявка или удалена. */
+function isBookingGone(booking: { status: BookingStatus; deletedAt: Date | null }): boolean {
+  return Boolean(booking.deletedAt) || booking.status === "CANCELLED" || booking.status === "NO_SHOW";
+}
+
+/** `bookingGone` — оплата учтена, но бронь ею не подтверждена. */
+export async function onBookingPaymentSucceeded(
+  tx: Tx,
+  payment: Payment
+): Promise<{ bookingGone: boolean }> {
   const psReservation = isPSParkReservation(payment);
-  if (psReservation) {
-    // Read the latest status/credit after any concurrent cancellation or move.
-    // Payment CAS already serializes repeated success; this lock also serializes
-    // booking writers so a lost status CAS cannot drop the accepted prepayment.
-    await tx.$executeRaw`SELECT 1 FROM "Booking" WHERE id = ${payment.subjectId} FOR UPDATE`;
-  }
+  // Read the latest status/credit after any concurrent cancellation or move.
+  // Payment CAS already serializes repeated success; this lock also serializes
+  // booking writers so a lost status CAS cannot drop the accepted prepayment.
+  await lockBooking(tx, payment.subjectId);
   const booking = await tx.booking.findUnique({ where: { id: payment.subjectId } });
   if (!booking) {
     // eslint-disable-next-line no-restricted-syntax -- атомарная запись внутри $transaction, logger.ts вне её недопустим
@@ -60,7 +75,7 @@ export async function onBookingPaymentSucceeded(tx: Tx, payment: Payment): Promi
         metadata: { paymentId: payment.id, bookingId: payment.subjectId },
       },
     });
-    return;
+    return { bookingGone: false };
   }
 
   const metadata = (booking.metadata as Record<string, unknown> | null) ?? {};
@@ -73,25 +88,40 @@ export async function onBookingPaymentSucceeded(tx: Tx, payment: Payment): Promi
     ...metadata,
     onlinePaidAmount: (prevOnline + Number(payment.amount)).toFixed(2),
     paymentId: payment.id,
-  } as Prisma.InputJsonValue;
+  };
 
-  if ((booking.moduleSlug === "gazebos" || psReservation) && booking.status === "PENDING") {
+  // Удалённую бронь поздняя оплата не воскрешает: её времени в расписании нет.
+  if ((booking.moduleSlug === "gazebos" || psReservation) && booking.status === "PENDING" && !booking.deletedAt) {
     const res = await tx.booking.updateMany({
       where: { id: booking.id, status: "PENDING" },
-      data: { status: "CONFIRMED", metadata: newMetadata },
+      data: { status: "CONFIRMED", metadata: newMetadata as Prisma.InputJsonValue },
     });
     if (res.count > 0) {
       // Инвентарь списывается при подтверждении — тот же контракт, что и при
       // ручном CONFIRMED менеджером.
       const items = (metadata.items ?? []) as BookingItemSnapshot[];
       if (items.length > 0) {
-        await saleBookingItems(tx, booking.id, booking.moduleSlug, items, "system");
+        // Нехватка товара не должна отменять приём оплаты: деньги уже у ЮKassa,
+        // а бронь без записи об оплате закрылась бы как неоплаченная.
+        const itemsShort = await sellAvailableBookingItems(tx, booking.id, booking.moduleSlug, items, "system");
+        if (itemsShort.length > 0) {
+          await tx.booking.update({
+            where: { id: booking.id },
+            data: {
+              metadata: {
+                ...newMetadata,
+                items: items.filter((item) => !itemsShort.includes(item)),
+                itemsShort,
+              } as unknown as Prisma.InputJsonValue,
+            },
+          });
+        }
       }
     }
   } else {
     await tx.booking.update({
       where: { id: booking.id },
-      data: { metadata: newMetadata },
+      data: { metadata: newMetadata as Prisma.InputJsonValue },
     });
   }
 
@@ -113,12 +143,24 @@ export async function onBookingPaymentSucceeded(tx: Tx, payment: Payment): Promi
       },
     },
   });
+  return { bookingGone: isBookingGone(booking) };
 }
 
 export async function afterBookingPaymentSucceeded(payment: Payment): Promise<void> {
   const booking = await prisma.booking.findUnique({ where: { id: payment.subjectId } });
   if (!booking) return;
-  if (isPSParkReservation(payment) && ["CANCELLED", "NO_SHOW"].includes(booking.status)) {
+  const gone = isBookingGone(booking);
+  if (booking.moduleSlug === "gazebos" && gone) {
+    // Деньги приняты, а брони нет. Возврат — решение персонала, поэтому
+    // сигнал уходит в Telegram; «бронь оплачена, ждём гостей» было бы неправдой.
+    await log.critical(
+      EVENT_SOURCES.PAYMENTS,
+      `Оплачена отменённая или удалённая бронь беседки — свяжитесь с клиентом и верните деньги. Платёж ${payment.id}, бронь ${booking.id}`,
+      { bookingId: booking.id, paymentId: payment.id }
+    );
+    return;
+  }
+  if (isPSParkReservation(payment) && gone) {
     // Слот уже освобождён. Оплата учтена; администратор согласует перенос
     // на свободное время. Автоматический возврат для reservation не запускаем.
     await log.error(EVENT_SOURCES.PAYMENTS, "Оплата Плей Парка поступила после отмены — требуется сверка и перенос", {
@@ -132,7 +174,18 @@ export async function afterBookingPaymentSucceeded(payment: Payment): Promise<vo
   const times = bookingTimeStrings(booking);
   const psReservation = isPSParkReservation(payment);
 
-  if ((booking.moduleSlug === "gazebos" || psReservation) && booking.status === "CONFIRMED") {
+  const confirmed = booking.status === "CONFIRMED" && !gone;
+
+  const itemsShort = ((booking.metadata as BookingMetadata | null)?.itemsShort ?? []) as BookingItemSnapshot[];
+  if (confirmed && itemsShort.length > 0) {
+    await log.error(
+      EVENT_SOURCES.PAYMENTS,
+      `Бронь оплачена, но товара нет на складе: ${itemsShort.map((i) => `${i.skuName} × ${i.quantity}`).join(", ")}. Докупите или верните гостю разницу. Бронь ${booking.id}`,
+      { bookingId: booking.id, paymentId: payment.id },
+    );
+  }
+
+  if ((booking.moduleSlug === "gazebos" || psReservation) && confirmed) {
     // Клиенту с учётной записью — «Бронирование подтверждено» (DM).
     // Предоплата ps-park участвует; оплата менеджерского счёта сюда не попадает.
     enqueueNotification({
@@ -160,7 +213,7 @@ export async function afterBookingPaymentSucceeded(payment: Payment): Promise<vo
     }
   }
 
-  if (booking.moduleSlug === "gazebos" || (psReservation && booking.status === "CONFIRMED")) {
+  if ((booking.moduleSlug === "gazebos" || psReservation) && confirmed) {
     try {
       const moduleSlug = psReservation ? "ps-park" : "gazebos";
       await sendBookingReceipt(payment, booking, resource?.name ?? (psReservation ? "Игровой стол" : "Беседка"), times, moduleSlug);
@@ -194,7 +247,7 @@ export async function afterBookingPaymentSucceeded(payment: Payment): Promise<vo
         maximumFractionDigits: 2,
       }),
       bookingId: booking.id,
-      ...(psReservation && { paymentPurpose: "reservation", bookingStatus: booking.status }),
+      ...(psReservation && { paymentPurpose: "reservation", bookingStatus: booking.deletedAt ? "CANCELLED" : booking.status }),
     },
   });
 }
@@ -295,25 +348,45 @@ async function sendBookingReceipt(
 /** Причина автоотмены брони, по которой так и не пришли деньги. */
 const UNPAID_CANCEL_REASON = "Оплата не завершена";
 
-export async function onBookingPaymentCanceled(tx: Tx, payment: Payment): Promise<void> {
+/** `keptAlive` — бронь ждёт другого незавершённого платежа, её не отменяли. */
+export async function onBookingPaymentCanceled(
+  tx: Tx,
+  payment: Payment
+): Promise<{ keptAlive: boolean }> {
+  // Без блокировки два платежа, отменённые одновременно, видели бы друг друга
+  // незавершёнными — и бронь осталась бы висеть в PENDING.
+  await lockBooking(tx, payment.subjectId);
   const booking = await tx.booking.findUnique({ where: { id: payment.subjectId } });
-  if (!booking) return;
+  if (!booking) return { keptAlive: false };
 
   // Отменяем только неоплаченную PENDING-бронь (слот освобождается).
   // Подтверждённые брони и счета ps-park отмена платежа не трогает.
   if ((booking.moduleSlug === "gazebos" || (isPSParkReservation(payment) && isPSParkReservation(booking))) && booking.status === "PENDING") {
+    // Клиент мог запросить вторую ссылку и платить по ней прямо сейчас.
+    const otherLivePayment = await tx.payment.findFirst({
+      where: {
+        id: { not: payment.id },
+        subjectType: "BOOKING",
+        subjectId: booking.id,
+        status: { in: ["PENDING", "WAITING_FOR_CAPTURE"] },
+      },
+      select: { id: true },
+    });
+    if (otherLivePayment) return { keptAlive: true };
+
     await tx.booking.updateMany({
       where: { id: booking.id, status: "PENDING" },
       data: { status: "CANCELLED", cancelReason: UNPAID_CANCEL_REASON },
     });
   }
+  return { keptAlive: false };
 }
 
-/** После возврата предоплата больше не покрывает стоимость активной сессии. */
-export async function onPSParkReservationRefunded(tx: Tx, bookingId: string, amount: number): Promise<void> {
-  await tx.$executeRaw`SELECT 1 FROM "Booking" WHERE id = ${bookingId} FOR UPDATE`;
+/** Возвращённые деньги больше не покрывают бронь: иначе её закроют без оплаты. */
+export async function onBookingPaymentRefunded(tx: Tx, bookingId: string, amount: number): Promise<void> {
+  await lockBooking(tx, bookingId);
   const booking = await tx.booking.findUnique({ where: { id: bookingId } });
-  if (!booking || !isPSParkReservation(booking)) return;
+  if (!booking) return;
 
   const metadata = (booking.metadata as BookingMetadata | null) ?? {};
   const onlinePaidAmount = Math.max(0, Number(metadata.onlinePaidAmount ?? 0) - amount);

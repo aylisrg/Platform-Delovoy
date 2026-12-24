@@ -2,12 +2,19 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("@/lib/db", () => ({
   prisma: {
-    shiftHandover: { findUnique: vi.fn() },
+    shiftHandover: {
+      findUnique: vi.fn(),
+      findFirst: vi.fn(),
+      findUniqueOrThrow: vi.fn(),
+      create: vi.fn(),
+      updateMany: vi.fn(),
+    },
+    financialTransaction: { findMany: vi.fn(async () => []) },
     $transaction: vi.fn(),
   },
 }));
 
-import { recordShiftHandover } from "../service";
+import { closeShift, getUnfinishedPreviousShift, openShift, recordShiftHandover } from "../service";
 import { prisma } from "@/lib/db";
 
 type MockPrisma = {
@@ -365,5 +372,46 @@ describe("recordShiftHandover — исправление записи", () => {
     });
 
     expect(result.handover?.correctedAt).toBe("2026-08-15T09:00:00.000Z");
+  });
+});
+
+describe("getUnfinishedPreviousShift", () => {
+  it("ищет незакрытую или непереданную смену за последние 7 дней до даты", async () => {
+    vi.mocked(prisma.shiftHandover.findFirst).mockResolvedValue(
+      makeShift({ date: "2026-12-23", status: "OPEN" }) as never
+    );
+
+    const shift = await getUnfinishedPreviousShift("2026-12-24");
+
+    expect(shift).toMatchObject({ date: "2026-12-23", status: "OPEN" });
+    expect(prisma.shiftHandover.findFirst).toHaveBeenCalledWith({
+      where: {
+        moduleSlug: "ps-park",
+        date: { gte: "2026-12-17", lt: "2026-12-24" },
+        OR: [{ status: "OPEN" }, { status: "CLOSED", handedOverAt: null, cashTotal: { gt: 0 } }],
+      },
+      orderBy: { date: "desc" },
+    });
+  });
+
+  it("null, когда все прошлые смены сданы", async () => {
+    vi.mocked(prisma.shiftHandover.findFirst).mockResolvedValue(null);
+    expect(await getUnfinishedPreviousShift("2026-12-24")).toBeNull();
+  });
+});
+
+describe("открытие и закрытие смены — одновременные нажатия", () => {
+  it("openShift: гонка двух открытий — SHIFT_ALREADY_OPEN, а не 500", async () => {
+    vi.mocked(prisma.shiftHandover.findUnique).mockResolvedValue(null);
+    vi.mocked(prisma.shiftHandover.create).mockRejectedValue(Object.assign(new Error("unique"), { code: "P2002" }));
+    await expect(openShift("2026-12-24", "mgr-1", "Аня")).rejects.toMatchObject({ code: "SHIFT_ALREADY_OPEN" });
+  });
+
+  it("closeShift: проигравший гонку не переписывает закрытую смену", async () => {
+    vi.mocked(prisma.shiftHandover.findUnique).mockResolvedValue(makeShift({ status: "OPEN" }) as never);
+    vi.mocked(prisma.shiftHandover.updateMany).mockResolvedValue({ count: 0 });
+
+    await expect(closeShift("2026-12-24", "mgr-2", "Борис")).rejects.toMatchObject({ code: "SHIFT_ALREADY_CLOSED" });
+    expect(vi.mocked(prisma.shiftHandover.updateMany).mock.calls[0][0].where).toEqual({ id: "shift-1", status: "OPEN" });
   });
 });

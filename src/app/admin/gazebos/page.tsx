@@ -9,7 +9,10 @@ import { GazeboTimelineGrid } from "@/components/admin/gazebos/timeline-grid";
 import { GazeboMobileTimeline } from "@/components/admin/gazebos/mobile-timeline";
 import { GazeboBookingListMobile } from "@/components/admin/gazebos/booking-list-mobile";
 import { BookingActions as GazeboBookingActions } from "@/components/admin/gazebos/booking-actions";
+import { getCheckoutTotal } from "@/modules/gazebos/pricing";
 import type { BookingStatus } from "@prisma/client";
+import { getBookingPaymentSummary } from "@/modules/booking/payment-status";
+import { requireAdminSectionPage } from "@/lib/require-admin-section-page";
 import { formatDate as formatDateUnified, formatTime as formatTimeUnified, toISODate } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
@@ -36,11 +39,32 @@ function formatDate(dt: Date) {
   return formatDateUnified(dt);
 }
 
+/**
+ * Только поля, которые рисует очередь: строка уходит в клиентские компоненты,
+ * и полная запись вынесла бы в HTML хеш гостевого токена и IP акцепта оферты.
+ */
+const PENDING_BOOKING_SELECT = {
+  id: true,
+  date: true,
+  startTime: true,
+  endTime: true,
+  status: true,
+  clientName: true,
+  clientPhone: true,
+  resourceId: true,
+  metadata: true,
+  cashAmount: true,
+  cardAmount: true,
+  user: { select: { name: true, email: true, phone: true } },
+} as const;
+
 export default async function GazebosSchedulePage({
   searchParams,
 }: {
   searchParams: Promise<{ date?: string; booking?: string }>;
 }) {
+  await requireAdminSectionPage("gazebos");
+
   const { date: dateParam, booking: bookingParam } = await searchParams;
   const today = toISODate(new Date());
   const todayDate = new Date(today);
@@ -52,20 +76,21 @@ export default async function GazebosSchedulePage({
   const [timeline, todayCount, pendingCount, pendingBookings] = await Promise.all([
     getTimeline(requestedDate),
     prisma.booking.count({
-      where: { moduleSlug: "gazebos", date: todayDate, status: { in: ACTIVE_BOOKING_STATUSES } },
+      where: { moduleSlug: "gazebos", date: todayDate, status: { in: ACTIVE_BOOKING_STATUSES }, deletedAt: null },
     }),
     prisma.booking.count({
-      where: { moduleSlug: "gazebos", status: "PENDING" },
+      where: { moduleSlug: "gazebos", status: "PENDING", deletedAt: null },
     }),
     prisma.booking.findMany({
-      where: { moduleSlug: "gazebos", status: "PENDING" },
-      include: { user: { select: { name: true, email: true, phone: true } } },
+      where: { moduleSlug: "gazebos", status: "PENDING", deletedAt: null },
+      select: PENDING_BOOKING_SELECT,
       orderBy: [{ date: "asc" }, { startTime: "asc" }],
       take: 20,
     }),
   ]);
 
   const resourceMap = new Map(timeline.resources.map((r) => [r.id, r.name]));
+  const rateMap = new Map(timeline.resources.map((r) => [r.id, Number(r.pricePerHour ?? 0)]));
 
   // Статус оплаты для карточек ожидающих броней (батч-запрос).
   const paymentSummaries = await getBookingPaymentSummaries(
@@ -73,6 +98,9 @@ export default async function GazebosSchedulePage({
   );
   const pendingBookingsWithPayment = pendingBookings.map((b) => ({
     ...b,
+    // Prisma Decimal — экземпляр класса, в клиентский компонент уходит строкой.
+    cashAmount: b.cashAmount?.toString() ?? null,
+    cardAmount: b.cardAmount?.toString() ?? null,
     paymentStatus: paymentSummaries.get(b.id)?.status ?? "NONE",
   }));
 
@@ -153,6 +181,7 @@ export default async function GazebosSchedulePage({
                     const name = b.clientName ?? b.user?.name ?? b.user?.email ?? "—";
                     const phone = b.clientPhone ?? b.user?.phone;
                     const gazeboName = resourceMap.get(b.resourceId) ?? "—";
+                    const payment = getBookingPaymentSummary(b);
                     return (
                       <tr key={b.id} className="border-b border-zinc-50">
                         <td className="py-3 text-zinc-900">{formatDate(b.date)}</td>
@@ -175,7 +204,9 @@ export default async function GazebosSchedulePage({
                           <GazeboBookingActions
                             bookingId={b.id}
                             currentStatus={b.status as BookingStatus}
-                            totalPrice={Number((b.metadata as { totalPrice?: string | number })?.totalPrice ?? 0)}
+                            totalPrice={getCheckoutTotal(b, rateMap.get(b.resourceId))}
+                            onlinePaidAmount={payment.online}
+                            prepaidAmount={payment.prepaid}
                             resourceName={gazeboName}
                             clientName={name}
                             date={toISODate(b.date)}
@@ -194,6 +225,7 @@ export default async function GazebosSchedulePage({
               <GazeboBookingListMobile
                 bookings={pendingBookingsWithPayment}
                 resourceMap={resourceMap}
+                rateMap={rateMap}
                 emphasizePending
               />
             </div>

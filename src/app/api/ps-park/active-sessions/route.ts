@@ -11,7 +11,8 @@ import { getActiveSessions } from "@/modules/ps-park/service";
 
 /**
  * GET /api/ps-park/active-sessions
- * Returns currently in-progress sessions (CONFIRMED + startTime <= now < endTime).
+ * Returns started sessions that are not closed yet, including those past endTime:
+ * they stay on the panel as «просрочена» until the manager completes them.
  * Used for 30s polling by ActiveSessionsPanel.
  */
 export async function GET() {

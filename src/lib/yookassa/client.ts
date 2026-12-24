@@ -3,6 +3,7 @@ import type { z } from "zod";
 import {
   yooPaymentSchema,
   yooRefundSchema,
+  yooRefundListSchema,
   yooErrorSchema,
   type CreatePaymentRequest,
   type CreateRefundRequest,
@@ -24,6 +25,11 @@ import {
 const API_BASE = "https://api.yookassa.ru/v3";
 const MAX_ATTEMPTS = 3;
 const RETRY_BASE_DELAY_MS = 500;
+/**
+ * У fetch нет своего разумного предела: зависшее соединение держало бы и
+ * клиента на чекауте, и крон сверки. Три попытки укладываются в минуту nginx.
+ */
+const REQUEST_TIMEOUT_MS = 15_000;
 
 export class YooKassaError extends Error {
   constructor(
@@ -91,23 +97,24 @@ async function request<S extends z.ZodType>(
   let lastError: unknown;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     let response: Response;
+    let json: unknown;
     try {
       response = await fetch(`${API_BASE}${path}`, {
         method,
         headers,
         body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
+      // Обрыв на чтении тела — та же потеря ответа, что и обрыв соединения.
+      if (response.ok) json = await response.json();
     } catch (err) {
-      // Сетевая ошибка ≠ провал операции — ретрай с тем же Idempotence-Key.
+      // Сетевая ошибка/таймаут ≠ провал операции — ретрай с тем же Idempotence-Key.
       lastError = err;
       if (attempt < MAX_ATTEMPTS) await sleep(RETRY_BASE_DELAY_MS * attempt);
       continue;
     }
 
-    if (response.ok) {
-      const json = await response.json();
-      return schema.parse(json);
-    }
+    if (response.ok) return schema.parse(json);
 
     if (response.status >= 500 || response.status === 429) {
       lastError = new YooKassaError(
@@ -171,4 +178,17 @@ export async function createRefund(
   idempotenceKey: string
 ): Promise<YooRefund> {
   return request(yooRefundSchema, "POST", "/refunds", { body: params, idempotenceKey });
+}
+
+export async function getRefund(providerRefundId: string): Promise<YooRefund> {
+  return request(yooRefundSchema, "GET", `/refunds/${encodeURIComponent(providerRefundId)}`);
+}
+
+/** Возвраты по платежу — сверка возврата, ответ на создание которого потерян. */
+export async function listPaymentRefunds(providerPaymentId: string): Promise<YooRefund[]> {
+  const params = new URLSearchParams({ payment_id: providerPaymentId, limit: "100" });
+  const list = await request(yooRefundListSchema, "GET", `/refunds?${params}`);
+  // Фильтр провайдера — удобство, а не гарантия: чужой возврат к нашему
+  // платежу привязывать нельзя.
+  return list.items.filter((refund) => refund.payment_id === providerPaymentId);
 }

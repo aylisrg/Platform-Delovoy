@@ -1,6 +1,6 @@
 "use client";
 import { useScheduleUrl } from "@/hooks/use-schedule-url";
-import { updateUrlState } from "@/hooks/use-url-state";
+import { useTimelineData } from "@/hooks/use-timeline-data";
 
 import { useState, useCallback, useEffect, useRef } from "react";
 import { DateNavigator } from "@/components/admin/shared/date-navigator";
@@ -52,11 +52,8 @@ function parseMoscowDatetime(date: string, hour: number): Date {
 }
 
 export function TimelineGrid({ initialData, initialDate }: TimelineGridProps) {
-  const [date, setDate] = useState(initialDate);
-  const [data, setData] = useState(initialData);
-  const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState(false);
-  const timelineRequest = useRef(0);
+  const { date, data, loading, loadError, ready, load } =
+    useTimelineData("/api/ps-park/timeline", initialData, initialDate);
   const [popover, setPopover] = useState<PopoverState>(null);
   const [selectedBooking, setSelectedBooking] = useState<TimelineBooking | null>(null);
   const [selectedResourceOverride, setSelectedResourceOverride] = useState<ResourceOverride>(null);
@@ -100,28 +97,13 @@ export function TimelineGrid({ initialData, initialDate }: TimelineGridProps) {
     return () => clearInterval(interval);
   }, [date, openHour, closeHour]);
 
-  const loadTimeline = useCallback(async (newDate: string) => {
-    if (!newDate) return;
-    const request = ++timelineRequest.current;
-    updateUrlState({ date: newDate });
-    setDate(newDate);
-    setLoading(true);
-    setLoadError(false);
+  const loadTimeline = useCallback((newDate: string) => {
     setSelectedBooking(null);
     setPopover(null);
     setSelectedResourceOverride(null);
     setShowPrint(false);
-    try {
-      const res = await fetch(`/api/ps-park/timeline?date=${newDate}`);
-      const json = await res.json();
-      if (res.ok === false || !json.success) throw new Error("Timeline unavailable");
-      if (request === timelineRequest.current) setData(json.data);
-    } catch {
-      if (request === timelineRequest.current) setLoadError(true);
-    } finally {
-      if (request === timelineRequest.current) setLoading(false);
-    }
-  }, []);
+    return load(newDate);
+  }, [load]);
   useScheduleUrl(date, initialDate, loadTimeline);
 
   function getBookingsForResource(resourceId: string): TimelineBooking[] {
@@ -248,7 +230,7 @@ export function TimelineGrid({ initialData, initialDate }: TimelineGridProps) {
             <button
               type="button"
               onClick={() => setShowPrint(true)}
-              disabled={loading || loadError}
+              disabled={!ready}
               className="text-xs text-zinc-500 hover:text-zinc-700 font-medium transition-colors"
             >
               Печать
@@ -279,7 +261,7 @@ export function TimelineGrid({ initialData, initialDate }: TimelineGridProps) {
         </div>
       )}
 
-      {view === "day" && !loading && !loadError && (
+      {view === "day" && ready && (
       <div className="rounded-xl border border-zinc-200 overflow-hidden" ref={gridRef}>
         {/* Header row: hours */}
         <div className="flex border-b border-zinc-200 bg-zinc-50">
@@ -406,6 +388,9 @@ export function TimelineGrid({ initialData, initialDate }: TimelineGridProps) {
       {/* Booking detail card */}
       {selectedBooking && (
         <BookingDetailCard
+          // Без key карточка другой брони наследует состояние прошлой: сумму в
+          // окне оплаты, заполненный счёт, открытую форму.
+          key={selectedBooking.id}
           booking={selectedBooking}
           resourceName={selectedResourceOverride?.name ?? getResourceName(selectedBooking.resourceId)}
           pricePerHour={

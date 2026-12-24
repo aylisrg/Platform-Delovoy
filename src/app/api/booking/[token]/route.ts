@@ -11,6 +11,12 @@ import {
   logTokenAction,
 } from "@/modules/booking/manage";
 import { DOCUMENT_KEYS, OfferError, buildAcceptance } from "@/modules/booking/offer";
+import { getBookingPaymentSummary } from "@/modules/booking/payment-status";
+import {
+  BOOKING_CHANGED,
+  BOOKING_CHANGED_MESSAGE,
+  updateUnchangedBooking,
+} from "@/modules/booking/write-guard";
 import {
   cancelBooking,
   rescheduleBookingByClient,
@@ -97,10 +103,19 @@ export async function POST(
           booking.id,
           booking.userId,
           "Отменено клиентом по ссылке из письма",
-          true
+          parsed.data.confirmRefund
         );
+        // Без онлайн-оплаты удерживать нечего, но поздняя отмена может нести
+        // штраф — о нём клиент тоже узнаёт до подтверждения, а не после.
+        if (result.penaltyRequired) {
+          return apiResponse({
+            confirmationRequired: true,
+            refund,
+            penaltyAmount: result.penaltyAmount,
+          });
+        }
         await logTokenAction("отмена", booking, { refundAmount: refund.refundAmount });
-        return apiResponse({ cancelled: result.penaltyRequired === false, refund });
+        return apiResponse({ cancelled: true, refund });
       }
 
       case "reschedule": {
@@ -120,27 +135,38 @@ export async function POST(
         // Бронь, оформленная оператором/ботом, акцепта ещё не несёт. Оплата и
         // есть акцепт (п. 4.3 оферты), поэтому отметку клиент ставит здесь,
         // и только после неё выдаётся ссылка на оплату.
-        if (booking.acceptedOfferAt) {
-          return apiError("ALREADY_ACCEPTED", "Условия уже приняты по этой брони", 409);
-        }
-        if (booking.status !== "PENDING") {
+        if (booking.status !== "PENDING" || booking.startTime <= new Date()) {
           return apiError("INVALID_STATUS", "Эту бронь оплатить уже нельзя", 409);
         }
-
-        let acceptance;
-        try {
-          acceptance = await buildAcceptance(DOCUMENT_KEYS.gazebosOffer, {
-            offerVersionSlug: parsed.data.offerVersionSlug,
-            acceptMarketing: parsed.data.acceptMarketing,
-            ip: getClientIp(request),
-            userAgent: request.headers.get("user-agent"),
-          });
-        } catch (err) {
-          if (err instanceof OfferError) return apiError(err.code, err.message);
-          throw err;
+        // Ссылка выдаётся на полную сумму: если часть денег уже получена
+        // (предоплата на месте), гость заплатил бы дважды.
+        if (getBookingPaymentSummary(booking).paid > 0) {
+          return apiError(
+            "PAYMENT_UNAVAILABLE",
+            "По этой брони нужна проверка оплаты администратором",
+            409
+          );
         }
 
-        await prisma.booking.update({ where: { id: booking.id }, data: acceptance });
+        // Акцепт уже есть, а денег нет — клиент вернулся после сбоя платёжной
+        // системы. Прежний акцепт в силе, переписывать его нельзя.
+        if (!booking.acceptedOfferAt) {
+          let acceptance;
+          try {
+            acceptance = await buildAcceptance(DOCUMENT_KEYS.gazebosOffer, {
+              offerVersionSlug: parsed.data.offerVersionSlug,
+              acceptMarketing: parsed.data.acceptMarketing,
+              ip: getClientIp(request),
+              userAgent: request.headers.get("user-agent"),
+            });
+          } catch (err) {
+            if (err instanceof OfferError) return apiError(err.code, err.message);
+            throw err;
+          }
+
+          const accepted = await updateUnchangedBooking(prisma, booking, acceptance);
+          if (!accepted) return apiError(BOOKING_CHANGED, BOOKING_CHANGED_MESSAGE, 409);
+        }
         const payment = await createBookingPayment(booking.id);
         await logTokenAction("акцепт и оплата", booking, { paymentId: payment?.id ?? null });
 
@@ -149,7 +175,7 @@ export async function POST(
     }
   } catch (error) {
     if (error instanceof BookingError) {
-      return apiError(error.code, error.message);
+      return apiError(error.code, error.message, error.code === BOOKING_CHANGED ? 409 : undefined);
     }
     return apiServerError();
   }

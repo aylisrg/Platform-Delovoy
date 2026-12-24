@@ -24,6 +24,11 @@ export function TableEditor({ table }: { table: PSTable }) {
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
+    // Стол без цены сервер не принимает — раньше очищенное поле молча не сохраняли.
+    if (price === "" && table.pricePerHour != null) {
+      setError("Укажите цену в час");
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
@@ -82,7 +87,7 @@ export function TableEditor({ table }: { table: PSTable }) {
                 <input
                   type="number"
                   min="0"
-                  step="100"
+                  step="1"
                   value={price}
                   onChange={(e) => setPrice(e.target.value)}
                   className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"

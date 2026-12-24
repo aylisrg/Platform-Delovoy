@@ -55,5 +55,6 @@ describe("GET /api/cafe/health", () => {
 
     expect(res.status).toBe(503);
     expect(body.status).toBe("unhealthy");
+    expect(JSON.stringify(body)).not.toContain("db down");
   });
 });

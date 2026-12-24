@@ -160,4 +160,20 @@ describe("getWeekTimeline: буфер уборки (#1091)", () => {
     const data = await getWeekTimeline("gazebos", "2030-06-17", { ...HOURS, cleaningBufferMinutes: 60 });
     expect(data.cleaningBufferMinutes).toBe(60);
   });
+
+  it("имя и телефон гостя берёт из учётной записи, если в брони их нет", async () => {
+    mockBookingFindMany.mockResolvedValue([
+      mockBooking({
+        clientName: null,
+        clientPhone: null,
+        user: { name: "Мария", phone: "+79991112233" },
+      }),
+    ]);
+
+    const result = await getWeekTimeline("gazebos", "2030-06-17", HOURS);
+    const row = result.bookings[0];
+
+    expect(row.clientName).toBe("Мария");
+    expect(row.clientPhone).toBe("+79991112233");
+  });
 });

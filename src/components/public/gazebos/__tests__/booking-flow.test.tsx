@@ -128,3 +128,19 @@ describe("BookingFlow — бронь на весь день", () => {
     expect(screen.queryByRole("button", { name: /бесплатно/ })).toBeNull();
   });
 });
+
+describe("дата по умолчанию", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("ночью по Москве — сегодняшняя, а не вчерашняя по UTC", () => {
+    vi.useFakeTimers({ now: new Date("2030-06-14T22:30:00.000Z"), toFake: ["Date"] });
+
+    render(<BookingFlow />);
+
+    const input = screen.getByLabelText("Дата") as HTMLInputElement;
+    expect(input.value).toBe("2030-06-15");
+    expect(input.min).toBe("2030-06-15");
+  });
+});

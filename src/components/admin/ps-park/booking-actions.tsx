@@ -31,7 +31,11 @@ export function BookingActions({
 }: Props) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
-  const [pending, startTransition] = useTransition();
+  const [refreshing, startTransition] = useTransition();
+  // Запрос ещё в пути: transition начинается только после ответа, и без этого
+  // флага второй клик успевал отправить то же действие повторно.
+  const [busy, setBusy] = useState(false);
+  const pending = busy || refreshing;
   const [dialog, setDialog] = useState<"cancel" | "complete" | null>(null);
 
   /** Возвращает текст ошибки или null при успехе. */
@@ -60,10 +64,17 @@ export function BookingActions({
     }
   }
 
-  async function handleInlineStatus(status: BookingStatus) {
-    const message = await updateStatus(status);
-    if (message) setError(message);
+  async function runInline(action: () => Promise<string | null>) {
+    setBusy(true);
+    try {
+      const message = await action();
+      if (message) setError(message);
+    } finally {
+      setBusy(false);
+    }
   }
+
+  const handleInlineStatus = (status: BookingStatus) => runInline(() => updateStatus(status));
 
   /**
    * Заезд/неявка идут через выделенные роуты (`/checkin`, `/no-show`), а не
@@ -92,15 +103,8 @@ export function BookingActions({
     }
   }
 
-  async function handleCheckIn() {
-    const message = await updateStatusVia("checkin");
-    if (message) setError(message);
-  }
-
-  async function handleMarkNoShow() {
-    const message = await updateStatusVia("no-show");
-    if (message) setError(message);
-  }
+  const handleCheckIn = () => runInline(() => updateStatusVia("checkin"));
+  const handleMarkNoShow = () => runInline(() => updateStatusVia("no-show"));
 
   async function handleDialogConfirm(status: BookingStatus, reason: string | null) {
     const message = await updateStatus(status, reason ? { reason } : undefined);

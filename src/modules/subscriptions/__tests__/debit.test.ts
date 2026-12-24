@@ -14,6 +14,7 @@ function makeTx() {
       updateMany: vi.fn(),
       update: vi.fn(),
       findUnique: vi.fn(),
+      findFirst: vi.fn().mockResolvedValue(null),
       findUniqueOrThrow: vi.fn(),
     },
     subscriptionTransaction: {
@@ -276,6 +277,30 @@ describe("refundToSubscription (F7 reverse, #435)", () => {
       })
     );
     expect(result.reactivated).toBe(true);
+  });
+
+  it("у гостя уже действует новый абонемент — понятная ошибка вместо сбоя уникального индекса", async () => {
+    tx.subscription.findUniqueOrThrow.mockResolvedValue({ status: "DEPLETED", userId: "user-1" });
+    tx.subscription.findFirst.mockResolvedValue({ id: "sub-2" });
+
+    await expect(
+      refundToSubscription(tx as never, {
+        subscriptionId: "sub-1",
+        bookingId: "book-1",
+        hours: 2,
+        performedById: "superadmin-1",
+        performedByName: "Суперадмин",
+      })
+    ).rejects.toMatchObject({
+      name: "SubscriptionDebitError",
+      code: "ACTIVE_SUBSCRIPTION_EXISTS",
+      metadata: { subscriptionId: "sub-1", activeSubscriptionId: "sub-2" },
+    });
+
+    expect(tx.subscription.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { userId: "user-1", status: "ACTIVE", id: { not: "sub-1" } } })
+    );
+    expect(tx.subscription.update).not.toHaveBeenCalled();
   });
 
   it("не реактивирует EXPIRED/CANCELLED — только корректирует баланс", async () => {

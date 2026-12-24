@@ -7,7 +7,7 @@ vi.mock("@/modules/notifications/queue", () => ({
 
 
 vi.mock("@/modules/inventory/service", () => ({
-  saleBookingItems: vi.fn().mockResolvedValue(undefined),
+  sellAvailableBookingItems: vi.fn().mockResolvedValue([]),
 }));
 
 vi.mock("@/lib/db", () => ({
@@ -25,12 +25,18 @@ vi.mock("@/modules/notifications/channels/email", () => ({
 }));
 
 vi.mock("@/lib/logger", () => ({
-  log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), critical: vi.fn() },
 }));
 
 import { prisma } from "@/lib/db";
 import { enqueueNotification } from "@/modules/notifications/queue";
-import { afterBookingPaymentSucceeded } from "../booking";
+import { log } from "@/lib/logger";
+import { sellAvailableBookingItems } from "@/modules/inventory/service";
+import {
+  afterBookingPaymentSucceeded,
+  onBookingPaymentCanceled,
+  onBookingPaymentSucceeded,
+} from "../booking";
 
 function payment(overrides: Partial<Payment> = {}): Payment {
   return {
@@ -264,5 +270,128 @@ describe("afterBookingPaymentSucceeded — письмо-подтверждени
     await expect(
       afterBookingPaymentSucceeded(payment({ customerEmail: "guest@example.com" }))
     ).resolves.toBeUndefined();
+  });
+});
+
+describe("деньги пришли, а брони беседки уже нет", () => {
+  const gone = [
+    ["отменена", { status: "CANCELLED" }],
+    ["неявка", { status: "NO_SHOW" }],
+    ["удалена, статус прежний", { status: "PENDING", deletedAt: new Date() }],
+  ] as const;
+
+  it.each(gone)("%s: клиенту «оплачено» не уходит, смене — критичный сигнал", async (_name, state) => {
+    vi.mocked(prisma.booking.findUnique).mockResolvedValue(
+      booking({ ...state, offerVersionId: "ov-1", metadata: {} }) as never
+    );
+
+    await afterBookingPaymentSucceeded(payment({ customerEmail: "guest@example.com" }));
+
+    expect(mockSendEmail).not.toHaveBeenCalled();
+    expect(enqueueNotification).not.toHaveBeenCalled();
+    expect(log.critical).toHaveBeenCalledExactlyOnceWith(
+      "payments",
+      expect.stringMatching(/pay1.*book1/),
+      { bookingId: "book1", paymentId: "pay1" }
+    );
+  });
+});
+
+it("предоплата удалённой брони Плей Парка: гостю ничего не подтверждаем, смена видит отмену", async () => {
+  vi.mocked(prisma.booking.findUnique).mockResolvedValue(
+    booking({ moduleSlug: "ps-park", status: "PENDING", deletedAt: new Date(), offerVersionId: "ov-1",
+      metadata: { paymentPurpose: "reservation" } }) as never
+  );
+
+  await afterBookingPaymentSucceeded(
+    payment({ moduleSlug: "ps-park", customerEmail: "guest@example.com", metadata: { paymentPurpose: "reservation" } })
+  );
+
+  expect(mockSendEmail).not.toHaveBeenCalled();
+  expect(vi.mocked(enqueueNotification).mock.calls.map(([event]) => [event.type, event.data.bookingStatus]))
+    .toEqual([["booking.paid", "CANCELLED"]]);
+});
+
+describe("эффекты платежа внутри транзакции", () => {
+  function makeTx(row: Record<string, unknown>) {
+    return {
+      $executeRaw: vi.fn(),
+      booking: {
+        findUnique: vi.fn().mockResolvedValue(booking(row)),
+        update: vi.fn(),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      payment: { findFirst: vi.fn().mockResolvedValue(null) },
+      financialTransaction: { create: vi.fn() },
+    };
+  }
+
+  it("поздняя оплата удалённой брони её не подтверждает, но деньги учтены", async () => {
+    const tx = makeTx({ status: "PENDING", deletedAt: new Date(), metadata: {} });
+
+    const result = await onBookingPaymentSucceeded(tx as never, payment());
+
+    expect(result).toEqual({ bookingGone: true });
+    expect(tx.booking.updateMany).not.toHaveBeenCalled();
+    expect(tx.booking.update).toHaveBeenCalledWith({
+      where: { id: "book1" },
+      data: { metadata: { onlinePaidAmount: "1500.00", paymentId: "pay1" } },
+    });
+    expect(tx.financialTransaction.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("товара нет на складе: оплата и подтверждение сохраняются, нехватка записана отдельно", async () => {
+    const cola = { skuId: "s1", skuName: "Кола", quantity: 2, priceAtBooking: "100" };
+    const coal = { skuId: "s2", skuName: "Уголь", quantity: 1, priceAtBooking: "400" };
+    vi.mocked(sellAvailableBookingItems).mockResolvedValueOnce([cola]);
+    const tx = makeTx({ status: "PENDING", deletedAt: null, metadata: { items: [cola, coal] } });
+
+    expect(await onBookingPaymentSucceeded(tx as never, payment())).toEqual({ bookingGone: false });
+
+    expect(tx.booking.updateMany.mock.calls[0][0].data.status).toBe("CONFIRMED");
+    expect(tx.financialTransaction.create).toHaveBeenCalledTimes(1);
+    expect(tx.booking.update).toHaveBeenCalledWith({
+      where: { id: "book1" },
+      // Не списанное не остаётся в items: иначе отмена «вернула» бы его на склад.
+      data: { metadata: expect.objectContaining({ items: [coal], itemsShort: [cola], onlinePaidAmount: "1500.00" }) },
+    });
+  });
+
+  it("о нехватке товара по оплаченной брони узнаёт администратор", async () => {
+    vi.mocked(prisma.booking.findUnique).mockResolvedValue(
+      booking({ metadata: { itemsShort: [{ skuId: "s1", skuName: "Кола", quantity: 2, priceAtBooking: "100" }] } }) as never,
+    );
+    await afterBookingPaymentSucceeded(payment());
+    expect(log.error).toHaveBeenCalledWith("payments", expect.stringContaining("Кола × 2"), expect.anything());
+  });
+
+  it("отмена одного платежа не гасит бронь, пока жив другой", async () => {
+    const tx = makeTx({ status: "PENDING", metadata: {} });
+    tx.payment.findFirst.mockResolvedValue({ id: "pay2" });
+
+    const result = await onBookingPaymentCanceled(tx as never, payment());
+
+    expect(result).toEqual({ keptAlive: true });
+    expect(tx.booking.updateMany).not.toHaveBeenCalled();
+    expect(tx.payment.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id: { not: "pay1" },
+          subjectType: "BOOKING",
+          subjectId: "book1",
+          status: { in: ["PENDING", "WAITING_FOR_CAPTURE"] },
+        },
+      })
+    );
+  });
+
+  it("последний незавершённый платёж отменён — бронь освобождает слот", async () => {
+    const tx = makeTx({ status: "PENDING", metadata: {} });
+
+    expect(await onBookingPaymentCanceled(tx as never, payment())).toEqual({ keptAlive: false });
+    expect(tx.booking.updateMany).toHaveBeenCalledWith({
+      where: { id: "book1", status: "PENDING" },
+      data: { status: "CANCELLED", cancelReason: "Оплата не завершена" },
+    });
   });
 });

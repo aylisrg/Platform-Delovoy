@@ -10,6 +10,7 @@ import {
 import { auth } from "@/lib/auth";
 import { hasRole } from "@/lib/permissions";
 import { recordPrepayment, BookingPrepaymentError } from "@/modules/booking/prepayment";
+import { BOOKING_CHANGED } from "@/modules/booking/write-guard";
 import { recordPrepaymentSchema } from "@/modules/booking/validation";
 
 const MODULE_SLUG = "ps-park";
@@ -53,7 +54,11 @@ export async function POST(
   } catch (error) {
     if (error instanceof BookingPrepaymentError) {
       const status =
-        error.code === "BOOKING_NOT_FOUND" ? 404 : error.code === "BOOKING_CLOSED" ? 409 : 422;
+        error.code === "BOOKING_NOT_FOUND"
+          ? 404
+          : error.code === "BOOKING_CLOSED" || error.code === BOOKING_CHANGED
+            ? 409
+            : 422;
       return apiError(error.code, error.message, status);
     }
     return apiServerError();

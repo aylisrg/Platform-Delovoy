@@ -6,9 +6,11 @@ import { InventoryItemPicker, type BookingItem, itemsToPayload } from "@/compone
 
 type Props = {
   bookingId: string;
+  /** Список живёт не на сервере, а у родителя — router.refresh() его не обновит. */
+  onAdded?: () => void;
 };
 
-export function AddItemsButton({ bookingId }: Props) {
+export function AddItemsButton({ bookingId, onAdded }: Props) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<BookingItem[]>([]);
@@ -39,6 +41,7 @@ export function AddItemsButton({ bookingId }: Props) {
       const data = await res.json();
       if (data.success) {
         setOpen(false);
+        onAdded?.();
         router.refresh();
       } else {
         setError(data.error?.message ?? "Ошибка при добавлении товаров");

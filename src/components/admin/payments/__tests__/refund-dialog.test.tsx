@@ -7,7 +7,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { RefundDialog } from "../payments-table";
+import { PaymentsTable, RefundDialog } from "../payments-table";
 import type { ComponentProps } from "react";
 vi.mock("@/components/admin/header", () => ({ AdminHeader: () => null }));
 const payment: ComponentProps<typeof RefundDialog>["payment"] = {
@@ -82,4 +82,25 @@ it("keeps the reason after a failed request and allows retry", async () => {
     (screen.getByRole("button", { name: /Вернуть 800/ }) as HTMLButtonElement)
       .disabled,
   ).toBe(false);
+});
+it("пока возврат обрабатывается, второй из таблицы не запустить", async () => {
+  const refund = {
+    id: "refund-1",
+    amount: "800",
+    status: "pending",
+    reason: "Повторная оплата",
+    createdAt: "2026-11-29T12:00:00Z",
+  };
+  vi.mocked(fetch).mockResolvedValue({
+    json: async () => ({
+      success: true,
+      data: [{ ...payment, refunds: [refund] }],
+      meta: { page: 1, total: 1 },
+    }),
+  } as Response);
+  render(<PaymentsTable webhookUrl="" configured />);
+  const button = await screen.findByRole("button", {
+    name: "Возврат обрабатывается",
+  });
+  expect((button as HTMLButtonElement).disabled).toBe(true);
 });
