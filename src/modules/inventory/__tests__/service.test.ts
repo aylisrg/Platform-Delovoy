@@ -126,11 +126,14 @@ describe("createSku", () => {
 
     const txInventorySku = { create: vi.fn().mockResolvedValue(mockSku) };
     const txInventoryTransaction = { create: vi.fn().mockResolvedValue({ id: "txn1" }) };
+    const txStockBatch = { create: vi.fn().mockResolvedValue({ id: "batch1" }) };
 
     mockPrisma.$transaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => {
       return fn({
         inventorySku: txInventorySku,
         inventoryTransaction: txInventoryTransaction,
+        stockBatch: txStockBatch,
+        stockMovement: { create: vi.fn() },
       });
     });
 
@@ -142,6 +145,10 @@ describe("createSku", () => {
     expect(txInventoryTransaction.create).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ type: "INITIAL", quantity: 50 }) })
     );
+    // Без партии первая продажа пересчитала бы остаток в ноль.
+    expect(txStockBatch.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ skuId: "sku1", receiptTxId: "txn1", remainingQty: 50 }),
+    });
   });
 });
 
@@ -181,6 +188,7 @@ describe("receiveStock", () => {
         inventorySku: { update: skuUpdate },
         stockBatch: { create: batchCreate, aggregate: batchAggregate },
         stockMovement: { create: movementCreate },
+        $queryRaw: vi.fn(),
       });
     });
 
@@ -236,18 +244,27 @@ describe("adjustStock", () => {
       { id: "b2", remainingQty: 7, isExhausted: false, expiresAt: null, receiptDate: new Date() },
     ]);
     const batchUpdate = vi.fn();
-    const batchAggregate = vi.fn().mockResolvedValue({ _sum: { remainingQty: 10 }, _count: 2 });
+    // До списания в партиях 12, после — 10.
+    const batchAggregate = vi
+      .fn()
+      .mockResolvedValueOnce({ _sum: { remainingQty: 12 } })
+      .mockResolvedValue({ _sum: { remainingQty: 10 }, _count: 2 });
 
     mockPrisma.$transaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => {
       return fn({
         inventoryTransaction: { create: txCreate },
-        inventorySku: { update: skuUpdate },
+        inventorySku: {
+          findUnique: vi.fn().mockResolvedValue({ stockQuantity: 12 }),
+          update: skuUpdate,
+        },
         stockBatch: {
           findMany: batchFindMany,
           update: batchUpdate,
           create: vi.fn(),
           aggregate: batchAggregate,
         },
+        stockMovement: { create: vi.fn() },
+        $queryRaw: vi.fn(),
       });
     });
 
@@ -303,8 +320,14 @@ describe("voidTransaction", () => {
       quantity: 20,
       skuId: "sku1",
       note: null,
-      sku: { stockQuantity: 5 },
     });
+    mockPrisma.$transaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) =>
+      fn({
+        $queryRaw: vi.fn(),
+        inventoryTransaction: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+        inventorySku: { findUnique: vi.fn().mockResolvedValue({ stockQuantity: 5 }) },
+      })
+    );
 
     await expect(voidTransaction("txn1", "user1")).rejects.toMatchObject({
       code: "STOCK_WOULD_GO_NEGATIVE",
@@ -371,6 +394,7 @@ describe("receiveStockByName", () => {
           aggregate: vi.fn().mockResolvedValue({ _sum: { remainingQty: 30 }, _count: 1 }),
         },
         stockMovement: { create: vi.fn().mockResolvedValue({ id: "mov1" }) },
+        $queryRaw: vi.fn(),
       });
     });
 
@@ -438,6 +462,7 @@ describe("receiveStockByName", () => {
           aggregate: vi.fn().mockResolvedValue({ _sum: { remainingQty: 10 }, _count: 1 }),
         },
         stockMovement: { create: vi.fn().mockResolvedValue({ id: "mov3" }) },
+        $queryRaw: vi.fn(),
       });
     });
 

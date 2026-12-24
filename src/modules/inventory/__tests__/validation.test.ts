@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   createSkuSchema,
   updateSkuSchema,
@@ -11,6 +11,9 @@ import {
   createStockReceiptSchema,
   createWriteOffSchema,
   auditCountsSchema,
+  batchWriteOffSchema,
+  skuFilterSchema,
+  supplierFilterSchema,
   movementFilterSchema,
   flagProblemSchema,
   editReceiptSchema,
@@ -502,5 +505,37 @@ describe("receiptFilterSchema", () => {
   it("rejects invalid status", () => {
     const result = receiptFilterSchema.safeParse({ status: "PENDING" });
     expect(result.success).toBe(false);
+  });
+});
+
+describe("фильтры и пределы", () => {
+  it("isActive=false не превращается в true", () => {
+    for (const schema of [skuFilterSchema, supplierFilterSchema]) {
+      expect(schema.parse({ isActive: "false" }).isActive).toBe(false);
+      expect(schema.parse({ isActive: "true" }).isActive).toBe(true);
+      expect(schema.safeParse({ isActive: "нет" }).success).toBe(false);
+    }
+  });
+
+  it("сегодняшняя дата — московская", () => {
+    vi.useFakeTimers({ now: new Date("2026-12-23T22:30:00Z") }); // 24.12, 01:30 МСК
+    try {
+      const receipt = (receivedAt: string) =>
+        receiveSchema.safeParse({ name: "Кола", quantity: 1, receivedAt }).success;
+      expect([receipt("2026-12-24"), receipt("2026-12-25")]).toEqual([true, false]);
+      expect(updateReceiptSchema.safeParse({ receivedAt: "2026-12-24" }).success).toBe(true);
+      expect(updateReceiptSchema.safeParse({ receivedAt: "2026-12-25" }).success).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ограничивает размер списания и подсчёта", () => {
+    const writeOff = { skuId: "s1", quantity: 1, reason: "LOST" };
+    expect(batchWriteOffSchema.safeParse({ items: Array(100).fill(writeOff) }).success).toBe(true);
+    expect(batchWriteOffSchema.safeParse({ items: Array(101).fill(writeOff) }).success).toBe(false);
+    const count = { skuId: "s1", actualQty: 1 };
+    expect(auditCountsSchema.safeParse({ counts: Array(2001).fill(count) }).success).toBe(false);
+    expect(auditCountsSchema.safeParse({ counts: [{ ...count, actualQty: 1_000_001 }] }).success).toBe(false);
   });
 });

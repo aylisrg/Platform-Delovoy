@@ -7,10 +7,10 @@ import {
   apiServerError,
   apiNotFound,
   apiValidationError,
+  requireAdminSection,
 } from "@/lib/api-response";
 import { auth } from "@/lib/auth";
 import { logAudit } from "@/lib/logger";
-import { canFlagProblem } from "@/lib/permissions";
 import { flagProblem, getReceipt, InventoryError } from "@/modules/inventory/service-v2";
 import { flagProblemSchema } from "@/modules/inventory/validation";
 
@@ -21,9 +21,9 @@ export async function POST(
   try {
     const session = await auth();
     if (!session?.user?.id) return apiUnauthorized();
-
     const { role } = session.user;
-    if (role !== "SUPERADMIN" && role !== "ADMIN" && role !== "MANAGER") return apiForbidden();
+    const denied = await requireAdminSection(session, "inventory");
+    if (denied) return denied;
 
     const { id } = await params;
 
@@ -34,12 +34,10 @@ export async function POST(
     const receipt = await getReceipt(id).catch(() => null);
     if (!receipt) return apiNotFound("Приход не найден");
 
-    const allowed = await canFlagProblem(
-      { id: session.user.id, role },
-      receipt.moduleSlug ?? "cafe",
-      receipt.performedById
-    );
-    if (!allowed) return apiForbidden();
+    // MANAGER сообщает о проблеме только в своём приходе.
+    if (role === "MANAGER" && receipt.performedById !== session.user.id) {
+      return apiForbidden();
+    }
 
     const result = await flagProblem(id, parsed.data.problemNote, session.user.id);
 

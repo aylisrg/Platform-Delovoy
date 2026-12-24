@@ -2,9 +2,9 @@ import { NextRequest } from "next/server";
 import {
   apiResponse,
   apiUnauthorized,
-  apiForbidden,
   apiServerError,
   apiValidationError,
+  requireAdminSection,
 } from "@/lib/api-response";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
@@ -27,8 +27,8 @@ export async function GET(request: NextRequest) {
   try {
     const session = await auth();
     if (!session?.user) return apiUnauthorized();
-    const { role } = session.user;
-    if (role !== "SUPERADMIN" && role !== "ADMIN" && role !== "MANAGER") return apiForbidden();
+    const denied = await requireAdminSection(session, "inventory");
+    if (denied) return denied;
 
     const rl = await rateLimit(request, "authenticated");
     if (rl) return rl;

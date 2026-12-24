@@ -1,7 +1,15 @@
 import { prisma } from "@/lib/db";
+import { moscowDayRange } from "@/lib/moscow-day-range";
 import { Prisma } from "@prisma/client";
-import type { InventoryTransactionType } from "@prisma/client";
-import { recalculateStock } from "./stock";
+import type { InventoryTransaction } from "@prisma/client";
+import {
+  applyBatchDelta,
+  getBatchStock,
+  lockSkus,
+  recalculateStock,
+  recordStockMovements,
+  takeFromBatches,
+} from "./stock";
 import { InventoryError } from "./errors";
 import type {
   CreateSkuInput,
@@ -130,14 +138,35 @@ export async function createSku(
     }
 
     if (initialStock && initialStock > 0) {
-      await tx.inventoryTransaction.create({
+      const receivedAt = new Date();
+      const transaction = await tx.inventoryTransaction.create({
         data: {
           skuId: created.id,
           type: "INITIAL",
           quantity: initialStock,
           performedById,
           note: "Начальный остаток",
+          receivedAt,
         },
+      });
+      // Остаток считается по партиям: без партии первая же продажа обнулила бы его.
+      const batch = await tx.stockBatch.create({
+        data: {
+          skuId: created.id,
+          receiptTxId: transaction.id,
+          initialQty: initialStock,
+          remainingQty: initialStock,
+          receiptDate: receivedAt,
+        },
+      });
+      await recordStockMovements(tx, [{ batchId: batch.id, delta: initialStock }], {
+        skuId: created.id,
+        type: "RECEIPT",
+        balanceAfter: initialStock,
+        referenceType: "RECEIPT",
+        referenceId: transaction.id,
+        performedById,
+        note: "Начальный остаток",
       });
     }
 
@@ -223,6 +252,7 @@ export async function receiveStock(input: ReceiveInput, performedById: string) {
     throw new InventoryError("SKU_NOT_FOUND", "Товар не найден или неактивен");
 
   const result = await prisma.$transaction(async (tx) => {
+    await lockSkus(tx, [input.skuId]);
     const effectiveReceivedAt = input.receivedAt ?? new Date();
 
     const transaction = await tx.inventoryTransaction.create({
@@ -303,6 +333,7 @@ export async function receiveStockByName(
     if (existing) {
       // SKU exists — record RECEIPT, create linked batch, recalc stock
       skuId = existing.id;
+      await lockSkus(tx, [skuId]);
       const transaction = await tx.inventoryTransaction.create({
         data: { skuId, type: "RECEIPT", quantity, performedById, note, receivedAt: effectiveReceivedAt },
       });
@@ -445,8 +476,7 @@ export async function adjustStock(input: AdjustInput, performedById: string) {
   const sku = await getSku(input.skuId);
   if (!sku) throw new InventoryError("SKU_NOT_FOUND", "Товар не найден");
 
-  const delta = input.targetQuantity - sku.stockQuantity;
-  if (delta === 0) {
+  if (input.targetQuantity === sku.stockQuantity) {
     throw new InventoryError(
       "NO_CHANGE",
       "Целевой остаток совпадает с текущим"
@@ -454,6 +484,15 @@ export async function adjustStock(input: AdjustInput, performedById: string) {
   }
 
   const result = await prisma.$transaction(async (tx) => {
+    await lockSkus(tx, [input.skuId]);
+    // Перечитываем под блокировкой: пока открыт экран, товар могли продать.
+    const current = await tx.inventorySku.findUnique({
+      where: { id: input.skuId },
+      select: { stockQuantity: true },
+    });
+    if (!current) throw new InventoryError("SKU_NOT_FOUND", "Товар не найден");
+    const delta = input.targetQuantity - current.stockQuantity;
+
     const transaction = await tx.inventoryTransaction.create({
       data: {
         skuId: input.skuId,
@@ -464,46 +503,28 @@ export async function adjustStock(input: AdjustInput, performedById: string) {
       },
     });
 
-    // Keep batches consistent with the new target stock.
-    if (delta > 0) {
-      // Add a synthetic adjustment batch — acts like a receipt with no receiptTxId link.
-      await tx.stockBatch.create({
-        data: {
-          skuId: input.skuId,
-          initialQty: delta,
-          remainingQty: delta,
-          receiptDate: new Date(),
-        },
-      });
-    } else {
-      // delta < 0: deduct FIFO across existing batches until |delta| is consumed.
-      let remaining = -delta;
-      const batches = await tx.stockBatch.findMany({
-        where: { skuId: input.skuId, isExhausted: false, remainingQty: { gt: 0 } },
-        orderBy: [{ expiresAt: "asc" }, { receiptDate: "asc" }],
-      });
-      for (const batch of batches) {
-        if (remaining <= 0) break;
-        const take = Math.min(batch.remainingQty, remaining);
-        const newR = batch.remainingQty - take;
-        await tx.stockBatch.update({
-          where: { id: batch.id },
-          data: { remainingQty: newR, isExhausted: newR === 0 },
-        });
-        remaining -= take;
-      }
-      // If batches couldn't cover the full decrement (historical data with bare stockQuantity),
-      // the invariant converges to whatever batches hold — stock cannot go below 0.
-      // This is acceptable: adjustStock is a corrective inventory operation.
-      void remaining;
-    }
-
+    // Считаем от партий, а не от stockQuantity: у старых товаров они расходятся,
+    // и остаток после пересчёта не совпал бы с введённым.
+    const parts = await applyBatchDelta(
+      tx,
+      input.skuId,
+      input.targetQuantity - (await getBatchStock(tx, input.skuId))
+    );
     const { newStockQuantity } = await recalculateStock(tx, input.skuId);
+    await recordStockMovements(tx, parts, {
+      skuId: input.skuId,
+      type: "MANUAL_CORRECTION",
+      balanceAfter: newStockQuantity,
+      referenceType: "MANUAL",
+      referenceId: transaction.id,
+      performedById,
+      note: input.note,
+    });
 
     return {
       transactionId: transaction.id,
       skuId: input.skuId,
-      previousStock: sku.stockQuantity,
+      previousStock: current.stockQuantity,
       newStockQuantity,
       delta,
     };
@@ -525,12 +546,7 @@ export async function listTransactions(filter: TransactionFilter) {
     ...(filter.moduleSlug && { moduleSlug: filter.moduleSlug }),
     ...(filter.isVoided !== undefined && { isVoided: filter.isVoided }),
     ...((filter.dateFrom || filter.dateTo) && {
-      createdAt: {
-        ...(filter.dateFrom && { gte: new Date(filter.dateFrom) }),
-        ...(filter.dateTo && {
-          lte: new Date(`${filter.dateTo}T23:59:59.999Z`),
-        }),
-      },
+      createdAt: moscowDayRange(filter.dateFrom, filter.dateTo),
     }),
   };
 
@@ -555,7 +571,6 @@ export async function voidTransaction(
 ) {
   const transaction = await prisma.inventoryTransaction.findUnique({
     where: { id },
-    include: { sku: { select: { stockQuantity: true } } },
   });
 
   if (!transaction)
@@ -566,20 +581,11 @@ export async function voidTransaction(
       "Транзакция уже аннулирована"
     );
 
-  // Calculate stock effect of voiding
-  const stockEffect = getVoidEffect(transaction.type, transaction.quantity);
-  const newStock = transaction.sku.stockQuantity + stockEffect;
-
-  if (newStock < 0) {
-    throw new InventoryError(
-      "STOCK_WOULD_GO_NEGATIVE",
-      "Аннулирование приведёт к отрицательному остатку"
-    );
-  }
-
   const result = await prisma.$transaction(async (tx) => {
-    const voided = await tx.inventoryTransaction.update({
-      where: { id },
+    await lockSkus(tx, [transaction.skuId]);
+    // Условие в самом UPDATE: повторное нажатие не аннулирует операцию дважды.
+    const claimed = await tx.inventoryTransaction.updateMany({
+      where: { id, isVoided: false },
       data: {
         isVoided: true,
         note: note
@@ -587,78 +593,70 @@ export async function voidTransaction(
           : transaction.note,
       },
     });
+    if (claimed.count === 0)
+      throw new InventoryError(
+        "TRANSACTION_ALREADY_VOIDED",
+        "Транзакция уже аннулирована"
+      );
+
+    const stockEffect = await getVoidEffect(tx, transaction);
+    const sku = await tx.inventorySku.findUnique({
+      where: { id: transaction.skuId },
+      select: { stockQuantity: true },
+    });
+    if ((sku?.stockQuantity ?? 0) + stockEffect < 0) {
+      throw new InventoryError(
+        "STOCK_WOULD_GO_NEGATIVE",
+        "Аннулирование приведёт к отрицательному остатку"
+      );
+    }
 
     // Compensate batches so the invariant sum(batch.remainingQty) === sku.stockQuantity holds.
-    if (transaction.type === "RECEIPT" || transaction.type === "INITIAL") {
+    const receiptBatch =
+      transaction.type === "RECEIPT" || transaction.type === "INITIAL"
+        ? await tx.stockBatch.findFirst({ where: { receiptTxId: id } })
+        : null;
+    let parts: Array<{ batchId: string; delta: number }>;
+    if (receiptBatch) {
       // Voiding a receipt removes stock: zero out the associated batch (if unconsumed).
-      const batch = await tx.stockBatch.findFirst({
-        where: { receiptTxId: id },
+      const consumed = receiptBatch.initialQty - receiptBatch.remainingQty;
+      if (consumed > 0) {
+        throw new InventoryError(
+          "RECEIPT_PARTIALLY_SOLD",
+          `Нельзя аннулировать приход: уже списано ${consumed}`
+        );
+      }
+      await tx.stockBatch.update({
+        where: { id: receiptBatch.id },
+        data: { remainingQty: 0, isExhausted: true },
       });
-      if (batch) {
-        const consumed = batch.initialQty - batch.remainingQty;
-        if (consumed > 0) {
-          throw new InventoryError(
-            "RECEIPT_PARTIALLY_SOLD",
-            `Нельзя аннулировать приход: уже списано ${consumed}`
-          );
-        }
-        await tx.stockBatch.update({
-          where: { id: batch.id },
-          data: { remainingQty: 0, isExhausted: true },
-        });
-      } else {
-        // No linked batch (legacy): deduct FIFO across any existing batches.
-        let remaining = transaction.quantity;
-        const batches = await tx.stockBatch.findMany({
-          where: { skuId: transaction.skuId, isExhausted: false, remainingQty: { gt: 0 } },
-          orderBy: [{ expiresAt: "asc" }, { receiptDate: "asc" }],
-        });
-        for (const b of batches) {
-          if (remaining <= 0) break;
-          const take = Math.min(b.remainingQty, remaining);
-          const newR = b.remainingQty - take;
-          await tx.stockBatch.update({
-            where: { id: b.id },
-            data: { remainingQty: newR, isExhausted: newR === 0 },
-          });
-          remaining -= take;
-        }
-      }
-    } else if (transaction.type === "SALE" || transaction.type === "ADJUSTMENT") {
-      // Voiding a sale/adjustment restores stock: add a synthetic compensating batch.
-      if (stockEffect > 0) {
-        await tx.stockBatch.create({
-          data: {
-            skuId: transaction.skuId,
-            initialQty: stockEffect,
-            remainingQty: stockEffect,
-            receiptDate: new Date(),
-          },
-        });
-      }
-    } else if (transaction.type === "RETURN") {
-      // Voiding a return removes the restored stock: FIFO deduct.
-      let remaining = transaction.quantity;
-      const batches = await tx.stockBatch.findMany({
-        where: { skuId: transaction.skuId, isExhausted: false, remainingQty: { gt: 0 } },
-        orderBy: [{ expiresAt: "asc" }, { receiptDate: "asc" }],
-      });
-      for (const b of batches) {
-        if (remaining <= 0) break;
-        const take = Math.min(b.remainingQty, remaining);
-        const newR = b.remainingQty - take;
-        await tx.stockBatch.update({
-          where: { id: b.id },
-          data: { remainingQty: newR, isExhausted: newR === 0 },
-        });
-        remaining -= take;
-      }
+      parts = [{ batchId: receiptBatch.id, delta: -receiptBatch.remainingQty }];
+    } else {
+      // Нет своей партии (старый приход, продажа, возврат, корректировка):
+      // прибавка заводит новую партию, убыль списывается по срокам.
+      parts = await applyBatchDelta(tx, transaction.skuId, stockEffect);
     }
 
     const { newStockQuantity } = await recalculateStock(tx, transaction.skuId);
+    await recordStockMovements(tx, parts, {
+      skuId: transaction.skuId,
+      // Отмена продажи уменьшает проданное, отмена возврата — восстанавливает:
+      // статистика продаж считает SALE и RELEASE.
+      type:
+        transaction.type === "SALE"
+          ? "RELEASE"
+          : transaction.type === "RETURN"
+            ? "SALE"
+            : "MANUAL_CORRECTION",
+      balanceAfter: newStockQuantity,
+      referenceType: "MANUAL",
+      referenceId: id,
+      performedById,
+      note: `Аннулирование операции${note ? `: ${note}` : ""}`,
+    });
 
     return {
-      transactionId: voided.id,
+      transactionId: id,
       isVoided: true,
       skuId: transaction.skuId,
       newStockQuantity,
@@ -668,19 +666,38 @@ export async function voidTransaction(
   return result;
 }
 
-function getVoidEffect(
-  type: InventoryTransactionType,
-  quantity: number
-): number {
+async function getVoidEffect(
+  tx: Prisma.TransactionClient,
+  transaction: InventoryTransaction
+): Promise<number> {
+  const { type, quantity } = transaction;
   switch (type) {
     case "RECEIPT":
     case "INITIAL":
       return -quantity; // voiding a receipt removes stock
     case "SALE":
-    case "ADJUSTMENT":
       return quantity; // voiding a sale restores stock
     case "RETURN":
       return -quantity; // voiding a return removes the restored stock
+    case "ADJUSTMENT": {
+      // quantity хранится без знака. Направление — в журнале движений, а у
+      // корректировок до его появления — только в хвосте примечания «(-2 шт)».
+      const movements = await tx.stockMovement.findMany({
+        where: { referenceType: "MANUAL", referenceId: transaction.id },
+        select: { delta: true },
+      });
+      if (movements.length > 0) {
+        return -movements.reduce((sum, m) => sum + m.delta, 0);
+      }
+      const sign = transaction.note?.match(/\(([+-])\d+ шт\)$/)?.[1];
+      if (!sign) {
+        throw new InventoryError(
+          "ADJUSTMENT_DIRECTION_UNKNOWN",
+          "Не удалось определить направление корректировки. Исправьте остаток новой корректировкой."
+        );
+      }
+      return sign === "+" ? -quantity : quantity;
+    }
   }
 }
 
@@ -752,6 +769,8 @@ export async function saleBookingItems(
   items: BookingItemSnapshot[],
   performedById: string
 ) {
+  await lockSkus(tx, items.map((i) => i.skuId));
+
   for (const item of items) {
     // Re-check stock inside transaction (race condition protection)
     const sku = await tx.inventorySku.findUnique({
@@ -778,25 +797,56 @@ export async function saleBookingItems(
       },
     });
 
-    // FIFO deduct from batches.
-    let remaining = item.quantity;
-    const batches = await tx.stockBatch.findMany({
-      where: { skuId: item.skuId, isExhausted: false, remainingQty: { gt: 0 } },
-      orderBy: [{ expiresAt: "asc" }, { receiptDate: "asc" }],
-    });
-    for (const batch of batches) {
-      if (remaining <= 0) break;
-      const take = Math.min(batch.remainingQty, remaining);
-      const newR = batch.remainingQty - take;
-      await tx.stockBatch.update({
-        where: { id: batch.id },
-        data: { remainingQty: newR, isExhausted: newR === 0 },
-      });
-      remaining -= take;
+    // Остаток старых товаров мог быть заведён без партии. Заводим недостающую,
+    // иначе пересчёт по партиям обнулил бы и непроданную часть.
+    const inBatches = await getBatchStock(tx, item.skuId);
+    if (inBatches < item.quantity) {
+      await applyBatchDelta(tx, item.skuId, sku.stockQuantity - inBatches);
     }
 
-    await recalculateStock(tx, item.skuId);
+    const taken = await takeFromBatches(tx, item.skuId, item.quantity);
+    const { newStockQuantity } = await recalculateStock(tx, item.skuId);
+    await recordStockMovements(
+      tx,
+      taken.map((t) => ({ batchId: t.batchId, delta: -t.quantity })),
+      {
+        skuId: item.skuId,
+        type: "SALE",
+        balanceAfter: newStockQuantity,
+        referenceType: "BOOKING",
+        referenceId: bookingId,
+        performedById,
+        note: `Продажа при бронировании ${bookingId}`,
+      }
+    );
   }
+}
+
+/**
+ * То же для брони, которую клиент уже оплатил онлайн: отказать поздно, деньги
+ * приняты. Списывает то, что есть, и возвращает позиции, которых не хватило.
+ */
+export async function sellAvailableBookingItems(
+  tx: Prisma.TransactionClient,
+  bookingId: string,
+  moduleSlug: string,
+  items: BookingItemSnapshot[],
+  performedById: string
+): Promise<BookingItemSnapshot[]> {
+  // Все товары сразу и в общем порядке: по одному две брони заблокировали бы друг друга.
+  await lockSkus(tx, items.map((i) => i.skuId));
+
+  const missing: BookingItemSnapshot[] = [];
+  for (const item of items) {
+    try {
+      await saleBookingItems(tx, bookingId, moduleSlug, [item], performedById);
+    } catch (err) {
+      // Проверка остатка идёт до первой записи, поэтому транзакция цела.
+      if (!(err instanceof InventoryError) || err.code !== "INVENTORY_INSUFFICIENT") throw err;
+      missing.push(item);
+    }
+  }
+  return missing;
 }
 
 /**
@@ -810,6 +860,8 @@ export async function returnBookingItems(
   items: BookingItemSnapshot[],
   performedById: string
 ) {
+  await lockSkus(tx, items.map((i) => i.skuId));
+
   for (const item of items) {
     await tx.inventoryTransaction.create({
       data: {
@@ -824,16 +876,17 @@ export async function returnBookingItems(
     });
 
     // Return: add a compensating batch with returned quantity.
-    await tx.stockBatch.create({
-      data: {
-        skuId: item.skuId,
-        initialQty: item.quantity,
-        remainingQty: item.quantity,
-        receiptDate: new Date(),
-      },
+    const parts = await applyBatchDelta(tx, item.skuId, item.quantity);
+    const { newStockQuantity } = await recalculateStock(tx, item.skuId);
+    await recordStockMovements(tx, parts, {
+      skuId: item.skuId,
+      type: "RELEASE",
+      balanceAfter: newStockQuantity,
+      referenceType: "BOOKING",
+      referenceId: bookingId,
+      performedById,
+      note: `Возврат при отмене бронирования ${bookingId}`,
     });
-
-    await recalculateStock(tx, item.skuId);
   }
 }
 
@@ -845,12 +898,7 @@ export async function getAnalytics(
 ): Promise<InventoryAnalytics> {
   const dateFilter =
     dateFrom || dateTo
-      ? {
-          createdAt: {
-            ...(dateFrom && { gte: new Date(dateFrom) }),
-            ...(dateTo && { lte: new Date(`${dateTo}T23:59:59.999Z`) }),
-          },
-        }
+      ? { createdAt: moscowDayRange(dateFrom, dateTo) }
       : {};
 
   const [allSkus, salesTransactions] = await Promise.all([
@@ -993,6 +1041,7 @@ export async function mergeSku(sourceId: string, targetId: string, performedById
 
   await prisma.$transaction(
     async (tx) => {
+      await lockSkus(tx, [sourceId, targetId]);
       await tx.stockBatch.updateMany({ where: { skuId: sourceId }, data: { skuId: targetId } });
       await tx.stockReceiptItem.updateMany({ where: { skuId: sourceId }, data: { skuId: targetId } });
       await tx.stockMovement.updateMany({ where: { skuId: sourceId }, data: { skuId: targetId } });
@@ -1035,7 +1084,12 @@ export async function mergeSku(sourceId: string, targetId: string, performedById
 
       await tx.inventorySku.update({
         where: { id: sourceId },
-        data: { isActive: false, name: `[Объединён → ${target.name}] ${source.name}` },
+        // Партии ушли к целевому товару — у архивного остатка больше нет.
+        data: {
+          isActive: false,
+          stockQuantity: 0,
+          name: `[Объединён → ${target.name}] ${source.name}`,
+        },
       });
     },
     { timeout: 30_000, maxWait: 5_000 }

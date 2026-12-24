@@ -1,4 +1,8 @@
 import { z } from "zod";
+import { toISODate } from "@/lib/format";
+
+// z.coerce.boolean() превращает строку "false" в true: фильтр «архивные» показывал активные.
+const queryBoolean = z.enum(["true", "false"]).transform((v) => v === "true");
 
 export const createSkuSchema = z.object({
   name: z.string().min(1, "Название обязательно").max(200),
@@ -16,7 +20,8 @@ export const updateSkuSchema = createSkuSchema
     isActive: z.boolean().optional(),
   });
 
-const todayISO = () => new Date().toISOString().slice(0, 10);
+// Московская дата: по UTC сегодняшний приход до 03:00 считался бы завтрашним.
+const todayISO = () => toISODate(new Date());
 
 export const receiveSchema = z.object({
   name: z.string().min(1, "Название обязательно").max(200),
@@ -58,7 +63,7 @@ export const updateReceiptSchema = z
     receivedAt: z
       .string()
       .regex(/^\d{4}-\d{2}-\d{2}$/, "Дата должна быть в формате YYYY-MM-DD")
-      .refine((val) => val <= new Date().toISOString().slice(0, 10), "Дата прихода не может быть в будущем")
+      .refine((val) => val <= todayISO(), "Дата прихода не может быть в будущем")
       .optional(),
     note: z.string().max(500).optional(),
   })
@@ -91,7 +96,7 @@ export const transactionFilterSchema = z.object({
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/)
     .optional(),
-  isVoided: z.coerce.boolean().optional(),
+  isVoided: queryBoolean.optional(),
   page: z.coerce.number().int().positive().default(1),
   perPage: z.coerce.number().int().positive().max(100).default(50),
 });
@@ -109,7 +114,7 @@ export const analyticsQuerySchema = z.object({
 
 export const skuFilterSchema = z.object({
   category: z.string().optional(),
-  isActive: z.coerce.boolean().optional(),
+  isActive: queryBoolean.optional(),
 });
 
 // Reusable booking item schema (used in ps-park and gazebos)
@@ -141,7 +146,7 @@ export const updateSupplierSchema = createSupplierSchema.partial().extend({
 
 export const supplierFilterSchema = z.object({
   search: z.string().optional(),
-  isActive: z.coerce.boolean().optional(),
+  isActive: queryBoolean.optional(),
 });
 
 const stockReceiptItemSchema = z.object({
@@ -151,14 +156,15 @@ const stockReceiptItemSchema = z.object({
   expiresAt: z.string().regex(dateRegex, "Дата в формате YYYY-MM-DD").optional(),
 });
 
-const WAREHOUSE_MODULE_SLUGS = ["cafe", "bbq", "ps-park"] as const;
+// "bbq" — старое имя беседок, оставлено ради уже записанных приходов.
+const WAREHOUSE_MODULE_SLUGS = ["cafe", "gazebos", "bbq", "ps-park"] as const;
 
 export const createStockReceiptSchema = z.object({
   supplierId: z.string().optional(),
   invoiceNumber: z.string().max(100).optional(),
   receivedAt: z.string().regex(dateRegex, "Дата в формате YYYY-MM-DD"),
   notes: z.string().max(1000).optional(),
-  moduleSlug: z.enum(WAREHOUSE_MODULE_SLUGS, { message: "Допустимые модули: cafe, bbq, ps-park" }).optional(),
+  moduleSlug: z.enum(WAREHOUSE_MODULE_SLUGS, { message: "Допустимые модули: cafe, gazebos, ps-park" }).optional(),
   items: z.array(stockReceiptItemSchema).min(1, "Минимум одна позиция").max(100),
 });
 
@@ -206,7 +212,7 @@ export const createWriteOffSchema = z.object({
 );
 
 export const batchWriteOffSchema = z.object({
-  items: z.array(createWriteOffSchema).min(1, "Минимум одна позиция"),
+  items: z.array(createWriteOffSchema).min(1, "Минимум одна позиция").max(100, "Не более 100 позиций за раз"),
 });
 
 export const writeOffFilterSchema = z.object({
@@ -226,8 +232,12 @@ export const createAuditSchema = z.object({
 export const auditCountsSchema = z.object({
   counts: z.array(z.object({
     skuId: z.string().min(1),
-    actualQty: z.number().int().nonnegative("Количество не может быть отрицательным"),
-  })).min(1, "Минимум одна позиция"),
+    actualQty: z
+      .number()
+      .int("Количество — целое число")
+      .nonnegative("Количество не может быть отрицательным")
+      .max(1_000_000, "Слишком большое количество"),
+  })).min(1, "Минимум одна позиция").max(2000, "Не более 2000 позиций за раз"),
 });
 
 export const movementFilterSchema = z.object({

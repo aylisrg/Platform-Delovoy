@@ -25,7 +25,7 @@ export const createRecurringExpenseSchema = z.object({
 
 export const updateRecurringExpenseSchema = z.object({
   name: z.string().min(1).max(200).optional(),
-  description: z.string().max(1000).optional(),
+  description: z.string().max(1000).optional().nullable(),
   category: expenseCategoryEnum.optional(),
   frequency: expenseFrequencyEnum.optional(),
   amount: z.number().min(0).optional(),

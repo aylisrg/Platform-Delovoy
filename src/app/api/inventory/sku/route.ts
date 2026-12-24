@@ -3,9 +3,9 @@ import {
   apiResponse,
   apiError,
   apiUnauthorized,
-  apiForbidden,
   apiServerError,
   apiValidationError,
+  requireAdminSection,
 } from "@/lib/api-response";
 import { auth } from "@/lib/auth";
 import { logAudit } from "@/lib/logger";
@@ -19,8 +19,8 @@ export async function GET(request: NextRequest) {
   try {
     const session = await auth();
     if (!session?.user) return apiUnauthorized();
-    const { role } = session.user;
-    if (role !== "SUPERADMIN" && role !== "ADMIN" && role !== "MANAGER") return apiForbidden();
+    const denied = await requireAdminSection(session, "inventory");
+    if (denied) return denied;
 
     const { searchParams } = new URL(request.url);
     const parsed = skuFilterSchema.safeParse({
@@ -46,8 +46,8 @@ export async function POST(request: NextRequest) {
   try {
     const session = await auth();
     if (!session?.user?.id) return apiUnauthorized();
-    const { role } = session.user;
-    if (role !== "SUPERADMIN" && role !== "ADMIN" && role !== "MANAGER") return apiForbidden();
+    const denied = await requireAdminSection(session, "inventory");
+    if (denied) return denied;
 
     const body = await request.json();
     const parsed = createSkuSchema.safeParse(body);

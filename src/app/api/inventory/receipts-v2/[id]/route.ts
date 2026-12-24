@@ -7,21 +7,20 @@ import {
   apiServerError,
   apiNotFound,
   apiValidationError,
+  requireAdminSection,
 } from "@/lib/api-response";
-import { prisma } from "@/lib/db";
 import { auth } from "@/lib/auth";
 import { logAudit, logEvent } from "@/lib/logger";
 import { authorizeSuperadminDeletion, logDeletion } from "@/lib/deletion";
-import { canConfirmReceipt, canCorrectReceipt, canEditModule } from "@/lib/permissions";
 import {
   getReceipt,
   editDraftReceipt,
   confirmReceipt,
   correctReceipt,
+  deleteStockReceipt,
   InventoryError,
 } from "@/modules/inventory/service-v2";
 import { editReceiptSchema } from "@/modules/inventory/validation";
-import { recalculateStock } from "@/modules/inventory/stock";
 
 export async function GET(
   _request: NextRequest,
@@ -30,9 +29,9 @@ export async function GET(
   try {
     const session = await auth();
     if (!session?.user) return apiUnauthorized();
-
     const { role } = session.user;
-    if (role !== "SUPERADMIN" && role !== "ADMIN" && role !== "MANAGER") return apiForbidden();
+    const denied = await requireAdminSection(session, "inventory");
+    if (denied) return denied;
 
     const { id } = await params;
     const receipt = await getReceipt(id);
@@ -40,12 +39,6 @@ export async function GET(
     // MANAGER can only see their own receipts
     if (role === "MANAGER" && receipt.performedById !== session.user.id) {
       return apiForbidden();
-    }
-
-    // ADMIN can only see receipts in their modules
-    if (role === "ADMIN") {
-      const allowed = await canEditModule({ id: session.user.id, role }, receipt.moduleSlug ?? "inventory");
-      if (!allowed) return apiForbidden();
     }
 
     return apiResponse(receipt);
@@ -64,9 +57,9 @@ export async function PATCH(
   try {
     const session = await auth();
     if (!session?.user?.id) return apiUnauthorized();
-
     const { role } = session.user;
-    if (role !== "SUPERADMIN" && role !== "ADMIN" && role !== "MANAGER") return apiForbidden();
+    const denied = await requireAdminSection(session, "inventory");
+    if (denied) return denied;
 
     const { id } = await params;
 
@@ -77,54 +70,29 @@ export async function PATCH(
     const receipt = await getReceipt(id).catch(() => null);
     if (!receipt) return apiNotFound("Приход не найден");
 
-    const moduleSlug = receipt.moduleSlug ?? "inventory";
+    // Правят приход ADMIN и SUPERADMIN, MANAGER только смотрит свой.
+    if (role === "MANAGER") return apiForbidden();
 
-    // Route to correct or edit based on receipt status
-    if (receipt.status === "CONFIRMED" || receipt.status === "CORRECTED") {
-      // Only ADMIN or SUPERADMIN can correct confirmed receipts
-      const allowed = await canCorrectReceipt({ id: session.user.id, role }, moduleSlug);
-      if (!allowed) return apiForbidden();
+    const { items, correctionReason, ...header } = parsed.data;
 
-      if (!parsed.data.items) {
+    // confirmedAt = товар уже на складе: меняем только коррекцией, в том числе
+    // когда о проблеме сообщили после подтверждения (статус PROBLEM).
+    if (receipt.confirmedAt) {
+      if (!items) {
         return apiError("ITEMS_REQUIRED", "Список позиций обязателен для коррекции подтверждённого прихода");
       }
 
-      const result = await correctReceipt(
-        id,
-        {
-          items: parsed.data.items,
-          correctionReason: parsed.data.correctionReason,
-        },
-        session.user.id
-      );
+      const result = await correctReceipt(id, { ...header, items, correctionReason }, session.user.id);
 
       await logAudit(session.user.id, "inventory.receipt.correct", "StockReceipt", id, {
         correctionId: result.correctionId,
-        reason: parsed.data.correctionReason,
+        reason: correctionReason,
+        header,
       });
 
       return apiResponse(result);
     } else {
-      // DRAFT or PROBLEM: only ADMIN/SUPERADMIN can edit. MANAGER is read-only.
-      if (role === "MANAGER") {
-        return apiForbidden();
-      }
-      if (role === "ADMIN") {
-        const allowed = await canEditModule({ id: session.user.id, role }, moduleSlug);
-        if (!allowed) return apiForbidden();
-      }
-
-      const result = await editDraftReceipt(
-        id,
-        {
-          supplierId: parsed.data.supplierId,
-          invoiceNumber: parsed.data.invoiceNumber,
-          receivedAt: parsed.data.receivedAt,
-          notes: parsed.data.notes,
-          items: parsed.data.items,
-        },
-        session.user.id
-      );
+      const result = await editDraftReceipt(id, { ...header, items }, session.user.id);
 
       await logAudit(session.user.id, "inventory.receipt.edit", "StockReceipt", id, {
         updatedFields: Object.keys(parsed.data).filter((k) => parsed.data[k as keyof typeof parsed.data] !== undefined),
@@ -132,24 +100,19 @@ export async function PATCH(
 
       // Auto-confirm for ADMIN/SUPERADMIN after editing a DRAFT receipt so stock
       // updates immediately — consistent with the POST (create) handler behaviour.
-      const canAutoConfirm = await canConfirmReceipt({ id: session.user.id, role }, moduleSlug);
-      if (canAutoConfirm) {
-        try {
-          const confirmed = await confirmReceipt(id, session.user.id);
-          await logAudit(session.user.id, "inventory.receipt.confirm", "StockReceipt", id, {
-            batchIds: confirmed.batchIds,
-            autoConfirmed: true,
-          });
-          return apiResponse({ ...result, status: confirmed.status, autoConfirmed: true });
-        } catch (err) {
-          if (err instanceof InventoryError) {
-            return apiResponse({ ...result, autoConfirmed: false, confirmError: err.message });
-          }
-          throw err;
+      try {
+        const confirmed = await confirmReceipt(id, session.user.id);
+        await logAudit(session.user.id, "inventory.receipt.confirm", "StockReceipt", id, {
+          batchIds: confirmed.batchIds,
+          autoConfirmed: true,
+        });
+        return apiResponse({ ...result, status: confirmed.status, autoConfirmed: true });
+      } catch (err) {
+        if (err instanceof InventoryError) {
+          return apiResponse({ ...result, autoConfirmed: false, confirmError: err.message });
         }
+        throw err;
       }
-
-      return apiResponse({ ...result, autoConfirmed: false });
     }
   } catch (error) {
     if (error instanceof InventoryError) {
@@ -179,59 +142,7 @@ export async function DELETE(
     if (!authz.ok) return authz.response;
 
     const { id } = await params;
-    const receipt = await getReceipt(id).catch(() => null);
-    if (!receipt) return apiNotFound("Приход не найден");
-
-    const [items, corrections] = await Promise.all([
-      prisma.stockReceiptItem.findMany({ where: { receiptId: id } }),
-      prisma.stockReceiptCorrection.findMany({ where: { receiptId: id } }),
-    ]);
-
-    const affectedSkuIds = [...new Set(items.map((it) => it.skuId))];
-
-    await prisma.$transaction(async (tx) => {
-      // StockReceipt is a V2-only model — V1 legacy did not have StockReceipt
-      // rows, only standalone InventoryTransaction records. So for a V2
-      // receipt deletion we only need to clean up V2 artefacts.
-      //
-      // Two sources of StockBatch records tied to this receipt:
-      //   1. Confirm-time batches — linked via StockReceiptItem.batchId
-      //   2. Correction-time batches — created by correctReceipt() for
-      //      positive deltas; correctReceipt recreates StockReceiptItem rows
-      //      without batchId, so corrected receipts miss them via source 1.
-      //      We find them via StockMovement(referenceType=CORRECTION,
-      //      referenceId IN corrections).
-
-      const allBatchIds = new Set<string>();
-
-      items.forEach((it) => { if (it.batchId) allBatchIds.add(it.batchId); });
-
-      const correctionIds = corrections.map((c) => c.id);
-      if (correctionIds.length > 0) {
-        const corrMovements = await tx.stockMovement.findMany({
-          where: { referenceType: "CORRECTION", referenceId: { in: correctionIds }, batchId: { not: null } },
-          select: { batchId: true },
-        });
-        corrMovements.forEach((m) => { if (m.batchId) allBatchIds.add(m.batchId); });
-      }
-
-      // Null out StockMovement.batchId FK before deleting batches (NO ACTION default).
-      if (allBatchIds.size > 0) {
-        await tx.stockMovement.updateMany({
-          where: { batchId: { in: [...allBatchIds] } },
-          data: { batchId: null },
-        });
-        await tx.stockBatch.deleteMany({ where: { id: { in: [...allBatchIds] } } });
-      }
-
-      await tx.stockReceiptItem.deleteMany({ where: { receiptId: id } });
-      await tx.stockReceiptCorrection.deleteMany({ where: { receiptId: id } });
-      await tx.stockReceipt.delete({ where: { id } });
-
-      for (const skuId of affectedSkuIds) {
-        await recalculateStock(tx, skuId);
-      }
-    });
+    const { receipt, items, corrections } = await deleteStockReceipt(id, authz.actor.id);
 
     await logDeletion(authz, {
       entity: "StockReceipt",

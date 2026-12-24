@@ -240,9 +240,9 @@ export function SuppliersList({ initialSuppliers }: Props) {
     setBanner(null);
     try {
       const res = await fetch(`/api/inventory/suppliers/${id}`, {
-        method: isActive ? "DELETE" : "PATCH",
+        method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: isActive ? undefined : JSON.stringify({ isActive: true }),
+        body: JSON.stringify({ isActive: !isActive }),
       });
       const json = await res.json() as { success: boolean; error?: { message?: string } };
       if (json.success) {

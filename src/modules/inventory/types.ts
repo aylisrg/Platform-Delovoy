@@ -175,15 +175,18 @@ export type CreateStockReceiptInput = {
   items: StockReceiptItemInput[];
 };
 
-export type EditDraftReceiptInput = {
+export type ReceiptHeaderInput = {
   supplierId?: string | null;
   invoiceNumber?: string | null;
   receivedAt?: string;
   notes?: string | null;
+};
+
+export type EditDraftReceiptInput = ReceiptHeaderInput & {
   items?: StockReceiptItemInput[];
 };
 
-export type CorrectReceiptInput = {
+export type CorrectReceiptInput = ReceiptHeaderInput & {
   items: StockReceiptItemInput[];
   correctionReason?: string;
 };

@@ -14,7 +14,7 @@ export type CreateRecurringExpenseInput = {
 
 export type UpdateRecurringExpenseInput = {
   name?: string;
-  description?: string;
+  description?: string | null;
   category?: ExpenseCategory;
   frequency?: ExpenseFrequency;
   amount?: number;

@@ -2,9 +2,9 @@ import { NextRequest } from "next/server";
 import {
   apiResponse,
   apiUnauthorized,
-  apiForbidden,
   apiServerError,
   apiValidationError,
+  requireAdminSection,
 } from "@/lib/api-response";
 import { auth } from "@/lib/auth";
 import { listTransactions } from "@/modules/inventory/service";
@@ -17,13 +17,8 @@ export async function GET(request: NextRequest) {
   try {
     const session = await auth();
     if (!session?.user) return apiUnauthorized();
-    if (
-      session.user.role !== "SUPERADMIN" &&
-      session.user.role !== "ADMIN" &&
-      session.user.role !== "MANAGER"
-    ) {
-      return apiForbidden();
-    }
+    const denied = await requireAdminSection(session, "inventory");
+    if (denied) return denied;
 
     const { searchParams } = new URL(request.url);
     const parsed = transactionFilterSchema.safeParse(

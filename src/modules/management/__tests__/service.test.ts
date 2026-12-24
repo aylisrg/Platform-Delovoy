@@ -7,6 +7,7 @@ vi.mock("@/lib/db", () => ({
       findFirst: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn(),
       count: vi.fn(),
     },
     expense: {
@@ -49,6 +50,7 @@ const mockPrisma = prisma as unknown as {
     findFirst: ReturnType<typeof vi.fn>;
     create: ReturnType<typeof vi.fn>;
     update: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
     count: ReturnType<typeof vi.fn>;
   };
   expense: {
@@ -108,6 +110,30 @@ describe("advanceNextBillingDate", () => {
     const result = advanceNextBillingDate(new Date("2026-12-15"), "MONTHLY");
     expect(result.getMonth()).toBe(0); // January
     expect(result.getFullYear()).toBe(2027);
+  });
+
+  const iso = (date: Date) => date.toISOString().slice(0, 10);
+
+  it("31-е число: короткий месяц не пропускается, а дата возвращается к 31-му", () => {
+    const start = new Date("2026-01-31");
+    const seen: string[] = [];
+    let date = start;
+    for (let i = 0; i < 4; i++) {
+      date = advanceNextBillingDate(date, "MONTHLY", start);
+      seen.push(iso(date));
+    }
+    expect(seen).toEqual(["2026-02-28", "2026-03-31", "2026-04-30", "2026-05-31"]);
+  });
+
+  it("квартал и год тоже не перескакивают через месяц", () => {
+    expect(iso(advanceNextBillingDate(new Date("2026-11-30"), "QUARTERLY"))).toBe("2027-02-28");
+    const leap = new Date("2028-02-29");
+    expect(iso(advanceNextBillingDate(leap, "YEARLY", leap))).toBe("2029-02-28");
+    expect(iso(advanceNextBillingDate(new Date("2031-02-28"), "YEARLY", leap))).toBe("2032-02-29");
+  });
+
+  it("дата, которую задали вручную в середине месяца, к дню начала не привязывается", () => {
+    expect(iso(advanceNextBillingDate(new Date("2026-04-15"), "MONTHLY", new Date("2026-01-31")))).toBe("2026-05-15");
   });
 });
 
@@ -400,10 +426,9 @@ describe("processRecurring", () => {
     };
 
     mockPrisma.recurringExpense.findMany.mockResolvedValue([dueTemplate]);
-    mockPrisma.$transaction.mockResolvedValue([
-      { id: "exp-1", name: "Timeweb VPS — апрель 2026" },
-      {},
-    ]);
+    mockPrisma.$transaction.mockImplementation((fn) => fn(mockPrisma));
+    mockPrisma.recurringExpense.updateMany.mockResolvedValue({ count: 1 });
+    mockPrisma.expense.create.mockResolvedValue({ id: "exp-1" });
     mockPrisma.systemEvent.create.mockResolvedValue({});
 
     const result = await processRecurring();
@@ -412,6 +437,31 @@ describe("processRecurring", () => {
     expect(result.errors).toHaveLength(0);
     expect(result.details[0].name).toBe("Timeweb VPS — апрель 2026");
     expect(mockPrisma.$transaction).toHaveBeenCalledOnce();
+  });
+
+  it("два запуска подряд по одному списку — расход один, второй пропущен", async () => {
+    const template = {
+      id: "rec-1", name: "Timeweb VPS", category: "IT_INFRASTRUCTURE", frequency: "MONTHLY",
+      amount: 3500, currency: "RUB", startDate: new Date("2026-01-01"),
+      nextBillingDate: new Date("2026-04-01"), isActive: true, deletedAt: null,
+    };
+    let stored = template.nextBillingDate;
+    mockPrisma.recurringExpense.findMany.mockResolvedValue([template]);
+    mockPrisma.$transaction.mockImplementation((fn) => fn(mockPrisma));
+    mockPrisma.recurringExpense.updateMany.mockImplementation(async ({ where, data }) => {
+      if (where.nextBillingDate.getTime() !== stored.getTime()) return { count: 0 };
+      stored = data.nextBillingDate;
+      return { count: 1 };
+    });
+    mockPrisma.expense.create.mockResolvedValue({ id: "exp-1" });
+    mockPrisma.systemEvent.create.mockResolvedValue({});
+
+    const [first, second] = await Promise.all([processRecurring(), processRecurring()]);
+
+    expect(mockPrisma.expense.create).toHaveBeenCalledOnce();
+    expect(first.created + second.created).toBe(1);
+    expect(first.skipped + second.skipped).toBe(1);
+    expect(stored.toISOString().slice(0, 10)).toBe("2026-05-01");
   });
 
   it("skips when no templates are due", async () => {
@@ -447,7 +497,7 @@ describe("processRecurring", () => {
 
     mockPrisma.$transaction
       .mockRejectedValueOnce(new Error("DB error"))
-      .mockResolvedValueOnce([{ id: "exp-2", name: "Success — апрель 2026" }, {}]);
+      .mockResolvedValueOnce({ id: "exp-2" });
     mockPrisma.systemEvent.create.mockResolvedValue({});
 
     const result = await processRecurring();

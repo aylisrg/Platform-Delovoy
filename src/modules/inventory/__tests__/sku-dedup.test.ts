@@ -304,11 +304,12 @@ describe("mergeSku", () => {
           inventorySku: {
             // First .update inside tx is recalculateStock; second is the archive call.
             update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
-              if (data.stockQuantity !== undefined) return txInnerSkuUpdate({ where, data });
+              if (data.isActive === undefined) return txInnerSkuUpdate({ where, data });
               return txSkuUpdate({ where, data });
             }),
           },
           $executeRaw: txExecuteRaw,
+          $queryRaw: vi.fn(),
         })
     );
 
@@ -352,6 +353,7 @@ describe("mergeSku", () => {
       where: { id: "src" },
       data: expect.objectContaining({
         isActive: false,
+        stockQuantity: 0,
         name: expect.stringContaining("[Объединён → Coca-Cola]"),
       }),
     });

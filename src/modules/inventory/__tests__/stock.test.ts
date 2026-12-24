@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, type Mock } from "vitest";
 
 vi.mock("@/lib/db", () => ({
   prisma: {
@@ -19,7 +19,7 @@ import { recalculateStock, updateReceipt, deleteReceipt } from "../stock";
 
 const mockPrisma = prisma as unknown as {
   inventoryTransaction: {
-    findUnique: ReturnType<typeof vi.fn>;
+    findUnique: Mock<(args: unknown) => unknown>;
     update: ReturnType<typeof vi.fn>;
     delete: ReturnType<typeof vi.fn>;
   };
@@ -35,12 +35,14 @@ type TxMocks = {
     create: ReturnType<typeof vi.fn>;
     delete: ReturnType<typeof vi.fn>;
   };
-  stockMovement: { deleteMany: ReturnType<typeof vi.fn> };
+  stockMovement: { create: ReturnType<typeof vi.fn>; deleteMany: ReturnType<typeof vi.fn> };
   inventorySku: { update: ReturnType<typeof vi.fn> };
   inventoryTransaction: {
+    findUnique: ReturnType<typeof vi.fn>;
     update: ReturnType<typeof vi.fn>;
     delete: ReturnType<typeof vi.fn>;
   };
+  $queryRaw: ReturnType<typeof vi.fn>;
 };
 
 function makeTx(overrides: Partial<TxMocks> = {}): TxMocks {
@@ -54,15 +56,19 @@ function makeTx(overrides: Partial<TxMocks> = {}): TxMocks {
       ...overrides.stockBatch,
     },
     stockMovement: {
+      create: vi.fn(),
       deleteMany: vi.fn(),
       ...overrides.stockMovement,
     },
     inventorySku: { update: vi.fn(), ...overrides.inventorySku },
     inventoryTransaction: {
+      // В транзакции перечитывается та же строка.
+      findUnique: vi.fn((args: unknown) => mockPrisma.inventoryTransaction.findUnique(args)),
       update: vi.fn(),
       delete: vi.fn(),
       ...overrides.inventoryTransaction,
     },
+    $queryRaw: vi.fn(),
   };
 }
 
@@ -294,7 +300,7 @@ describe("updateReceipt", () => {
         aggregate: vi.fn().mockResolvedValue({ _sum: { remainingQty: 5 }, _count: 1 }),
         findFirst: vi.fn().mockResolvedValue(null), // no linked batch
         update: vi.fn(),
-        create: vi.fn(),
+        create: vi.fn().mockResolvedValue({ id: "batch-new" }),
         delete: vi.fn(),
       },
     });

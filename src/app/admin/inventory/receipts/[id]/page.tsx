@@ -28,10 +28,11 @@ type Receipt = {
   notes: string | null;
   performedById: string;
   performedBy: { id: string; name: string | null } | null;
+  confirmedAt: string | null;
   items: Array<{
     id: string;
     skuId: string;
-    sku: { name: string; category: string; unit: string };
+    sku: { name: string; unit: string };
     quantity: number;
     costPerUnit: number | null;
   }>;
@@ -41,9 +42,7 @@ type Receipt = {
 
 type Correction = {
   id: string;
-  receiptId: string;
-  correctorId: string;
-  corrector: { id: string; name: string | null } | null;
+  correctedByName: string | null;
   itemsBefore: Array<{ skuId: string; quantity: number; costPerUnit?: number }>;
   itemsAfter: Array<{ skuId: string; quantity: number; costPerUnit?: number }>;
   reason: string | null;
@@ -53,14 +52,11 @@ type Correction = {
 type SkuOption = {
   id: string;
   name: string;
-  category: string;
-  unit: string;
 };
 
 type SupplierOption = {
   id: string;
   name: string;
-  isActive: boolean;
 };
 
 type EditItem = {
@@ -69,6 +65,11 @@ type EditItem = {
   totalCost: string;
 };
 
+
+function withMissing<T extends { id: string }>(options: T[], own: T[]): T[] {
+  const known = new Set(options.map((o) => o.id));
+  return [...options, ...own.filter((o) => !known.has(o.id) && known.add(o.id))];
+}
 
 function getStatusBadge(status: string) {
   const badges: Record<string, { bg: string; text: string; label: string }> = {
@@ -115,7 +116,7 @@ export default function ReceiptDetailPage({ params }: { params: Promise<{ id: st
     Promise.all([
       fetch(`/api/inventory/receipts-v2/${receiptId}`).then((r) => r.json()),
       fetch(`/api/inventory/receipts-v2/${receiptId}/corrections`).then((r) => r.json()),
-      fetch("/api/inventory/sku").then((r) => r.json()),
+      fetch("/api/inventory/sku?isActive=true").then((r) => r.json()),
       fetch("/api/inventory/suppliers?isActive=true").then((r) => r.json()),
     ])
       .then(([recRes, corrRes, skuRes, suppRes]) => {
@@ -158,23 +159,34 @@ export default function ReceiptDetailPage({ params }: { params: Promise<{ id: st
 
   const role = session.user.role as string;
   const isAdminLike = role === "ADMIN" || role === "SUPERADMIN";
-  const canEdit = !!receipt && isAdminLike && (receipt.status === "DRAFT" || receipt.status === "PROBLEM");
-  const canCorrect = !!receipt && isAdminLike && (receipt.status === "CONFIRMED" || receipt.status === "CORRECTED");
+  // Как в API: пока товар не оприходован — правка, после — коррекция с причиной.
+  const canEdit = !!receipt && isAdminLike && !receipt.confirmedAt;
+  const canCorrect = !!receipt && isAdminLike && !!receipt.confirmedAt;
   const canModify = canEdit || canCorrect;
   const canDelete = !!receipt && role === "SUPERADMIN";
   const showCorrections = isAdminLike || (role === "MANAGER" && receipt?.performedById === session.user.id);
 
+  // Архивного товара и поставщика из самого прихода нет среди активных: без них
+  // список показывал бы пустую строку вместо сохранённого значения.
+  const skuOptions = withMissing(skus, receipt?.items.map((it) => ({ id: it.skuId, name: it.sku.name })) ?? []);
+  const supplierOptions = withMissing(suppliers, receipt?.supplier ? [receipt.supplier] : []);
+
   async function handleSave() {
     if (!receipt) return;
+    if (canCorrect && !correctionReason.trim()) {
+      setBanner({ type: "error", text: "Укажите причину исправления" });
+      return;
+    }
     setSaving(true);
     setBanner(null);
 
     try {
       const body = {
-        supplierId: supplierId || undefined,
-        invoiceNumber: invoiceNumber.trim() || undefined,
+        // null — поле очищено; undefined сервер понял бы как «не менять».
+        supplierId: supplierId || null,
+        invoiceNumber: invoiceNumber.trim() || null,
         receivedAt: toDateInputValue(receivedAt),
-        notes: notes.trim() || undefined,
+        notes: notes.trim() || null,
         items: items
           .filter((it) => it.skuId)
           .map((it) => {
@@ -186,7 +198,7 @@ export default function ReceiptDetailPage({ params }: { params: Promise<{ id: st
               costPerUnit: it.totalCost && !isNaN(qty) && qty > 0 && !isNaN(total) ? total / qty : undefined,
             };
           }),
-        correctionReason: canCorrect && correctionReason.trim() ? correctionReason.trim() : undefined,
+        correctionReason: canCorrect ? correctionReason.trim() : undefined,
       };
 
       const res = await fetch(`/api/inventory/receipts-v2/${receipt.id}`, {
@@ -423,7 +435,7 @@ export default function ReceiptDetailPage({ params }: { params: Promise<{ id: st
                     className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500"
                   >
                     <option value="">— Без поставщика —</option>
-                    {suppliers.map((s) => (
+                    {supplierOptions.map((s) => (
                       <option key={s.id} value={s.id}>{s.name}</option>
                     ))}
                   </select>
@@ -489,13 +501,13 @@ export default function ReceiptDetailPage({ params }: { params: Promise<{ id: st
                                 className="w-full rounded border border-zinc-300 px-2 py-1 text-sm outline-none focus:ring-2 focus:ring-blue-500"
                               >
                                 <option value="">—</option>
-                                {skus.map((s) => (
+                                {skuOptions.map((s) => (
                                   <option key={s.id} value={s.id}>{s.name}</option>
                                 ))}
                               </select>
                             </td>
                             <td className="px-3 py-2">
-                              <input type="number" step="0.01" min="0" value={item.quantity} onChange={(e) => updateItem(i, "quantity", e.target.value)} className="w-full rounded border border-zinc-300 px-2 py-1 text-sm outline-none focus:ring-2 focus:ring-blue-500" />
+                              <input type="number" step="1" min="1" value={item.quantity} onChange={(e) => updateItem(i, "quantity", e.target.value)} className="w-full rounded border border-zinc-300 px-2 py-1 text-sm outline-none focus:ring-2 focus:ring-blue-500" />
                             </td>
                             <td className="px-3 py-2">
                               <input type="number" step="0.01" min="0" value={item.totalCost} onChange={(e) => updateItem(i, "totalCost", e.target.value)} className="w-full rounded border border-zinc-300 px-2 py-1 text-sm outline-none focus:ring-2 focus:ring-blue-500" />
@@ -567,7 +579,7 @@ export default function ReceiptDetailPage({ params }: { params: Promise<{ id: st
                 <div key={corr.id} className="border border-zinc-200 rounded-lg overflow-hidden">
                   <button onClick={() => setExpandedCorrection(expandedCorrection === corr.id ? null : corr.id)} className="w-full px-4 py-3 text-left hover:bg-zinc-50 flex items-center justify-between">
                     <div>
-                      <p className="text-sm font-medium text-zinc-900">{corr.corrector?.name || "Неизвестный"}</p>
+                      <p className="text-sm font-medium text-zinc-900">{corr.correctedByName || "Неизвестный"}</p>
                       <p className="text-xs text-zinc-500">{formatDateTimeRu(corr.createdAt)}</p>
                       {corr.reason && <p className="text-xs text-zinc-600 mt-1">{corr.reason}</p>}
                     </div>

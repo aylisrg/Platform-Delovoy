@@ -5,6 +5,7 @@ import { escapeHtml as e } from "@/lib/telegram/escape";
 
 const MODULE_NAMES: Record<string, string> = {
   cafe: "Кафе",
+  gazebos: "Беседки",
   bbq: "Барбекю",
   "ps-park": "PlayStation Park",
 };
@@ -37,20 +38,26 @@ async function logNotification(
 
 /**
  * Send a Telegram message to all ADMIN users of the given module.
+ * Приход без модуля (форма его не спрашивает) видят все ADMIN: склад — их раздел по роли.
  * Falls back to SUPERADMIN notification chat if no ADMIN is found.
  */
 export async function notifyModuleAdmins(
-  moduleSlug: string,
+  moduleSlug: string | null,
   message: string,
   entityId: string
 ): Promise<void> {
-  const admins = await getModuleAdmins(moduleSlug);
+  const admins = moduleSlug
+    ? await getModuleAdmins(moduleSlug)
+    : await prisma.user.findMany({
+        where: { role: "ADMIN", mergedIntoUserId: null },
+        select: { id: true, name: true, telegramId: true },
+      });
 
   if (admins.length === 0) {
     // No ADMIN assigned — warn via general admin chat
     const adminChatId = process.env.TELEGRAM_ADMIN_CHAT_ID;
     if (adminChatId) {
-      const warning = buildNoAdminWarningMessage(moduleSlug);
+      const warning = moduleSlug ? buildNoAdminWarningMessage(moduleSlug) : message;
       await telegramAdapter.send(adminChatId, warning, {});
     }
     return;
@@ -61,7 +68,7 @@ export async function notifyModuleAdmins(
     if (!admin.telegramId) continue;
     try {
       await telegramAdapter.send(admin.telegramId, message, { botToken: token });
-      await logNotification(admin.id, moduleSlug, entityId, admin.telegramId, message);
+      await logNotification(admin.id, moduleSlug ?? "inventory", entityId, admin.telegramId, message);
     } catch (err) {
       console.error(`[inventory/notifications] Failed to notify ADMIN ${admin.id}:`, err);
     }

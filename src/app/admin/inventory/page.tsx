@@ -1,6 +1,7 @@
 import { Fragment } from "react";
 import Link from "next/link";
 import { prisma } from "@/lib/db";
+import { requireAdminSectionPage } from "@/lib/require-admin-section-page";
 import { AdminHeader } from "@/components/admin/header";
 import { SkuMergeDialog } from "@/components/admin/inventory/sku-merge-dialog";
 
@@ -36,6 +37,8 @@ const stockLabels = {
 };
 
 export default async function InventoryPage() {
+  await requireAdminSectionPage("inventory");
+
   // Source of truth for stock = SUM(StockBatch.remainingQty) per SKU.
   // The denormalized InventorySku.stockQuantity has been observed to drift
   // (manual DB ops, half-applied transactions); reading from batches removes

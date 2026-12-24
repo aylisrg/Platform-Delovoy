@@ -30,6 +30,7 @@ vi.mock("@/lib/db", () => ({
       count: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn(),
     },
     stockReceiptItem: {
       create: vi.fn(),
@@ -522,10 +523,14 @@ describe("confirmReceipt", () => {
       const tx = {
         stockReceipt: {
           findUnique: vi.fn().mockResolvedValue(mockReceipt),
+          updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        },
+        $queryRaw: vi.fn(),
+        stockBatch: { create: vi.fn().mockResolvedValue({ id: "b1" }) },
+        stockReceiptItem: {
+          findMany: vi.fn().mockResolvedValue(mockReceipt.items),
           update: vi.fn().mockResolvedValue({}),
         },
-        stockBatch: { create: vi.fn().mockResolvedValue({ id: "b1" }) },
-        stockReceiptItem: { update: vi.fn().mockResolvedValue({}) },
         inventorySku: { update: vi.fn().mockResolvedValue({ stockQuantity: 10 }) },
         stockMovement: { create: vi.fn().mockResolvedValue({}) },
       };
@@ -563,6 +568,7 @@ describe("confirmReceipt", () => {
             status: "CONFIRMED",
             items: [],
           }),
+          updateMany: vi.fn().mockResolvedValue({ count: 0 }),
         },
       };
       return fn(tx);
@@ -588,13 +594,13 @@ describe("flagProblem", () => {
       moduleSlug: "cafe",
       receivedAt: new Date(),
     });
-    db.stockReceipt.update.mockResolvedValue({});
+    db.stockReceipt.updateMany.mockResolvedValue({ count: 1 });
     db.user.findUnique.mockResolvedValue({ name: "Иван" });
 
     const result = await flagProblem("r1", "Не совпадает количество", "manager1");
 
     expect(result.status).toBe("PROBLEM");
-    expect(db.stockReceipt.update).toHaveBeenCalledWith(
+    expect(db.stockReceipt.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
           status: "PROBLEM",
@@ -640,7 +646,11 @@ describe("editDraftReceipt", () => {
 
     const txFn = vi.fn().mockImplementation(async (fn: (tx: unknown) => unknown) => {
       const tx = {
-        stockReceipt: { update: vi.fn().mockResolvedValue({}) },
+        $queryRaw: vi.fn(),
+        stockReceipt: {
+          findUnique: vi.fn().mockResolvedValue({ status: "DRAFT", confirmedAt: null }),
+          update: vi.fn().mockResolvedValue({}),
+        },
         stockReceiptItem: {
           deleteMany: vi.fn().mockResolvedValue({}),
           create: vi.fn().mockResolvedValue({}),
@@ -699,6 +709,7 @@ describe("correctReceipt", () => {
 
     const txFn = vi.fn().mockImplementation(async (fn: (tx: unknown) => unknown) => {
       const tx = {
+        $queryRaw: vi.fn(),
         stockReceipt: {
           findUnique: vi.fn().mockResolvedValue(mockReceipt),
           update: vi.fn().mockResolvedValue({}),
@@ -709,16 +720,20 @@ describe("correctReceipt", () => {
         },
         stockReceiptCorrection: {
           create: vi.fn().mockResolvedValue({ id: "corr1" }),
+          findMany: vi.fn().mockResolvedValue([]),
         },
         stockBatch: {
           create: vi.fn().mockResolvedValue({ id: "b2" }),
         },
-        stockMovement: { create: vi.fn().mockResolvedValue({}) },
+        stockMovement: {
+          create: vi.fn().mockResolvedValue({}),
+          findMany: vi.fn().mockResolvedValue([]),
+        },
         stockReceiptItem: {
+          findMany: vi.fn().mockResolvedValue([]),
           deleteMany: vi.fn().mockResolvedValue({}),
           create: vi.fn().mockResolvedValue({}),
         },
-        $queryRaw: vi.fn().mockResolvedValue([]),
       };
       return fn(tx);
     });
@@ -742,6 +757,7 @@ describe("correctReceipt", () => {
   it("throws RECEIPT_NOT_FOUND when receipt missing", async () => {
     const txFn = vi.fn().mockImplementation(async (fn: (tx: unknown) => unknown) => {
       const tx = {
+        $queryRaw: vi.fn(),
         stockReceipt: { findUnique: vi.fn().mockResolvedValue(null) },
       };
       return fn(tx);
@@ -756,6 +772,7 @@ describe("correctReceipt", () => {
   it("throws INVALID_STATUS for DRAFT receipt", async () => {
     const txFn = vi.fn().mockImplementation(async (fn: (tx: unknown) => unknown) => {
       const tx = {
+        $queryRaw: vi.fn(),
         stockReceipt: {
           findUnique: vi.fn().mockResolvedValue({ id: "r1", status: "DRAFT", items: [] }),
         },
@@ -772,6 +789,7 @@ describe("correctReceipt", () => {
   it("throws CORRECTION_REASON_REQUIRED when no reason given", async () => {
     const txFn = vi.fn().mockImplementation(async (fn: (tx: unknown) => unknown) => {
       const tx = {
+        $queryRaw: vi.fn(),
         stockReceipt: {
           findUnique: vi.fn().mockResolvedValue({
             id: "r1",

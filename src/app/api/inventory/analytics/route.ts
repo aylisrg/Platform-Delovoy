@@ -5,6 +5,7 @@ import {
   apiForbidden,
   apiServerError,
   apiValidationError,
+  requireAdminSection,
 } from "@/lib/api-response";
 import { auth } from "@/lib/auth";
 import { getAnalytics } from "@/modules/inventory/service";
@@ -17,6 +18,8 @@ export async function GET(request: NextRequest) {
   try {
     const session = await auth();
     if (!session?.user) return apiUnauthorized();
+    const denied = await requireAdminSection(session, "inventory");
+    if (denied) return denied;
     if (session.user.role !== "SUPERADMIN") return apiForbidden();
 
     const { searchParams } = new URL(request.url);

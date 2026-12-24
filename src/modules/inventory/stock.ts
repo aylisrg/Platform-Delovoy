@@ -1,7 +1,118 @@
 import { prisma } from "@/lib/db";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
+import type { MovementType, ReferenceType } from "@prisma/client";
 import { InventoryError } from "./errors";
 import type { UpdateReceiptInput, DeleteReceiptInput } from "./types";
+
+/**
+ * Блокирует строки товаров до конца транзакции. Звать первым запросом, до
+ * чтения остатка и партий и до вставки строк, ссылающихся на товар.
+ *
+ * Партии меняются по схеме «прочитал → посчитал → записал»: без блокировки две
+ * параллельные операции читают один остаток, и вторая затирает первую. Порядок
+ * по id общий для всех, иначе две корзины с одними товарами взаимно блокируются.
+ */
+export async function lockSkus(
+  tx: Prisma.TransactionClient,
+  skuIds: string[]
+): Promise<void> {
+  const ids = [...new Set(skuIds)];
+  if (ids.length === 0) return;
+  await tx.$queryRaw`
+    SELECT id FROM "InventorySku"
+    WHERE id IN (${Prisma.join(ids)})
+    ORDER BY id
+    FOR UPDATE
+  `;
+}
+
+/** Сколько товара числится в партиях — от этого числа считается остаток. */
+export async function getBatchStock(
+  tx: Prisma.TransactionClient,
+  skuId: string
+): Promise<number> {
+  const agg = await tx.stockBatch.aggregate({
+    where: { skuId, isExhausted: false },
+    _sum: { remainingQty: true },
+  });
+  return agg._sum.remainingQty ?? 0;
+}
+
+/**
+ * Списывает количество из партий: сначала с ближайшим сроком, затем старые.
+ * Строка товара должна быть заблокирована (`lockSkus`). Если партий не хватает,
+ * списывает сколько есть — недостачу по сумме `quantity` проверяет вызывающий.
+ * Партии из `firstFrom` идут раньше остальных.
+ */
+export async function takeFromBatches(
+  tx: Prisma.TransactionClient,
+  skuId: string,
+  quantity: number,
+  firstFrom: string[] = []
+): Promise<Array<{ batchId: string; quantity: number }>> {
+  const batches = await tx.stockBatch.findMany({
+    where: { skuId, isExhausted: false, remainingQty: { gt: 0 } },
+    orderBy: [{ expiresAt: "asc" }, { receiptDate: "asc" }],
+  });
+  // Сортировка устойчива: внутри групп порядок по срокам сохраняется.
+  if (firstFrom.length > 0) {
+    batches.sort((a, b) => Number(firstFrom.includes(b.id)) - Number(firstFrom.includes(a.id)));
+  }
+
+  const taken: Array<{ batchId: string; quantity: number }> = [];
+  let remaining = quantity;
+  for (const batch of batches) {
+    if (remaining <= 0) break;
+    const take = Math.min(batch.remainingQty, remaining);
+    const newRemainingQty = batch.remainingQty - take;
+    await tx.stockBatch.update({
+      where: { id: batch.id },
+      data: { remainingQty: newRemainingQty, isExhausted: newRemainingQty === 0 },
+    });
+    taken.push({ batchId: batch.id, quantity: take });
+    remaining -= take;
+  }
+  return taken;
+}
+
+/** Прибавка — новая партия, убыль — из имеющихся. Возвращает изменения по партиям. */
+export async function applyBatchDelta(
+  tx: Prisma.TransactionClient,
+  skuId: string,
+  delta: number
+): Promise<Array<{ batchId: string; delta: number }>> {
+  if (delta > 0) {
+    const batch = await tx.stockBatch.create({
+      data: { skuId, initialQty: delta, remainingQty: delta, receiptDate: new Date() },
+    });
+    return [{ batchId: batch.id, delta }];
+  }
+  const taken = await takeFromBatches(tx, skuId, -delta);
+  return taken.map((t) => ({ batchId: t.batchId, delta: -t.quantity }));
+}
+
+/** Пишет в журнал по строке на партию; `balanceAfter` — остаток после всей операции. */
+export async function recordStockMovements(
+  tx: Prisma.TransactionClient,
+  parts: Array<{ batchId: string | null; delta: number }>,
+  movement: {
+    skuId: string;
+    type: MovementType;
+    balanceAfter: number;
+    referenceType: ReferenceType;
+    referenceId: string;
+    performedById: string;
+    note: string;
+  }
+): Promise<void> {
+  let balance = movement.balanceAfter - parts.reduce((sum, p) => sum + p.delta, 0);
+  for (const { batchId, delta } of parts) {
+    balance += delta;
+    await tx.stockMovement.create({
+      data: { ...movement, batchId, delta, balanceAfter: balance },
+    });
+  }
+}
 
 /**
  * Recalculate InventorySku.stockQuantity as the sum of remainingQty across all
@@ -77,14 +188,27 @@ export async function updateReceipt(
   }
 
   return prisma.$transaction(async (tx) => {
-    const newQuantity = input.quantity ?? existing.quantity;
+    await lockSkus(tx, [existing.skuId]);
+    // Перечитываем под блокировкой: параллельная правка могла сменить количество.
+    const current = await tx.inventoryTransaction.findUnique({
+      where: { id: receiptTxId },
+      select: { quantity: true, isVoided: true },
+    });
+    if (!current || current.isVoided) {
+      throw new InventoryError(
+        "RECEIPT_VOIDED",
+        "Нельзя редактировать аннулированный приход"
+      );
+    }
+    const newQuantity = input.quantity ?? current.quantity;
     const newReceivedAt = input.receivedAt ?? existing.receivedAt ?? existing.createdAt;
-    const delta = newQuantity - existing.quantity;
+    const delta = newQuantity - current.quantity;
 
     // Find the batch linked to this receipt (may be null for legacy pre-backfill receipts).
     const batch = await tx.stockBatch.findFirst({
       where: { receiptTxId },
     });
+    let batchId = batch?.id ?? null;
 
     if (batch) {
       const consumed = batch.initialQty - batch.remainingQty;
@@ -110,7 +234,7 @@ export async function updateReceipt(
       // We create a fresh batch representing the delta only, not the full quantity, because
       // we don't know what part of stockQuantity originated from this specific receipt.
       if (delta > 0) {
-        await tx.stockBatch.create({
+        const created = await tx.stockBatch.create({
           data: {
             skuId: existing.skuId,
             receiptTxId,
@@ -119,6 +243,7 @@ export async function updateReceipt(
             receiptDate: newReceivedAt,
           },
         });
+        batchId = created.id;
       } else {
         // Cannot safely subtract without a source batch; refuse to avoid corruption.
         throw new InventoryError(
@@ -140,8 +265,17 @@ export async function updateReceipt(
 
     const { newStockQuantity } = await recalculateStock(tx, existing.skuId);
 
-    // Note: route handler writes AuditLog. We only log via note field above.
-    void performedById;
+    if (delta !== 0) {
+      await recordStockMovements(tx, [{ batchId, delta }], {
+        skuId: existing.skuId,
+        type: "MANUAL_CORRECTION",
+        balanceAfter: newStockQuantity,
+        referenceType: "RECEIPT",
+        referenceId: receiptTxId,
+        performedById,
+        note: `Правка прихода: ${delta > 0 ? "+" : ""}${delta}`,
+      });
+    }
 
     return {
       receiptId: receiptTxId,
@@ -177,6 +311,7 @@ export async function deleteReceipt(
   }
 
   return prisma.$transaction(async (tx) => {
+    await lockSkus(tx, [existing.skuId]);
     const batch = await tx.stockBatch.findFirst({ where: { receiptTxId } });
     if (batch) {
       const consumed = batch.initialQty - batch.remainingQty;

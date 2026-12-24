@@ -17,22 +17,20 @@ const NAV_TABS = [
 
 const MOVEMENT_TYPE_LABELS: Record<string, string> = {
   RECEIPT: "Приход",
-  WRITE_OFF: "Списание",
   SALE: "Продажа",
-  AUDIT_ADJUSTMENT: "Корректировка",
-  INITIAL: "Начальный остаток",
-  RETURN: "Возврат",
-  TRANSFER: "Перемещение",
+  RELEASE: "Возврат",
+  WRITE_OFF: "Списание",
+  AUDIT_ADJUSTMENT: "Инвентаризация",
+  MANUAL_CORRECTION: "Корректировка",
 };
 
 const MOVEMENT_TYPE_COLORS: Record<string, string> = {
   RECEIPT: "bg-green-100 text-green-800",
-  WRITE_OFF: "bg-red-100 text-red-800",
   SALE: "bg-blue-100 text-blue-800",
+  RELEASE: "bg-purple-100 text-purple-800",
+  WRITE_OFF: "bg-red-100 text-red-800",
   AUDIT_ADJUSTMENT: "bg-orange-100 text-orange-800",
-  INITIAL: "bg-zinc-100 text-zinc-700",
-  RETURN: "bg-purple-100 text-purple-800",
-  TRANSFER: "bg-cyan-100 text-cyan-800",
+  MANUAL_CORRECTION: "bg-cyan-100 text-cyan-800",
 };
 
 type SkuOption = {
@@ -58,15 +56,7 @@ function formatDate(iso: string) {
   return formatDateTime(iso);
 }
 
-const MOVEMENT_TYPES = [
-  "RECEIPT",
-  "WRITE_OFF",
-  "SALE",
-  "AUDIT_ADJUSTMENT",
-  "INITIAL",
-  "RETURN",
-  "TRANSFER",
-];
+const MOVEMENT_TYPES = Object.keys(MOVEMENT_TYPE_LABELS);
 
 export default function MovementsPage() {
   const [skus, setSkus] = useState<SkuOption[]>([]);
@@ -130,9 +120,11 @@ export default function MovementsPage() {
     load(page);
   }, [load, page]);
 
-  function handleFilter() {
+  // Смена фильтра уже перезагружает список; страница сбрасывается вместе с ним,
+  // иначе с третьей страницы короткая выборка выглядела пустой.
+  function changeFilter(set: (value: string) => void, value: string) {
+    set(value);
     setPage(1);
-    load(1);
   }
 
   function handleReset() {
@@ -173,7 +165,7 @@ export default function MovementsPage() {
               <label className="block text-xs font-medium text-zinc-500 mb-1">Товар</label>
               <select
                 value={filterSkuId}
-                onChange={(e) => setFilterSkuId(e.target.value)}
+                onChange={(e) => changeFilter(setFilterSkuId, e.target.value)}
                 className="rounded-lg border border-zinc-300 px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500"
               >
                 <option value="">Все товары</option>
@@ -189,7 +181,7 @@ export default function MovementsPage() {
               <label className="block text-xs font-medium text-zinc-500 mb-1">Тип</label>
               <select
                 value={filterType}
-                onChange={(e) => setFilterType(e.target.value)}
+                onChange={(e) => changeFilter(setFilterType, e.target.value)}
                 className="rounded-lg border border-zinc-300 px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500"
               >
                 <option value="">Все типы</option>
@@ -206,7 +198,7 @@ export default function MovementsPage() {
               <input
                 type="date"
                 value={filterDateFrom}
-                onChange={(e) => setFilterDateFrom(e.target.value)}
+                onChange={(e) => changeFilter(setFilterDateFrom, e.target.value)}
                 className="rounded-lg border border-zinc-300 px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
@@ -216,17 +208,10 @@ export default function MovementsPage() {
               <input
                 type="date"
                 value={filterDateTo}
-                onChange={(e) => setFilterDateTo(e.target.value)}
+                onChange={(e) => changeFilter(setFilterDateTo, e.target.value)}
                 className="rounded-lg border border-zinc-300 px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
-
-            <button
-              onClick={handleFilter}
-              className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 transition-colors"
-            >
-              Применить
-            </button>
 
             <button
               onClick={handleReset}
