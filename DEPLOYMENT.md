@@ -257,7 +257,8 @@ preset 2453, Ubuntu, локация ru-1, TZ = UTC. Диагностика бе�
 «Сервер не смог соединиться с Telegram API» (`TELEGRAM_UNREACHABLE`), бот молчит.
 Все серверные вызовы Bot API идут через `src/lib/telegram/client.ts`
 (таймаут 15 с, env-переключатели, авто-fallback на прямой путь при мёртвом
-релее), бот grammy — через те же env.
+релее). Бот grammy берёт те же env и сам уходит на прямой путь, если релей не
+отвечает (`bot/lib/transport.ts`); в логе бота — «релей Telegram недоступен».
 
 **Транспорт задаётся ТОЛЬКО в `/opt/delovoy-park/.env`** (workflow'ы
 `ops-telegram-relay` / `ops-env`). Из GH-секретов `TELEGRAM_PROXY_URL` /

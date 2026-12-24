@@ -9,7 +9,6 @@
  */
 
 import { Bot, InlineKeyboard } from "grammy";
-import { HttpsProxyAgent } from "https-proxy-agent";
 import { registerGazeboHandlers } from "./handlers/gazebos";
 import { registerPSParkHandlers } from "./handlers/ps-park";
 import { registerCafeHandlers } from "./handlers/cafe";
@@ -24,10 +23,11 @@ import { registerTeamSettingsHandlers } from "./handlers/team-settings";
 import { buildWelcomeText, mainMenuKeyboard } from "./handlers/welcome";
 import { registerUnknownTextHandler } from "./handlers/unknown";
 import { mintBotLoginUrl } from "./lib/bot-login";
+import { createBotTransport } from "./lib/transport";
 import { createBotContactTracker } from "./middleware/bot-contact";
 import { prisma } from "../src/lib/db";
 import { logEvent } from "../src/lib/logger";
-import { getTelegramApiRoot, getTelegramProxyUrl, telegramApi } from "../src/lib/telegram/client";
+import { telegramApi } from "../src/lib/telegram/client";
 import { writeHeartbeat } from "../src/lib/telegram/heartbeat";
 import { escapeHtml } from "../src/lib/telegram/escape";
 
@@ -124,16 +124,10 @@ async function startBot() {
 
   // TELEGRAM_API_ROOT / TELEGRAM_PROXY_URL — обходные пути, когда VPS не может
   // достучаться до api.telegram.org напрямую (см. runbook в DEPLOYMENT.md).
-  // grammy на Node ходит через node-fetch, поэтому прокси задаётся через agent.
-  const proxyUrl = getTelegramProxyUrl();
-  const bot = new Bot(BOT_TOKEN, {
-    client: {
-      apiRoot: getTelegramApiRoot(),
-      ...(proxyUrl
-        ? { baseFetchConfig: { compress: true, agent: new HttpsProxyAgent(proxyUrl) } }
-        : {}),
-    },
-  });
+  // Мёртвый релей не должен останавливать бота: transport сам уходит на прямой путь.
+  const transport = createBotTransport(BOT_TOKEN);
+  const bot = new Bot(BOT_TOKEN, { client: transport.client });
+  if (transport.transformer) bot.api.config.use(transport.transformer);
 
   // «Бот запущен / заблокирован» (ADR 2026-10-25 §Q5): registered before any
   // handler so every private-chat action is seen; never blocks the chain.
