@@ -1,8 +1,15 @@
+import { resolve } from "node:path";
 import { defineConfig, defaultExclude } from "vitest/config";
 
 export default defineConfig({
   resolve: {
-    tsconfigPaths: true,
+    // Те же пути, что в tsconfig.json → compilerOptions.paths. Явно, а не через
+    // tsconfigPaths: Vite ≥ 8.4 учитывает `exclude` из tsconfig, и для bot/ и
+    // scripts/ алиасы переставали работать.
+    alias: {
+      "@landing": resolve(__dirname, "landing-delovoy-park.ru"),
+      "@": resolve(__dirname, "src"),
+    },
   },
   test: {
     environment: "node",
