@@ -1,138 +1,131 @@
 "use client";
 
 import { useState, useEffect, useMemo } from "react";
+import { toISODate } from "@/lib/format";
 import { useTelegram } from "./TelegramProvider";
-import { EmptyState, SectionHeader, Skeleton } from "./ui";
+import { Button, EmptyState, SectionHeader, Skeleton } from "./ui";
 
-interface TimeSlot {
-  time: string; // "10:00"
+export interface TimeSlot {
+  time: string; // начало: "10:00"
+  endTime: string; // конец: "11:00"
   available: boolean;
 }
 
 interface SlotPickerProps {
   /** Fetch availability for a given date: returns array of time slots */
   fetchSlots: (date: string) => Promise<TimeSlot[]>;
-  /** When selection changes */
+  /** When selection changes; пустые времена — выбор сброшен. */
   onSelect: (date: string, startTime: string, endTime: string) => void;
   /** Minimum booking duration in hours */
   minHours?: number;
 }
 
+const DAYS_AHEAD = 14;
+
 const MONTHS_SHORT = [
   "янв", "фев", "мар", "апр", "мая", "июн",
   "июл", "авг", "сен", "окт", "ноя", "дек",
 ];
+const WEEKDAYS = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
 
-function formatDate(d: Date): string {
-  return d.toISOString().split("T")[0];
+/**
+ * Ближайшие дни по московскому календарю. Считаем в UTC от готовой даты:
+ * локальная полночь через toISOString() давала «вчера» восточнее Гринвича.
+ */
+function getDays(): { iso: string; day: number; month: string; label: string }[] {
+  const start = new Date(`${toISODate(new Date())}T00:00:00Z`).getTime();
+  return Array.from({ length: DAYS_AHEAD }, (_, i) => {
+    const d = new Date(start + i * 24 * 60 * 60 * 1000);
+    return {
+      iso: d.toISOString().slice(0, 10),
+      day: d.getUTCDate(),
+      month: MONTHS_SHORT[d.getUTCMonth()],
+      label: i === 0 ? "Сегодня" : i === 1 ? "Завтра" : WEEKDAYS[d.getUTCDay()],
+    };
+  });
 }
 
-function getDayLabel(d: Date, today: Date): string {
-  const diff = Math.floor(
-    (d.getTime() - today.getTime()) / (1000 * 60 * 60 * 24)
-  );
-  if (diff === 0) return "Сегодня";
-  if (diff === 1) return "Завтра";
+function toMinutes(time: string): number {
+  const [h, m] = time.split(":").map(Number);
+  return h * 60 + m;
+}
 
-  const weekdays = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
-  return `${weekdays[d.getDay()]}, ${d.getDate()} ${MONTHS_SHORT[d.getMonth()]}`;
+/**
+ * Когда можно закончить, если начать в `start`: концы подряд идущих свободных
+ * слотов. Первый занятый слот обрывает список — бронь не может его перешагнуть.
+ */
+function getEndTimes(slots: TimeSlot[], start: string, minHours: number): string[] {
+  const ends: string[] = [];
+  let cursor = start;
+  for (const slot of slots.slice(slots.findIndex((s) => s.time === start))) {
+    if (!slot.available || slot.time !== cursor) break;
+    if (toMinutes(slot.endTime) - toMinutes(start) >= minHours * 60) ends.push(slot.endTime);
+    cursor = slot.endTime;
+  }
+  return ends;
 }
 
 export function SlotPicker({ fetchSlots, onSelect, minHours = 1 }: SlotPickerProps) {
   const { haptic } = useTelegram();
-  const today = useMemo(() => {
-    const d = new Date();
-    d.setHours(0, 0, 0, 0);
-    return d;
-  }, []);
+  const days = useMemo(() => getDays(), []);
 
-  // Generate next 14 days
-  const days = useMemo(() => {
-    return Array.from({ length: 14 }, (_, i) => {
-      const d = new Date(today);
-      d.setDate(d.getDate() + i);
-      return d;
-    });
-  }, [today]);
-
-  const [selectedDate, setSelectedDate] = useState(formatDate(days[0]));
-  const [slots, setSlots] = useState<TimeSlot[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [selectedDate, setSelectedDate] = useState(days[0].iso);
+  // slots: null — загрузка не удалась
+  const [loaded, setLoaded] = useState<{ date: string; slots: TimeSlot[] | null } | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [startSlot, setStartSlot] = useState<string | null>(null);
   const [endSlot, setEndSlot] = useState<string | null>(null);
 
-  // Fetch slots when date changes — also resets the in-flight selection so
-  // a user moving to a new day starts fresh. Both the loading flag and the
-  // selection reset are part of the same "new date, new state" transition.
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional reset on date change
-    setLoading(true);
-    setStartSlot(null);
-    setEndSlot(null);
-    fetchSlots(selectedDate)
-      .then(setSlots)
-      .catch(() => setSlots([]))
-      .finally(() => setLoading(false));
-  }, [selectedDate, fetchSlots]);
+  const loading = loaded?.date !== selectedDate;
+  const slots = useMemo(() => (loading ? [] : (loaded?.slots ?? [])), [loading, loaded]);
 
-  // Default end time = startSlot + minHours, but only when the user hasn't
-  // explicitly picked an end time (handleEndSlotTap also writes setEndSlot).
+  // После «Назад» с подтверждения выбор здесь пуст, а у страницы остался прежний.
   useEffect(() => {
-    if (!startSlot) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- clearing dependent state when start cleared
-      setEndSlot(null);
-      return;
-    }
-    const [h, m] = startSlot.split(":").map(Number);
-    const endH = h + minHours;
-    const end = `${String(endH).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+    onSelect(days[0].iso, "", "");
+  }, [onSelect, days]);
+
+  useEffect(() => {
+    // Ответ за прошлую дату может прийти позже ответа за текущую.
+    let current = true;
+    fetchSlots(selectedDate)
+      .catch(() => null)
+      .then((result) => {
+        if (current) setLoaded({ date: selectedDate, slots: result });
+      });
+    return () => {
+      current = false;
+    };
+  }, [selectedDate, fetchSlots, attempt]);
+
+  const select = (date: string, start: string | null, end: string | null) => {
+    haptic.selection();
+    setSelectedDate(date);
+    setStartSlot(start);
     setEndSlot(end);
-    onSelect(selectedDate, startSlot, end);
-  }, [startSlot, selectedDate, minHours, onSelect]);
+    onSelect(date, start ?? "", end ?? "");
+  };
 
   const handleSlotTap = (time: string) => {
-    haptic.selection();
-    if (startSlot === time) {
-      setStartSlot(null);
-    } else {
-      setStartSlot(time);
-    }
+    if (startSlot === time) select(selectedDate, null, null);
+    else select(selectedDate, time, getEndTimes(slots, time, minHours)[0]);
   };
 
-  const handleEndSlotTap = (time: string) => {
-    haptic.selection();
-    setEndSlot(time);
-    if (startSlot) {
-      onSelect(selectedDate, startSlot, time);
-    }
-  };
-
-  // Available end times (must be >= start + minHours)
-  const endSlots = useMemo(() => {
-    if (!startSlot) return [];
-    const [startH, startM] = startSlot.split(":").map(Number);
-    const minEndMinutes = startH * 60 + startM + minHours * 60;
-    return slots.filter((s) => {
-      const [h, m] = s.time.split(":").map(Number);
-      return h * 60 + m >= minEndMinutes;
-    });
-  }, [startSlot, slots, minHours]);
+  const endTimes = startSlot ? getEndTimes(slots, startSlot, minHours) : [];
 
   return (
     <div className="tg-page-enter">
       {/* Date picker — horizontal scroll */}
       <div className="flex gap-2 overflow-x-auto px-4 py-3 scrollbar-hide">
         {days.map((d) => {
-          const dateStr = formatDate(d);
-          const isActive = dateStr === selectedDate;
+          const isActive = d.iso === selectedDate;
 
           return (
             <button
-              key={dateStr}
+              key={d.iso}
               type="button"
+              aria-pressed={isActive}
               onClick={() => {
-                haptic.selection();
-                setSelectedDate(dateStr);
+                if (!isActive) select(d.iso, null, null);
               }}
               className="flex flex-col items-center flex-shrink-0 rounded-xl px-3 py-2 transition-colors"
               style={{
@@ -144,13 +137,13 @@ export function SlotPicker({ fetchSlots, onSelect, minHours = 1 }: SlotPickerPro
               }}
             >
               <span className="text-[11px] font-medium opacity-80">
-                {getDayLabel(d, today).split(",")[0]}
+                {d.label}
               </span>
               <span className="text-[20px] font-bold leading-tight">
-                {d.getDate()}
+                {d.day}
               </span>
               <span className="text-[11px] opacity-70">
-                {MONTHS_SHORT[d.getMonth()]}
+                {d.month}
               </span>
             </button>
           );
@@ -173,6 +166,22 @@ export function SlotPicker({ fetchSlots, onSelect, minHours = 1 }: SlotPickerPro
               <Skeleton key={i} className="h-10 rounded-xl" />
             ))}
           </div>
+        ) : loaded?.slots === null ? (
+          <EmptyState
+            icon="alert"
+            title="Не удалось загрузить время"
+            hint="Проверьте соединение и попробуйте ещё раз"
+            action={
+              <Button
+                onClick={() => {
+                  setLoaded(null);
+                  setAttempt((n) => n + 1);
+                }}
+              >
+                Обновить
+              </Button>
+            }
+          />
         ) : slots.length === 0 ? (
           <EmptyState
             icon="clock"
@@ -183,12 +192,16 @@ export function SlotPicker({ fetchSlots, onSelect, minHours = 1 }: SlotPickerPro
           <div className="grid grid-cols-4 gap-2 mt-2">
             {slots.map((slot) => {
               const isSelected = startSlot === slot.time;
+              // Свободный час, после которого не набирается минимум, тоже не начало.
+              const canStart = getEndTimes(slots, slot.time, minHours).length > 0;
               return (
                 <button
                   key={slot.time}
                   type="button"
-                  onClick={() => slot.available && handleSlotTap(slot.time)}
-                  className={`tg-slot ${isSelected ? "selected" : ""} ${!slot.available ? "unavailable" : ""}`}
+                  disabled={!canStart}
+                  aria-pressed={isSelected}
+                  onClick={() => handleSlotTap(slot.time)}
+                  className={`tg-slot ${isSelected ? "selected" : ""} ${!canStart ? "unavailable" : ""}`}
                   style={
                     isSelected ? undefined : { background: "var(--tg-section-bg)" }
                   }
@@ -202,23 +215,24 @@ export function SlotPicker({ fetchSlots, onSelect, minHours = 1 }: SlotPickerPro
       </div>
 
       {/* End time (if start selected) */}
-      {startSlot && endSlots.length > 0 && (
+      {startSlot && endTimes.length > 0 && (
         <div className="px-4 mt-4 tg-page-enter">
           <SectionHeader>Время окончания</SectionHeader>
           <div className="grid grid-cols-4 gap-2 mt-2">
-            {endSlots.map((slot) => {
-              const isSelected = endSlot === slot.time;
+            {endTimes.map((time) => {
+              const isSelected = endSlot === time;
               return (
                 <button
-                  key={slot.time}
+                  key={time}
                   type="button"
-                  onClick={() => handleEndSlotTap(slot.time)}
+                  aria-pressed={isSelected}
+                  onClick={() => select(selectedDate, startSlot, time)}
                   className={`tg-slot ${isSelected ? "selected" : ""}`}
                   style={
                     isSelected ? undefined : { background: "var(--tg-section-bg)" }
                   }
                 >
-                  {slot.time}
+                  {time}
                 </button>
               );
             })}

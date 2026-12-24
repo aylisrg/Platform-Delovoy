@@ -15,6 +15,7 @@ import {
   SectionHeader,
   Skeleton,
 } from "@/components/webapp/ui";
+import { useModalFocus } from "@/hooks/use-modal-focus";
 
 interface Booking {
   id: string;
@@ -24,6 +25,8 @@ interface Booking {
   startTime: string;
   endTime: string;
   status: string;
+  /** Ещё предстоит или идёт; прошедшая неотменённая бронь — уже история. */
+  isActive: boolean;
 }
 
 /** Открытый диалог отмены: обычное подтверждение или подтверждение штрафа. */
@@ -114,6 +117,7 @@ export default function BookingsPage() {
     setDialog(null);
     setDialogError(null);
   };
+  const dialogRef = useModalFocus<HTMLDivElement>(dialog !== null, closeDialog);
 
   /** Шаг 1 — тап по «Отменить бронь» на карточке: свой диалог, не showConfirm. */
   const handleCancel = (id: string) => {
@@ -172,12 +176,8 @@ export default function BookingsPage() {
     }
   };
 
-  const activeBookings = bookings.filter(
-    (b) => b.status === "PENDING" || b.status === "CONFIRMED" || b.status === "CHECKED_IN"
-  );
-  const pastBookings = bookings.filter(
-    (b) => b.status === "COMPLETED" || b.status === "CANCELLED" || b.status === "NO_SHOW"
-  );
+  const activeBookings = bookings.filter((b) => b.isActive);
+  const pastBookings = bookings.filter((b) => !b.isActive);
 
   if (!ready || !user) {
     return (
@@ -290,6 +290,7 @@ export default function BookingsPage() {
           сумму штрафа и молчит вне Telegram (AC-4.3) */}
       {dialog && (
         <div
+          ref={dialogRef}
           className="fixed inset-0 z-[60] flex items-end justify-center"
           role="dialog"
           aria-modal="true"

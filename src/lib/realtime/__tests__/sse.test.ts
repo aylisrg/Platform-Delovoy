@@ -74,6 +74,44 @@ describe("createSseResponse — cleanup lifecycle", () => {
     expect(cleanup).toHaveBeenCalledTimes(1);
   });
 
+  it("ресурс, полученный уже после обрыва, освобождается сразу", async () => {
+    const ac = new AbortController();
+    const late = vi.fn();
+    let release = () => {};
+    const dbQuery = new Promise<void>((r) => (release = r));
+
+    createSseResponse({
+      signal: ac.signal,
+      async onStart(sse) {
+        await dbQuery;
+        sse.addCleanup(late);
+      },
+    });
+
+    ac.abort();
+    release();
+    await tick();
+    expect(late).toHaveBeenCalledTimes(1);
+  });
+
+  it("ошибка в onStart закрывает поток и освобождает уже полученные ресурсы", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const cleanup = vi.fn();
+    const onClose = vi.fn();
+    createSseResponse({
+      signal: new AbortController().signal,
+      async onStart(sse) {
+        sse.addCleanup(cleanup);
+        throw new Error("db down");
+      },
+      onClose,
+    });
+    await tick();
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    error.mockRestore();
+  });
+
   it("sendEvent сериализует событие в data:", async () => {
     const ac = new AbortController();
 
@@ -116,6 +154,24 @@ describe("createSseResponse — keepalive", () => {
     ac.abort();
     await vi.advanceTimersByTimeAsync(5_000);
     expect(onKeepalive).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("createSseResponse — закрытие сервером", () => {
+  it("onKeepalive может закрыть соединение", async () => {
+    vi.useFakeTimers();
+    const onClose = vi.fn();
+    const onKeepalive = vi.fn((sse: { close: () => void }) => sse.close());
+    createSseResponse({
+      signal: new AbortController().signal,
+      keepaliveMs: 1_000,
+      onStart() {},
+      onKeepalive,
+      onClose,
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(onKeepalive).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
 

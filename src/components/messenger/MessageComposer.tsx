@@ -1,35 +1,31 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  MessengerApiError,
+  errorText,
+  patchMessage,
+  postMessage,
+  postTyping,
+  type MessageDto,
+} from "@/lib/webapp/messenger-api";
 
-type SentMessage = {
-  id: string;
-  body: string;
-  senderUserId: string;
-  senderName: string | null;
-  createdAt: string;
-  editedAt: string | null;
-  deletedAt: string | null;
-  clientId: string | null;
-};
+/** pending — сообщение показано, но сервер его ещё не подтвердил. */
+export type LocalMessage = MessageDto & { pending?: boolean };
 
 type Props = {
   chatId: string;
-  onMessageSent: (msg: SentMessage) => void;
+  currentUserId: string;
+  onMessageSent: (msg: LocalMessage) => void;
+  /** Сервер отказал: сообщение надо убрать из ленты. */
+  onMessageRejected: (clientId: string) => void;
   disabled?: boolean;
   editingMessage?: { id: string; body: string } | null;
   onCancelEdit?: () => void;
 };
 
-type CreateResponse =
-  | { success: true; data: { message: SentMessage } }
-  | { success: false; error: { code: string; message: string } };
-
-type EditResponse =
-  | { success: true; data: { message: SentMessage } }
-  | { success: false; error: { code: string; message: string } };
-
 const TYPING_THROTTLE_MS = 3000;
+const MAX_BODY_LENGTH = 4000;
 const MAX_ROWS = 5;
 const LINE_HEIGHT_PX = 20;
 
@@ -48,15 +44,26 @@ function autosize(el: HTMLTextAreaElement): void {
 }
 
 export function MessageComposer(props: Props): ReactNode {
-  const { chatId, onMessageSent, disabled, editingMessage, onCancelEdit } = props;
+  const {
+    chatId,
+    currentUserId,
+    onMessageSent,
+    onMessageRejected,
+    disabled,
+    editingMessage,
+    onCancelEdit,
+  } = props;
   const [body, setBody] = useState<string>("");
   const [sending, setSending] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const lastTypingAtRef = useRef<number>(0);
 
   useEffect(() => {
     if (editingMessage) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- поле заполняется текстом выбранного сообщения
       setBody(editingMessage.body);
+      setError(null);
       requestAnimationFrame(() => {
         if (textareaRef.current) {
           textareaRef.current.focus();
@@ -70,109 +77,82 @@ export function MessageComposer(props: Props): ReactNode {
     const now = Date.now();
     if (now - lastTypingAtRef.current < TYPING_THROTTLE_MS) return;
     lastTypingAtRef.current = now;
-    void fetch(`/api/messenger/chats/${chatId}/typing`, {
-      method: "POST",
-      credentials: "include",
-    }).catch(() => {
+    postTyping(chatId).catch(() => {
       // swallow typing errors
     });
   };
 
   const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>): void => {
     setBody(e.target.value);
+    setError(null);
     autosize(e.target);
     if (e.target.value.length > 0) sendTyping();
   };
 
-  const enqueueOffline = async (text: string, clientId: string): Promise<void> => {
-    try {
-      const mod = (await import("@/lib/webapp/chat-outbox")) as typeof import("@/lib/webapp/chat-outbox");
-      await mod.enqueueMessage(chatId, text);
-    } catch {
-      // outbox not available — drop silently
-    }
-    onMessageSent({
-      id: `local-${clientId}`,
-      body: text,
-      senderUserId: "self",
-      senderName: null,
-      createdAt: new Date().toISOString(),
-      editedAt: null,
-      deletedAt: null,
-      clientId,
-    });
+  const clearInput = (): void => {
+    setBody("");
+    if (textareaRef.current) textareaRef.current.style.height = "auto";
   };
 
-  const submitEdit = async (text: string): Promise<void> => {
-    if (!editingMessage) return;
+  const submitEdit = async (messageId: string, text: string): Promise<void> => {
     setSending(true);
+    setError(null);
     try {
-      const res = await fetch(`/api/messenger/chats/${chatId}/messages/${editingMessage.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ body: text }),
-      });
-      const json = (await res.json()) as EditResponse;
-      if (json.success) {
-        onMessageSent(json.data.message);
-        setBody("");
-        if (textareaRef.current) {
-          textareaRef.current.style.height = "auto";
-        }
-        if (onCancelEdit) onCancelEdit();
-      }
-    } catch {
-      // network error — leave body intact
+      onMessageSent(await patchMessage(chatId, messageId, text));
+      clearInput();
+      onCancelEdit?.();
+    } catch (err) {
+      setError(errorText(err));
     } finally {
       setSending(false);
     }
   };
 
+  const reject = (clientId: string, text: string, reason: string): void => {
+    onMessageRejected(clientId);
+    setError(`Сообщение не отправлено: ${reason}`);
+    // Пока ждали ответа, человек мог начать писать следующее — его не затираем.
+    setBody((current) => (current.length === 0 ? text : current));
+  };
+
   const submitNew = async (text: string): Promise<void> => {
     const clientId = generateClientId();
-    const now = new Date().toISOString();
+    const createdAt = new Date().toISOString();
 
     onMessageSent({
-      id: `temp-${clientId}`,
+      id: `local-${clientId}`,
+      chatId,
       body: text,
-      senderUserId: "self",
+      senderUserId: currentUserId,
       senderName: null,
-      createdAt: now,
+      senderImage: null,
+      createdAt,
       editedAt: null,
       deletedAt: null,
       clientId,
+      readByCount: 0,
+      pending: true,
     });
-
-    setBody("");
-    if (textareaRef.current) {
-      textareaRef.current.style.height = "auto";
-    }
-
-    if (typeof navigator !== "undefined" && navigator.onLine === false) {
-      await enqueueOffline(text, clientId);
-      return;
-    }
-
+    clearInput();
+    setError(null);
     setSending(true);
+
     try {
-      const res = await fetch(`/api/messenger/chats/${chatId}/messages`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Idempotency-Key": clientId,
-        },
-        credentials: "include",
-        body: JSON.stringify({ body: text, clientId }),
-      });
-      const json = (await res.json()) as CreateResponse;
-      if (json.success) {
-        onMessageSent(json.data.message);
-      } else {
-        await enqueueOffline(text, clientId);
+      onMessageSent(await postMessage(chatId, text, clientId));
+    } catch (err) {
+      if (err instanceof MessengerApiError && !err.retryable) {
+        reject(clientId, text, err.message);
+        return;
       }
-    } catch {
-      await enqueueOffline(text, clientId);
+      try {
+        // clientId тот же: ответ мог потеряться уже после сохранения на сервере,
+        // и с новым id сообщение ушло бы дважды.
+        const { enqueueMessage } = await import("@/lib/webapp/chat-outbox");
+        await enqueueMessage({ id: clientId, chatId, body: text, userId: currentUserId });
+        setError(`${errorText(err)}. Сообщение отправится само, когда связь вернётся`);
+      } catch {
+        reject(clientId, text, errorText(err));
+      }
     } finally {
       setSending(false);
     }
@@ -182,7 +162,7 @@ export function MessageComposer(props: Props): ReactNode {
     const text = body.trim();
     if (!text || sending || disabled) return;
     if (editingMessage) {
-      void submitEdit(text);
+      void submitEdit(editingMessage.id, text);
     } else {
       void submitNew(text);
     }
@@ -208,13 +188,18 @@ export function MessageComposer(props: Props): ReactNode {
             type="button"
             className="ml-2 text-muted-foreground hover:text-foreground"
             onClick={() => {
-              setBody("");
-              if (textareaRef.current) textareaRef.current.style.height = "auto";
-              if (onCancelEdit) onCancelEdit();
+              clearInput();
+              setError(null);
+              onCancelEdit?.();
             }}
           >
             Отмена
           </button>
+        </div>
+      )}
+      {error && (
+        <div role="alert" className="mb-1 rounded bg-red-500/10 px-2 py-1 text-xs text-red-600">
+          {error}
         </div>
       )}
       <div className="flex items-end gap-2">
@@ -225,6 +210,8 @@ export function MessageComposer(props: Props): ReactNode {
           onKeyDown={handleKeyDown}
           disabled={disabled}
           rows={1}
+          maxLength={MAX_BODY_LENGTH}
+          aria-label="Сообщение"
           placeholder="Сообщение"
           className="flex-1 resize-none rounded-lg border border-border bg-background px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-primary disabled:opacity-50"
         />

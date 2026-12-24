@@ -3,7 +3,7 @@ import { auth } from "@/lib/auth";
 import { apiForbidden, apiError, apiNotFound, apiResponse, apiUnauthorized } from "@/lib/api-response";
 import { rateLimit } from "@/lib/rate-limit";
 import { prisma } from "@/lib/db";
-import { canAccessChat } from "@/modules/messenger/access";
+import { accessParticipantSelect, canAccessChat } from "@/modules/messenger/access";
 import { listMessages, sendMessage } from "@/modules/messenger/service";
 import { listMessagesQuerySchema, sendMessageSchema } from "@/modules/messenger/validation";
 
@@ -12,7 +12,7 @@ type Params = { params: Promise<{ chatId: string }> };
 async function resolveChat(chatId: string) {
   return prisma.chat.findUnique({
     where: { id: chatId },
-    include: { participants: { select: { userId: true, leftAt: true } } },
+    include: { participants: { select: accessParticipantSelect } },
   });
 }
 

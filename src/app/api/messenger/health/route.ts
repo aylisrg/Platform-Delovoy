@@ -11,12 +11,13 @@ export async function GET() {
       metrics: { chatCount, messageCount },
     });
   } catch (error) {
+    // Проба публичная: текст ошибки называет адрес базы, поэтому он только в журнале.
+    console.error("[messenger/health]", error);
     return NextResponse.json(
       {
         module: "messenger",
         status: "unhealthy",
         timestamp: new Date().toISOString(),
-        error: error instanceof Error ? error.message : "Unknown error",
       },
       { status: 503 },
     );

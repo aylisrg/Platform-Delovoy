@@ -1,20 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { errorText, fetchChats, type ChatDto, type MessageDto } from "@/lib/webapp/messenger-api";
 
-export type ChatPreview = {
-  id: string;
-  kind: "SUPPORT" | "DIRECT" | "GROUP" | "TOPIC_BOOKINGS" | "TOPIC_CONTRACTS";
-  title: string | null;
-  lastMessageAt: string | null;
-  unreadCount: number;
-  lastMessagePreview: string | null;
-  participants: Array<{ userId: string; name: string | null; image: string | null }>;
-};
+export type ChatPreview = ChatDto;
 
-type ListFilter = "ALL" | "UNREAD" | "SUPPORT" | "DIRECT" | "GROUP";
+export type ListFilter = "ALL" | "UNREAD" | "SUPPORT" | "DIRECT" | "GROUP";
 
 type Options = {
+  currentUserId: string;
   search?: string;
   filter?: ListFilter;
 };
@@ -26,20 +20,13 @@ type Result = {
   hasMore: boolean;
   loadMore: () => void;
   refresh: () => void;
-  addOrUpdateChat: (chat: ChatPreview) => void;
+  /** Новое сообщение из realtime-потока. */
+  applyMessage: (message: MessageDto) => void;
+  /** Чат открыт и прочитан — снять счётчик. */
+  markChatRead: (chatId: string) => void;
 };
 
-type ApiResponse =
-  | { success: true; data: { chats: ChatPreview[]; nextCursor: string | null } }
-  | { success: false; error: { code: string; message: string } };
-
-const PAGE_SIZE = 30;
 const SEARCH_DEBOUNCE_MS = 300;
-
-function filterToKind(filter: ListFilter | undefined): string | null {
-  if (!filter || filter === "ALL" || filter === "UNREAD") return null;
-  return filter;
-}
 
 function sortByLastMessage(list: ChatPreview[]): ChatPreview[] {
   return [...list].sort((a, b) => {
@@ -49,22 +36,22 @@ function sortByLastMessage(list: ChatPreview[]): ChatPreview[] {
   });
 }
 
-export function useChatList(options?: Options): Result {
-  const search = options?.search ?? "";
-  const filter = options?.filter ?? "ALL";
-
+export function useChatList({ currentUserId, search = "", filter = "ALL" }: Options): Result {
   const [chats, setChats] = useState<ChatPreview[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
-  const [hasMore, setHasMore] = useState<boolean>(false);
   const [debouncedSearch, setDebouncedSearch] = useState<string>(search);
   const [reloadKey, setReloadKey] = useState<number>(0);
 
   const abortRef = useRef<AbortController | null>(null);
+  const chatsRef = useRef<ChatPreview[]>(chats);
+  useEffect(() => {
+    chatsRef.current = chats;
+  }, [chats]);
 
   useEffect(() => {
-    const t = setTimeout(() => setDebouncedSearch(search), SEARCH_DEBOUNCE_MS);
+    const t = setTimeout(() => setDebouncedSearch(search.trim()), SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(t);
   }, [search]);
 
@@ -77,27 +64,20 @@ export function useChatList(options?: Options): Result {
       setLoading(true);
       setError(null);
 
-      const params = new URLSearchParams();
-      if (debouncedSearch) params.set("search", debouncedSearch);
-      const kind = filterToKind(filter);
-      if (kind) params.set("kind", kind);
-      if (nextCursor) params.set("cursor", nextCursor);
-      params.set("limit", String(PAGE_SIZE));
-
       try {
-        const res = await fetch(`/api/messenger/chats?${params.toString()}`, {
-          signal: ctrl.signal,
-          credentials: "include",
-        });
-        const json = (await res.json()) as ApiResponse;
-        if (!json.success) {
-          setError(json.error.message);
-          setLoading(false);
-          return;
-        }
-        const incoming = filter === "UNREAD"
-          ? json.data.chats.filter((c) => c.unreadCount > 0)
-          : json.data.chats;
+        const page = await fetchChats(
+          {
+            search: debouncedSearch,
+            kind: filter === "ALL" || filter === "UNREAD" ? undefined : filter,
+            hasUnread: filter === "UNREAD",
+            cursor: nextCursor ?? undefined,
+          },
+          ctrl.signal,
+        );
+        if (ctrl.signal.aborted) return;
+        // Сервер отдаёт и обращения, где уже ответил другой сотрудник.
+        const incoming =
+          filter === "UNREAD" ? page.chats.filter((c) => c.unreadCount > 0) : page.chats;
         setChats((prev) => {
           if (replace) return sortByLastMessage(incoming);
           const map = new Map<string, ChatPreview>();
@@ -105,12 +85,11 @@ export function useChatList(options?: Options): Result {
           for (const c of incoming) map.set(c.id, c);
           return sortByLastMessage(Array.from(map.values()));
         });
-        setCursor(json.data.nextCursor);
-        setHasMore(json.data.nextCursor !== null);
+        setCursor(page.nextCursor);
         setLoading(false);
       } catch (err) {
         if (ctrl.signal.aborted) return;
-        setError(err instanceof Error ? err.message : "Не удалось загрузить чаты");
+        setError(errorText(err));
         setLoading(false);
       }
     },
@@ -118,6 +97,7 @@ export function useChatList(options?: Options): Result {
   );
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- загрузка первой страницы
     void fetchPage(null, true);
     return () => {
       if (abortRef.current) abortRef.current.abort();
@@ -125,21 +105,52 @@ export function useChatList(options?: Options): Result {
   }, [fetchPage, reloadKey]);
 
   const loadMore = useCallback((): void => {
-    if (!hasMore || loading) return;
+    if (cursor === null || loading) return;
     void fetchPage(cursor, false);
-  }, [hasMore, loading, cursor, fetchPage]);
+  }, [loading, cursor, fetchPage]);
 
   const refresh = useCallback((): void => {
     setReloadKey((k) => k + 1);
   }, []);
 
-  const addOrUpdateChat = useCallback((chat: ChatPreview): void => {
-    setChats((prev) => {
-      const idx = prev.findIndex((c) => c.id === chat.id);
-      const next = idx === -1 ? [...prev, chat] : prev.map((c, i) => (i === idx ? chat : c));
-      return sortByLastMessage(next);
-    });
+  const applyMessage = useCallback(
+    (message: MessageDto): void => {
+      if (!chatsRef.current.some((c) => c.id === message.chatId)) {
+        // Чат ещё не в списке (новое обращение) — берём его с сервера.
+        refresh();
+        return;
+      }
+      setChats((prev) =>
+        sortByLastMessage(
+          prev.map((c) => {
+            // Одно сообщение может прийти двумя каналами: личным и раздела.
+            if (c.id !== message.chatId || c.lastMessage?.id === message.id) return c;
+            return {
+              ...c,
+              lastMessageAt: message.createdAt,
+              lastMessage: message,
+              unreadCount:
+                message.senderUserId === currentUserId ? c.unreadCount : c.unreadCount + 1,
+            };
+          }),
+        ),
+      );
+    },
+    [currentUserId, refresh],
+  );
+
+  const markChatRead = useCallback((chatId: string): void => {
+    setChats((prev) => prev.map((c) => (c.id === chatId ? { ...c, unreadCount: 0 } : c)));
   }, []);
 
-  return { chats, loading, error, hasMore, loadMore, refresh, addOrUpdateChat };
+  return {
+    chats,
+    loading,
+    error,
+    hasMore: cursor !== null,
+    loadMore,
+    refresh,
+    applyMessage,
+    markChatRead,
+  };
 }

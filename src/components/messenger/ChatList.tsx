@@ -1,15 +1,16 @@
 "use client";
 
 import { type ReactNode } from "react";
-import type { ChatPreview } from "@/components/messenger/useChatList";
-
-type ListFilter = "ALL" | "UNREAD" | "SUPPORT" | "DIRECT" | "GROUP";
+import type { ChatPreview, ListFilter } from "@/components/messenger/useChatList";
+import { getChatTitle } from "@/lib/webapp/messenger-api";
 
 type Props = {
   chats: ChatPreview[];
   selectedChatId: string | null;
   onSelectChat: (chatId: string) => void;
   loading: boolean;
+  error: string | null;
+  onRetry: () => void;
   hasMore: boolean;
   onLoadMore: () => void;
   currentUserId: string;
@@ -59,23 +60,9 @@ function getInitials(name: string | null): string {
   return (parts[0]![0]! + parts[1]![0]!).toUpperCase();
 }
 
-function getChatDisplayName(chat: ChatPreview, currentUserId: string): string {
-  switch (chat.kind) {
-    case "SUPPORT":
-      return "Поддержка";
-    case "TOPIC_BOOKINGS":
-      return "Бронирования";
-    case "TOPIC_CONTRACTS":
-      return "Договоры";
-    case "GROUP":
-      return chat.title ?? "Группа";
-    case "DIRECT": {
-      const other = chat.participants.find((p) => p.userId !== currentUserId);
-      return other?.name ?? chat.title ?? "Личный чат";
-    }
-    default:
-      return chat.title ?? "Чат";
-  }
+function getPreview(chat: ChatPreview): string {
+  if (!chat.lastMessage) return "Нет сообщений";
+  return chat.lastMessage.deletedAt ? "Сообщение удалено" : chat.lastMessage.body;
 }
 
 function getOtherParticipantImage(chat: ChatPreview, currentUserId: string): string | null {
@@ -189,7 +176,7 @@ function Avatar({ chat, currentUserId }: { chat: ChatPreview; currentUserId: str
     );
   }
 
-  const name = getChatDisplayName(chat, currentUserId);
+  const name = getChatTitle(chat, currentUserId);
   const colorSeed = chat.id;
   return (
     <div
@@ -215,6 +202,8 @@ export function ChatList(props: Props): ReactNode {
     selectedChatId,
     onSelectChat,
     loading,
+    error,
+    onRetry,
     hasMore,
     onLoadMore,
     currentUserId,
@@ -226,7 +215,7 @@ export function ChatList(props: Props): ReactNode {
   } = props;
 
   return (
-    <div className="flex h-full w-80 flex-col border-r border-border bg-background">
+    <div className="flex h-full w-full flex-col bg-background">
       <div className="flex items-center justify-between border-b border-border px-4 py-3">
         <h2 className="text-lg font-semibold">Чаты</h2>
         <button
@@ -246,6 +235,8 @@ export function ChatList(props: Props): ReactNode {
           </span>
           <input
             type="search"
+            data-messenger-search
+            aria-label="Поиск по чатам"
             value={search}
             onChange={(e) => onSearch(e.target.value)}
             placeholder="Поиск"
@@ -261,6 +252,7 @@ export function ChatList(props: Props): ReactNode {
             <button
               key={opt.value}
               type="button"
+              aria-pressed={active}
               onClick={() => onFilter(opt.value)}
               className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium transition-colors ${
                 active
@@ -275,9 +267,17 @@ export function ChatList(props: Props): ReactNode {
       </div>
 
       <div className="flex-1 overflow-y-auto">
+        {error && (
+          <div role="alert" className="px-4 py-3 text-sm text-red-600">
+            {error}{" "}
+            <button type="button" className="underline" onClick={onRetry}>
+              Повторить
+            </button>
+          </div>
+        )}
         {loading && chats.length === 0 ? (
           <Spinner />
-        ) : chats.length === 0 ? (
+        ) : chats.length === 0 && !error ? (
           <div className="px-4 py-8 text-center text-sm text-muted-foreground">
             Чатов пока нет
           </div>
@@ -285,12 +285,13 @@ export function ChatList(props: Props): ReactNode {
           <ul className="flex flex-col">
             {chats.map((chat) => {
               const active = chat.id === selectedChatId;
-              const name = getChatDisplayName(chat, currentUserId);
+              const name = getChatTitle(chat, currentUserId);
               const time = chat.lastMessageAt ? formatRelativeTime(chat.lastMessageAt) : "";
               return (
                 <li key={chat.id}>
                   <button
                     type="button"
+                    aria-current={active ? "true" : undefined}
                     onClick={() => onSelectChat(chat.id)}
                     className={`flex w-full items-center gap-3 px-3 py-3 text-left transition-colors ${
                       active ? "bg-accent" : "hover:bg-muted/60"
@@ -310,7 +311,7 @@ export function ChatList(props: Props): ReactNode {
                       </div>
                       <div className="flex items-center justify-between gap-2">
                         <span className="truncate text-sm text-muted-foreground">
-                          {chat.lastMessagePreview ?? "Нет сообщений"}
+                          {getPreview(chat)}
                         </span>
                         {chat.unreadCount > 0 && (
                           <span className="ml-1 inline-flex h-5 min-w-[1.25rem] items-center justify-center rounded-full bg-red-500 px-1.5 text-xs font-medium text-white">

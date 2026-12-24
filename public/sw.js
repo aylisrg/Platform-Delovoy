@@ -17,15 +17,12 @@
  * деградирует в обычный fetch — кэш никогда не должен ломать страницу.
  */
 
-const SW_VERSION = "1.2.0";
+const SW_VERSION = "1.3.0";
 
 const WEBAPP_SHELL_CACHE = "webapp-shell-" + SW_VERSION;
-const WEBAPP_SHELL_URLS = [
-  "/webapp",
-  "/webapp/messenger",
-  "/webapp/offline",
-  "/icons/webapp-192.png",
-];
+// Только обезличенное: HTML /webapp и /webapp/messenger содержит данные
+// вошедшего, а кэш переживает выход из аккаунта.
+const WEBAPP_SHELL_URLS = ["/webapp/offline", "/icons/webapp-192.png"];
 
 // Потолок записей в кэше статики: ~2 полных набора чанков одного билда.
 // Больше и не нужно — ассеты content-hashed, старые билды мертвы после деплоя.
@@ -68,15 +65,22 @@ async function deleteStaleCaches(cachesObj) {
   );
 }
 
+function isShellEntry(request) {
+  const { pathname } = new URL(request.url || request, self.location.origin);
+  return WEBAPP_SHELL_URLS.includes(pathname);
+}
+
 /**
  * Держит кэш в пределах maxEntries, удаляя самые старые записи
- * (cache.keys() возвращает записи в порядке вставки).
+ * (cache.keys() возвращает записи в порядке вставки). Прекэш не вытесняем: он
+ * кладётся первым и иначе исчезал бы раньше всех, а с ним — офлайн-страница.
  */
 async function trimCache(cache, maxEntries) {
   const keys = await cache.keys();
   const excess = keys.length - maxEntries;
-  for (let i = 0; i < excess; i++) {
-    await cache.delete(keys[i]);
+  if (excess <= 0) return;
+  for (const key of keys.filter((k) => !isShellEntry(k)).slice(0, excess)) {
+    await cache.delete(key);
   }
 }
 
@@ -200,7 +204,13 @@ self.addEventListener("notificationclick", (event) => {
 
           if ((matchAdmin || matchWebapp || matchAny) && "focus" in client) {
             if ("navigate" in client) {
-              return client.navigate(targetUrl).then((c) => (c ? c.focus() : null));
+              // navigate() отклоняется для окна, которым этот SW не управляет
+              // (/webapp вне scope /admin, вкладка до активации): без запасного
+              // пути клик по уведомлению не делал бы ничего.
+              return client.navigate(targetUrl).then(
+                (c) => (c ? c.focus() : null),
+                () => (self.clients.openWindow ? self.clients.openWindow(targetUrl) : client.focus()),
+              );
             }
             return client.focus();
           }

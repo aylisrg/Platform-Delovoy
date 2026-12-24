@@ -3,7 +3,7 @@
 import { useEffect, useState, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useTelegram } from "@/components/webapp/TelegramProvider";
-import { SlotPicker } from "@/components/webapp/SlotPicker";
+import { SlotPicker, type TimeSlot } from "@/components/webapp/SlotPicker";
 import { BookingConfirm } from "@/components/webapp/BookingConfirm";
 import { SuccessScreen } from "@/components/webapp/SuccessScreen";
 import { Badge, Button, EmptyState, Icon, Skeleton } from "@/components/webapp/ui";
@@ -15,11 +15,6 @@ interface PSResource {
   capacity: number | null;
   pricePerHour: string | null;
   metadata: Record<string, unknown> | null;
-}
-
-interface TimeSlot {
-  time: string;
-  available: boolean;
 }
 
 type Step = "select" | "confirm" | "success";
@@ -65,9 +60,17 @@ export default function PSParkBookingPage() {
         `/api/ps-park/availability?date=${date}&resourceId=${params.id}`
       );
       const data = await res.json();
-      if (!data.success) return [];
-      const slots = (data.data?.[0]?.slots ?? []) as { startTime: string; isAvailable: boolean }[];
-      return slots.map((slot) => ({ time: slot.startTime, available: slot.isAvailable }));
+      if (!data.success) throw new Error("availability failed");
+      const slots = (data.data?.[0]?.slots ?? []) as {
+        startTime: string;
+        endTime: string;
+        isAvailable: boolean;
+      }[];
+      return slots.map((slot) => ({
+        time: slot.startTime,
+        endTime: slot.endTime,
+        available: slot.isAvailable,
+      }));
     },
     [params.id]
   );

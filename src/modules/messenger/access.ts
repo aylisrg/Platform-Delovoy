@@ -1,40 +1,68 @@
-import type { Chat, ChatParticipant } from "@prisma/client";
+import type { Chat, ChatKind, ChatParticipant } from "@prisma/client";
 import type { SessionUser } from "@/lib/permissions";
-import { hasModuleAccess } from "@/lib/permissions";
+import { getUserAdminSections } from "@/lib/permissions";
 
-// MANAGER sees these TOPIC-chats only if they have access to the related module.
-const TOPIC_MODULE_MAP: Record<string, string[]> = {
-  TOPIC_BOOKINGS: ["gazebos", "ps-park", "booking"],
+/** Чаты клиента с парком: сотрудник видит их по разделу, а не по участию. */
+export type ServiceChatKind = Extract<ChatKind, "SUPPORT" | "TOPIC_BOOKINGS" | "TOPIC_CONTRACTS">;
+
+// Раздел, без которого обращения этого типа сотруднику не показываем. Проверяем
+// AdminPermission, а не ModuleAssignment: доступ сотрудникам выдают разделами.
+const SERVICE_CHAT_SECTIONS: Record<ServiceChatKind, readonly string[]> = {
+  TOPIC_BOOKINGS: ["gazebos", "ps-park"],
   TOPIC_CONTRACTS: ["rental", "nedelovoy", "clients"],
   SUPPORT: ["tasks", "cafe"],
 };
+
+export function isServiceChatKind(kind: ChatKind): kind is ServiceChatKind {
+  return kind in SERVICE_CHAT_SECTIONS;
+}
 
 export function isAdminRole(role: string): boolean {
   return role === "SUPERADMIN" || role === "ADMIN";
 }
 
-export async function canAccessChat(
-  session: SessionUser,
-  chat: Chat & { participants: Pick<ChatParticipant, "userId" | "leftAt">[] },
-): Promise<boolean> {
+/** Виды обращений, доступные сотруднику по его текущим разделам (из БД, не из JWT). */
+export async function getStaffChatKinds(userId: string): Promise<ServiceChatKind[]> {
+  const sections = await getUserAdminSections(userId);
+  if (!sections.includes("messenger")) return [];
+  return (Object.keys(SERVICE_CHAT_SECTIONS) as ServiceChatKind[]).filter((kind) =>
+    SERVICE_CHAT_SECTIONS[kind].some((section) => sections.includes(section)),
+  );
+}
+
+type AccessChat = Pick<Chat, "kind"> & {
+  participants: Pick<ChatParticipant, "userId" | "leftAt" | "role">[];
+};
+
+/** Поля участника, без которых доступ к чату не посчитать. */
+export const accessParticipantSelect = { userId: true, leftAt: true, role: true } as const;
+
+/** Само правило доступа — без обращений к БД, чтобы проверять чаты пачкой. */
+export function isChatVisible(
+  session: Pick<SessionUser, "id" | "role">,
+  chat: AccessChat,
+  staffKinds: readonly ServiceChatKind[],
+): boolean {
   if (session.role === "SUPERADMIN") return true;
 
-  // Active participant always has access.
+  const byRights = isServiceChatKind(chat.kind) && staffKinds.includes(chat.kind);
   const participant = chat.participants.find(
     (p) => p.userId === session.id && p.leftAt === null,
   );
-  if (participant) return true;
+  if (!participant) return byRights;
 
-  // ADMIN/MANAGER can access SUPPORT and TOPIC chats for their modules.
-  if (session.role === "ADMIN" || session.role === "MANAGER") {
-    const moduleList = TOPIC_MODULE_MAP[chat.kind];
-    if (!moduleList) return false;
-    for (const slug of moduleList) {
-      if (await hasModuleAccess(session.id, slug)) return true;
-    }
-  }
+  // Роль ADMIN в обращении — это ответивший сотрудник: сам факт ответа не даёт
+  // читать переписку после того, как раздел сняли.
+  if (isServiceChatKind(chat.kind) && participant.role === "ADMIN") return byRights;
+  return true;
+}
 
-  return false;
+export async function canAccessChat(session: SessionUser, chat: AccessChat): Promise<boolean> {
+  // Гостю и участнику обычного чата разделы не нужны — лишний запрос не делаем.
+  const needsSections =
+    session.role !== "SUPERADMIN" && session.role !== "USER" && isServiceChatKind(chat.kind);
+  const staffKinds = needsSections ? await getStaffChatKinds(session.id) : [];
+  return isChatVisible(session, chat, staffKinds);
 }
 
 export function canCreateGroup(session: SessionUser): boolean {
@@ -43,7 +71,7 @@ export function canCreateGroup(session: SessionUser): boolean {
 
 export function canAddParticipantToChat(
   session: SessionUser,
-  chat: Chat,
+  chat: Pick<Chat, "kind">,
   chatParticipantRole?: string,
 ): boolean {
   if (chat.kind === "DIRECT") return false;
@@ -57,6 +85,21 @@ export function canAddParticipantToChat(
     if (chatParticipantRole === "ADMIN") return true;
   }
   return false;
+}
+
+/**
+ * Архив скрывает чат у всех участников, поэтому группу убирает только её
+ * администратор или администратор парка; свой личный чат или обращение — любой
+ * участник (доступ к самому чату проверяет canAccessChat).
+ */
+export function canArchiveChat(
+  session: Pick<SessionUser, "id" | "role">,
+  chat: AccessChat,
+): boolean {
+  if (chat.kind !== "GROUP" || isAdminRole(session.role)) return true;
+  return chat.participants.some(
+    (p) => p.userId === session.id && p.leftAt === null && p.role === "ADMIN",
+  );
 }
 
 export function canEditMessage(

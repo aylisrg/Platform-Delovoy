@@ -10,12 +10,8 @@ import "./webapp.css";
 // корневом layout (../fonts/), веса 400-700 покрывают весь используемый в
 // webapp набор (font-medium/-semibold/-bold + обычный текст).
 const inter = localFont({
-  src: [
-    { path: "../fonts/inter-400.woff2", weight: "400", style: "normal" },
-    { path: "../fonts/inter-500.woff2", weight: "500", style: "normal" },
-    { path: "../fonts/inter-600.woff2", weight: "600", style: "normal" },
-    { path: "../fonts/inter-700.woff2", weight: "700", style: "normal" },
-  ],
+  src: "../fonts/inter-variable.woff2",
+  weight: "400 700",
   variable: "--font-inter",
   display: "swap",
 });

@@ -8,25 +8,25 @@
  *  - на md+ обе колонки одновременно
  *  - кнопка «Назад» в чате на мобиле возвращает к списку
  *  - при mount/online/SW-нотификации `chat-sync-flush` — отправляем outbox
- *  - SSE `message.created` — пробрасываем в `chatList.addOrUpdateChat`
+ *    (`OutboxNotice`)
+ *  - SSE `message.created` — пробрасываем в `chatList.applyMessage`
  */
 
 import type * as React from "react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ChatList } from "@/components/messenger/ChatList";
 import { ChatWindow } from "@/components/messenger/ChatWindow";
 import { NewChatDialog } from "@/components/messenger/NewChatDialog";
 import { ParticipantsDrawer } from "@/components/messenger/ParticipantsDrawer";
+import { OutboxNotice } from "@/components/messenger/OutboxNotice";
 import {
   useChatList,
-  type ChatPreview,
+  type ListFilter,
 } from "@/components/messenger/useChatList";
 import {
   useChatStream,
   type StreamEvent,
 } from "@/components/messenger/useChatStream";
-
-type ListFilter = "ALL" | "UNREAD" | "SUPPORT" | "DIRECT" | "GROUP";
 
 type Props = {
   currentUserId: string;
@@ -50,103 +50,40 @@ export default function WebappMessengerClient({
   const [newChatOpen, setNewChatOpen] = useState<boolean>(false);
   const [participantsOpen, setParticipantsOpen] = useState<boolean>(false);
 
-  const chatList = useChatList({ search, filter });
-
-  // Подписка на SSE по всем чатам пользователя.
-  const chatIds = useMemo(
-    () => chatList.chats.map((c) => c.id),
-    [chatList.chats],
-  );
+  const chatList = useChatList({ currentUserId, search, filter });
+  const { applyMessage } = chatList;
 
   const handleStreamEvent = useCallback(
     (event: StreamEvent): void => {
-      if (event.type !== "message.created") return;
-      const chat = chatList.chats.find((c) => c.id === event.chatId);
-      if (!chat) {
-        // Новый чат — перезагрузим список.
-        chatList.refresh();
-        return;
-      }
-      const updated: ChatPreview = {
-        ...chat,
-        lastMessageAt: event.message.createdAt,
-        lastMessagePreview: event.message.body,
-        unreadCount:
-          event.chatId === selectedChatId ||
-          event.message.senderUserId === currentUserId
-            ? chat.unreadCount
-            : chat.unreadCount + 1,
-      };
-      chatList.addOrUpdateChat(updated);
+      if (event.type === "message.created") applyMessage(event.message);
     },
-    [chatList, currentUserId, selectedChatId],
+    [applyMessage],
   );
 
+  // Без списка чатов: новые сообщения приходят по личному каналу, в том числе
+  // из чата, которого в списке ещё нет.
   useChatStream({
-    chatIds,
-    isAdmin: false,
+    chatIds: [],
     onEvent: handleStreamEvent,
+    onReconnect: chatList.refresh,
   });
 
-  // Outbox flush — на mount, при возврате online и по SW-нотификации.
-  useEffect(() => {
-    let cancelled = false;
-    const flush = (): void => {
-      void import("@/lib/webapp/chat-outbox")
-        .then((m) => {
-          if (!cancelled) return m.flushOutbox();
-        })
-        .catch(() => {
-          // ignore — IDB может быть недоступен (private mode и т.п.)
-        });
-    };
-
-    flush();
-
-    const onOnline = (): void => flush();
-    window.addEventListener("online", onOnline);
-
-    const onSwMessage = (ev: MessageEvent): void => {
-      const data = ev.data as { type?: string } | null;
-      if (data && data.type === "chat-sync-flush") flush();
-    };
-    const sw = typeof navigator !== "undefined" ? navigator.serviceWorker : undefined;
-    sw?.addEventListener("message", onSwMessage);
-
-    return () => {
-      cancelled = true;
-      window.removeEventListener("online", onOnline);
-      sw?.removeEventListener("message", onSwMessage);
-    };
-  }, []);
-
-  // Escape: закрываем диалоги, иначе — назад к списку (на мобиле).
+  // Escape — назад к списку (на мобиле). Открытые диалоги и меню забирают его
+  // себе и помечают событие обработанным.
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key !== "Escape") return;
-      if (newChatOpen) {
-        setNewChatOpen(false);
-        return;
-      }
-      if (participantsOpen) {
-        setParticipantsOpen(false);
-        return;
-      }
-      if (view === "chat") setView("list");
+      if (e.key === "Escape" && !e.defaultPrevented) setView("list");
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [newChatOpen, participantsOpen, view]);
+  }, []);
 
-  const selectedChatKind = useMemo(() => {
-    if (!selectedChatId) return "SUPPORT" as const;
-    return (
-      chatList.chats.find((c) => c.id === selectedChatId)?.kind ?? "SUPPORT"
-    );
-  }, [chatList.chats, selectedChatId]);
+  const selectedChatKind =
+    chatList.chats.find((c) => c.id === selectedChatId)?.kind ?? null;
 
   return (
-    <div className="flex h-[calc(100vh-72px)] overflow-hidden">
+    <div className="flex h-[calc(100vh-72px)] overflow-hidden relative">
+      <OutboxNotice currentUserId={currentUserId} />
       {/* Sidebar */}
       <div
         className={`w-full md:w-80 flex-shrink-0 md:border-r border-border flex-col bg-white ${
@@ -161,6 +98,8 @@ export default function WebappMessengerClient({
             setView("chat");
           }}
           loading={chatList.loading}
+          error={chatList.error}
+          onRetry={chatList.refresh}
           hasMore={chatList.hasMore}
           onLoadMore={chatList.loadMore}
           currentUserId={currentUserId}
@@ -180,10 +119,11 @@ export default function WebappMessengerClient({
       >
         {selectedChatId ? (
           <ChatWindow
+            key={selectedChatId}
             chatId={selectedChatId}
             currentUserId={currentUserId}
             currentUserName={currentUserName}
-            isAdmin={false}
+            onRead={chatList.markChatRead}
             onBack={() => setView("list")}
             onOpenParticipants={() => setParticipantsOpen(true)}
           />

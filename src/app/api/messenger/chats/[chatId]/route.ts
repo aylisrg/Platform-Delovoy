@@ -2,7 +2,8 @@ import { type NextRequest } from "next/server";
 import { auth } from "@/lib/auth";
 import { apiError, apiForbidden, apiNotFound, apiResponse, apiUnauthorized } from "@/lib/api-response";
 import { prisma } from "@/lib/db";
-import { canAccessChat } from "@/modules/messenger/access";
+import { logAudit } from "@/lib/logger";
+import { accessParticipantSelect, canAccessChat, canArchiveChat } from "@/modules/messenger/access";
 import { getParticipants } from "@/modules/messenger/service";
 
 type Params = { params: Promise<{ chatId: string }> };
@@ -14,7 +15,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
   const { chatId } = await params;
   const chat = await prisma.chat.findUnique({
     where: { id: chatId },
-    include: { participants: { select: { userId: true, leftAt: true } } },
+    include: { participants: { select: accessParticipantSelect } },
   });
   if (!chat) return apiNotFound();
 
@@ -32,12 +33,12 @@ export async function PATCH(request: NextRequest, { params }: Params) {
   const { chatId } = await params;
   const chat = await prisma.chat.findUnique({
     where: { id: chatId },
-    include: { participants: { select: { userId: true, leftAt: true } } },
+    include: { participants: { select: accessParticipantSelect } },
   });
   if (!chat) return apiNotFound();
 
   const allowed = await canAccessChat(session.user, chat);
-  if (!allowed) return apiForbidden();
+  if (!allowed || !canArchiveChat(session.user, chat)) return apiForbidden();
 
   const body = await request.json().catch(() => ({})) as { archived?: boolean };
   if (typeof body.archived !== "boolean") {
@@ -48,5 +49,13 @@ export async function PATCH(request: NextRequest, { params }: Params) {
     where: { id: chatId },
     data: { archivedAt: body.archived ? new Date() : null },
   });
+
+  await logAudit(
+    session.user.id,
+    body.archived ? "CHAT_ARCHIVED" : "CHAT_UNARCHIVED",
+    "Chat",
+    chatId,
+  );
+
   return apiResponse(updated);
 }

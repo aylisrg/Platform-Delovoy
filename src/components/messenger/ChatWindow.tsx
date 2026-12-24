@@ -2,52 +2,30 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { MessageBubble } from "@/components/messenger/MessageBubble";
-import { MessageComposer } from "@/components/messenger/MessageComposer";
+import { MessageComposer, type LocalMessage } from "@/components/messenger/MessageComposer";
 import { TypingIndicator } from "@/components/messenger/TypingIndicator";
 import { useChatStream, type StreamEvent } from "@/components/messenger/useChatStream";
-
-type ChatMessageEvent = {
-  id: string;
-  body: string;
-  senderUserId: string;
-  senderName: string | null;
-  createdAt: string;
-  editedAt: string | null;
-  deletedAt: string | null;
-  clientId: string | null;
-};
+import {
+  deleteMessage,
+  errorText,
+  fetchChat,
+  fetchMessages,
+  getChatTitle,
+  postRead,
+} from "@/lib/webapp/messenger-api";
 
 type Props = {
   chatId: string;
   currentUserId: string;
   currentUserName: string | null;
-  isAdmin?: boolean;
+  /** Входящие в этом чате прочитаны — списку пора снять счётчик. */
+  onRead?: (chatId: string) => void;
   onBack?: () => void;
   onOpenParticipants?: () => void;
 };
 
 type TypingUser = { userId: string; userName: string | null; expiresAt: number };
 
-type MessagesApiResponse =
-  | {
-      success: true;
-      data: { messages: ChatMessageEvent[]; nextCursor: string | null };
-    }
-  | { success: false; error: { code: string; message: string } };
-
-type ChatApiResponse =
-  | {
-      success: true;
-      data: {
-        id: string;
-        kind: "SUPPORT" | "DIRECT" | "GROUP" | "TOPIC_BOOKINGS" | "TOPIC_CONTRACTS";
-        title: string | null;
-        participants: Array<{ userId: string; name: string | null }>;
-      };
-    }
-  | { success: false; error: { code: string; message: string } };
-
-const PAGE_SIZE = 50;
 const TYPING_TTL_MS = 5000;
 const NEAR_BOTTOM_PX = 100;
 const MONTHS_RU = [
@@ -64,6 +42,19 @@ const MONTHS_RU = [
   "ноября",
   "декабря",
 ];
+
+/** Добавляет сообщения, заменяя уже показанные (в том числе свои неподтверждённые). */
+function mergeMessages(prev: LocalMessage[], incoming: LocalMessage[]): LocalMessage[] {
+  const next = [...prev];
+  for (const msg of incoming) {
+    const idx = next.findIndex(
+      (m) => m.id === msg.id || (msg.clientId !== null && m.clientId === msg.clientId),
+    );
+    if (idx === -1) next.push(msg);
+    else next[idx] = msg;
+  }
+  return next.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+}
 
 function dayKey(iso: string): string {
   const d = new Date(iso);
@@ -136,12 +127,14 @@ function GroupIcon(): ReactNode {
   );
 }
 
+/** Состояние живёт в пределах одного чата: родитель обязан передать key={chatId}. */
 export function ChatWindow(props: Props): ReactNode {
-  const { chatId, currentUserId, currentUserName, isAdmin, onBack, onOpenParticipants } = props;
+  const { chatId, currentUserId, currentUserName, onRead, onBack, onOpenParticipants } = props;
 
-  const [messages, setMessages] = useState<ChatMessageEvent[]>([]);
-  const [hasMore, setHasMore] = useState<boolean>(false);
+  const [messages, setMessages] = useState<LocalMessage[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
   const [typingUsers, setTypingUsers] = useState<TypingUser[]>([]);
   const [editingMessage, setEditingMessage] = useState<{ id: string; body: string } | null>(null);
@@ -154,130 +147,100 @@ export function ChatWindow(props: Props): ReactNode {
   const wasNearBottomRef = useRef<boolean>(true);
   const loadingOlderRef = useRef<boolean>(false);
   const prevScrollHeightRef = useRef<number>(0);
+  const lastMarkedRef = useRef<string | null>(null);
+  const loadedRef = useRef<boolean>(false);
+  const scrolledRef = useRef<boolean>(false);
+  const messagesRef = useRef<LocalMessage[]>(messages);
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
 
-  const markRead = useCallback(
-    async (lastMessageId: string): Promise<void> => {
+  // Последние сообщения: первая загрузка и дочитывание после обрыва потока.
+  const loadLatest = useCallback(
+    async (isStale: () => boolean = () => false): Promise<void> => {
       try {
-        await fetch(`/api/messenger/chats/${chatId}/read`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          credentials: "include",
-          body: JSON.stringify({ upToMessageId: lastMessageId }),
-        });
-      } catch {
-        // ignore read errors
+        const page = await fetchMessages(chatId);
+        if (isStale()) return;
+        const first = !loadedRef.current;
+        loadedRef.current = true;
+        // За время обрыва могло прийти больше страницы: старый хвост с дырой
+        // посередине не склеиваем, его дочитает прокрутка вверх.
+        const known = new Set(messagesRef.current.map((m) => m.id));
+        const gap =
+          !first && page.nextCursor !== null && !page.messages.some((m) => known.has(m.id));
+        setMessages((prev) =>
+          mergeMessages(gap ? prev.filter((m) => m.pending) : prev, page.messages),
+        );
+        if (first || gap) setCursor(page.nextCursor);
+        setLoadError(null);
+      } catch (err) {
+        if (!isStale()) setLoadError(errorText(err));
+      } finally {
+        if (!isStale()) setLoading(false);
       }
     },
     [chatId],
   );
 
-  // Initial load of chat metadata + messages
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
-    setMessages([]);
-    setCursor(null);
-    setHasMore(false);
-    setEditingMessage(null);
-    setTypingUsers([]);
-
-    const loadChatInfo = async (): Promise<void> => {
-      try {
-        const res = await fetch(`/api/messenger/chats/${chatId}`, {
-          credentials: "include",
-        });
-        const json = (await res.json()) as ChatApiResponse;
-        if (!cancelled && json.success) {
-          const c = json.data;
-          let title: string;
-          if (c.kind === "SUPPORT") title = "Поддержка";
-          else if (c.kind === "TOPIC_BOOKINGS") title = "Бронирования";
-          else if (c.kind === "TOPIC_CONTRACTS") title = "Договоры";
-          else if (c.kind === "DIRECT") {
-            const other = c.participants.find((p) => p.userId !== currentUserId);
-            title = other?.name ?? c.title ?? "Личный чат";
-          } else {
-            title = c.title ?? "Группа";
-          }
-          setChatTitle(title);
-        }
-      } catch {
-        // keep default title
-      }
-    };
-
-    const loadMessages = async (): Promise<void> => {
-      try {
-        const res = await fetch(
-          `/api/messenger/chats/${chatId}/messages?limit=${PAGE_SIZE}`,
-          { credentials: "include" },
-        );
-        const json = (await res.json()) as MessagesApiResponse;
-        if (cancelled) return;
-        if (json.success) {
-          setMessages(json.data.messages);
-          setCursor(json.data.nextCursor);
-          setHasMore(json.data.nextCursor !== null);
-          if (json.data.messages.length > 0) {
-            const last = json.data.messages[json.data.messages.length - 1]!;
-            setReadUpTo(last.id);
-            void markRead(last.id);
-          }
-        }
-        setLoading(false);
-        wasNearBottomRef.current = true;
-        requestAnimationFrame(() => {
-          if (bottomRef.current) {
-            bottomRef.current.scrollIntoView({ block: "end" });
-          }
-        });
-      } catch {
-        if (!cancelled) setLoading(false);
-      }
-    };
-
-    void loadChatInfo();
-    void loadMessages();
-
+    void loadLatest(() => cancelled);
+    fetchChat(chatId)
+      .then((chat) => {
+        if (!cancelled) setChatTitle(getChatTitle(chat, currentUserId));
+      })
+      .catch(() => {
+        // останется заголовок по умолчанию, об ошибке скажет лента сообщений
+      });
     return () => {
       cancelled = true;
     };
-  }, [chatId, currentUserId, markRead]);
+  }, [chatId, currentUserId, loadLatest]);
+
+  // Отмечаем прочитанным только то, что человек видит: вкладка могла быть в фоне.
+  const lastIncomingId = messages.findLast((m) => m.senderUserId !== currentUserId)?.id ?? null;
+  const onReadRef = useRef(onRead);
+  useEffect(() => {
+    onReadRef.current = onRead;
+  });
+  useEffect(() => {
+    if (lastIncomingId === null) return;
+    const markRead = (): void => {
+      if (document.visibilityState !== "visible" || lastMarkedRef.current === lastIncomingId) return;
+      lastMarkedRef.current = lastIncomingId;
+      postRead(chatId, lastIncomingId)
+        .then(() => onReadRef.current?.(chatId))
+        .catch(() => {
+          lastMarkedRef.current = null; // повторим при следующем показе вкладки
+        });
+    };
+    markRead();
+    document.addEventListener("visibilitychange", markRead);
+    return () => document.removeEventListener("visibilitychange", markRead);
+  }, [chatId, lastIncomingId]);
 
   // Load older messages
   const loadOlder = useCallback(async (): Promise<void> => {
-    if (loadingOlderRef.current || !hasMore || cursor === null) return;
+    if (loadingOlderRef.current || cursor === null) return;
     loadingOlderRef.current = true;
     const container = scrollRef.current;
     prevScrollHeightRef.current = container ? container.scrollHeight : 0;
     try {
-      const res = await fetch(
-        `/api/messenger/chats/${chatId}/messages?limit=${PAGE_SIZE}&cursor=${encodeURIComponent(cursor)}`,
-        { credentials: "include" },
-      );
-      const json = (await res.json()) as MessagesApiResponse;
-      if (json.success) {
-        setMessages((prev) => {
-          const ids = new Set(prev.map((m) => m.id));
-          const older = json.data.messages.filter((m) => !ids.has(m.id));
-          return [...older, ...prev];
-        });
-        setCursor(json.data.nextCursor);
-        setHasMore(json.data.nextCursor !== null);
-        requestAnimationFrame(() => {
-          if (container) {
-            const diff = container.scrollHeight - prevScrollHeightRef.current;
-            container.scrollTop = container.scrollTop + diff;
-          }
-          loadingOlderRef.current = false;
-        });
-      } else {
+      const page = await fetchMessages(chatId, cursor);
+      setMessages((prev) => mergeMessages(prev, page.messages));
+      setCursor(page.nextCursor);
+      requestAnimationFrame(() => {
+        if (container) {
+          const diff = container.scrollHeight - prevScrollHeightRef.current;
+          container.scrollTop = container.scrollTop + diff;
+        }
         loadingOlderRef.current = false;
-      }
-    } catch {
+      });
+    } catch (err) {
+      setActionError(errorText(err));
       loadingOlderRef.current = false;
     }
-  }, [chatId, cursor, hasMore]);
+  }, [chatId, cursor]);
 
   // IntersectionObserver on top sentinel for infinite scroll up
   useEffect(() => {
@@ -309,10 +272,14 @@ export function ChatWindow(props: Props): ReactNode {
 
   // Auto-scroll on new messages
   useEffect(() => {
-    if (!wasNearBottomRef.current) return;
-    if (bottomRef.current) {
-      bottomRef.current.scrollIntoView({ behavior: "smooth", block: "end" });
-    }
+    if (!wasNearBottomRef.current || messages.length === 0) return;
+    // При открытии прыгаем сразу: плавная прокрутка задела бы верх ленты и
+    // запустила подгрузку старых сообщений.
+    bottomRef.current?.scrollIntoView({
+      behavior: scrolledRef.current ? "smooth" : "auto",
+      block: "end",
+    });
+    scrolledRef.current = true;
   }, [messages]);
 
   // Prune expired typing users
@@ -333,19 +300,8 @@ export function ChatWindow(props: Props): ReactNode {
 
       if (event.type === "message.created") {
         const incoming = event.message;
-        setMessages((prev) => {
-          // Dedup by id or clientId
-          const idx = prev.findIndex(
-            (m) =>
-              m.id === incoming.id ||
-              (incoming.clientId !== null && m.clientId === incoming.clientId),
-          );
-          if (idx === -1) return [...prev, incoming];
-          return prev.map((m, i) => (i === idx ? incoming : m));
-        });
+        setMessages((prev) => mergeMessages(prev, [incoming]));
         setTypingUsers((prev) => prev.filter((u) => u.userId !== incoming.senderUserId));
-        setReadUpTo(incoming.id);
-        void markRead(incoming.id);
         return;
       }
 
@@ -388,43 +344,36 @@ export function ChatWindow(props: Props): ReactNode {
         return;
       }
     },
-    [chatId, currentUserId, markRead],
+    [chatId, currentUserId],
   );
 
-  useChatStream({ chatIds: [chatId], isAdmin, onEvent: handleEvent });
+  useChatStream({
+    chatIds: [chatId],
+    onEvent: handleEvent,
+    onReconnect: () => void loadLatest(),
+  });
 
-  const handleMessageSent = useCallback(
-    (msg: ChatMessageEvent): void => {
-      setMessages((prev) => {
-        const idx = prev.findIndex(
-          (m) =>
-            m.id === msg.id ||
-            (msg.clientId !== null && m.clientId === msg.clientId),
-        );
-        if (idx === -1) return [...prev, msg];
-        return prev.map((m, i) => (i === idx ? msg : m));
-      });
-      wasNearBottomRef.current = true;
-    },
-    [],
-  );
+  const handleMessageSent = useCallback((msg: LocalMessage): void => {
+    setMessages((prev) => mergeMessages(prev, [msg]));
+    wasNearBottomRef.current = true;
+  }, []);
+
+  const handleMessageRejected = useCallback((clientId: string): void => {
+    setMessages((prev) => prev.filter((m) => !(m.pending && m.clientId === clientId)));
+  }, []);
 
   const handleDeleteMessage = useCallback(
     async (messageId: string): Promise<void> => {
+      setActionError(null);
       try {
-        const res = await fetch(
-          `/api/messenger/chats/${chatId}/messages/${messageId}`,
-          { method: "DELETE", credentials: "include" },
+        await deleteMessage(chatId, messageId);
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === messageId ? { ...m, deletedAt: new Date().toISOString() } : m,
+          ),
         );
-        if (res.ok) {
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === messageId ? { ...m, deletedAt: new Date().toISOString() } : m,
-            ),
-          );
-        }
-      } catch {
-        // ignore
+      } catch (err) {
+        setActionError(errorText(err));
       }
     },
     [chatId],
@@ -432,6 +381,7 @@ export function ChatWindow(props: Props): ReactNode {
 
   const groupedRendering = useMemo(() => {
     const items: ReactNode[] = [];
+    const readIdx = readUpTo === null ? -1 : messages.findIndex((m) => m.id === readUpTo);
     let lastDayKey: string | null = null;
     for (let i = 0; i < messages.length; i++) {
       const msg = messages[i]!;
@@ -443,21 +393,21 @@ export function ChatWindow(props: Props): ReactNode {
       const isMine = msg.senderUserId === currentUserId;
       const prev = i > 0 ? messages[i - 1]! : null;
       const showAvatar = !isMine && (prev === null || prev.senderUserId !== msg.senderUserId);
-      const readByAll = readUpTo !== null && msg.id <= readUpTo;
+      const canChange = isMine && !msg.pending;
       items.push(
         <MessageBubble
           key={msg.id}
           message={msg}
           isMine={isMine}
           showAvatar={showAvatar}
-          readByAll={readByAll}
-          deliveredToAll
+          read={msg.readByCount > 0 || i <= readIdx}
+          delivered={!msg.pending}
           onEdit={
-            isMine
+            canChange
               ? () => setEditingMessage({ id: msg.id, body: msg.body })
               : undefined
           }
-          onDelete={isMine ? () => void handleDeleteMessage(msg.id) : undefined}
+          onDelete={canChange ? () => void handleDeleteMessage(msg.id) : undefined}
         />,
       );
     }
@@ -510,6 +460,14 @@ export function ChatWindow(props: Props): ReactNode {
         ) : (
           <div className="flex flex-col gap-1">{groupedRendering}</div>
         )}
+        {loadError && (
+          <div role="alert" className="px-4 py-4 text-center text-sm text-red-600">
+            {loadError}{" "}
+            <button type="button" className="underline" onClick={() => void loadLatest()}>
+              Повторить
+            </button>
+          </div>
+        )}
         <TypingIndicator
           typingUsers={typingUsers.map((u) => ({
             userId: u.userId,
@@ -519,9 +477,16 @@ export function ChatWindow(props: Props): ReactNode {
         <div ref={bottomRef} />
       </div>
 
+      {actionError && (
+        <div role="alert" className="bg-red-500/10 px-3 py-1 text-xs text-red-600">
+          {actionError}
+        </div>
+      )}
       <MessageComposer
         chatId={chatId}
+        currentUserId={currentUserId}
         onMessageSent={handleMessageSent}
+        onMessageRejected={handleMessageRejected}
         editingMessage={editingMessage}
         onCancelEdit={() => setEditingMessage(null)}
       />
