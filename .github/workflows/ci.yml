@@ -1,48 +1,56 @@
 name: CI — Lint, Test, Build
 
+# Только PR. Образ для прода собирает deploy.yml на пуше в main — один раз.
+#
+# Черновик не тратит минуты: ни одна проверка не идёт, пока PR не переведён в
+# «Ready for review». Тогда запускается один полный прогон, а каждый следующий
+# пуш отменяет предыдущий. См. ADR 2026-12-24-actions-minutes.
 on:
   pull_request:
     branches: [main]
-    # No paths-ignore on PRs — required checks must always report
-    # so branch protection doesn't block docs-only or release PRs
-  push:
-    branches: [main]
-    paths-ignore:
-      - "**.md"
-      - "docs/**"
-      - ".github/ISSUE_TEMPLATE/**"
+    # paths-ignore здесь нельзя: обязательные проверки не отчитались бы, и
+    # PR только с документацией навсегда завис бы в ожидании.
+    types: [opened, synchronize, reopened, ready_for_review]
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  NODE_VERSION: "22"
-  REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository_owner }}/platform-delovoy
-
 permissions:
   contents: read
 
 jobs:
-  # Gate jobs (lint/test/typecheck/e2e/migrations-drift) run on PRs only.
-  # Branch protection requires them before merge — re-running on the merge commit
-  # is redundant and costs ~5-8 min per release. Main push runs only `build`.
+  # Имена обязательных проверок (Lint, Test, TypeScript Check, Build Docker
+  # Image) заданы в branch protection. Пропущенный по `if` job GitHub засчитывает
+  # как успешный, поэтому в черновике у job-ов другое имя: обязательный контекст
+  # остаётся «ожидается», и PR нельзя смержить без настоящего прогона. В списке
+  # проверок черновика видно само выражение: имя пропущенного job GitHub не
+  # вычисляет. Это нормально.
   lint:
-    name: Lint
+    name: ${{ github.event.pull_request.draft && 'Lint (черновик)' || 'Lint' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    if: github.event_name == 'pull_request'
+    if: ${{ !github.event.pull_request.draft }}
+    outputs:
+      code: ${{ steps.scope.outputs.code }}
+      migrations: ${{ steps.scope.outputs.migrations }}
     steps:
+      # Глубина 2: merge-коммит PR и оба его родителя, чтобы получить список
+      # изменённых файлов без обращения к API.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - name: Определить объём проверок
+        id: scope
+        run: git -c core.quotepath=off diff --no-renames --name-only HEAD^1 HEAD | bash scripts/ci-scope.sh | tee -a "$GITHUB_OUTPUT"
       - uses: ./.github/actions/setup-node
       - run: npm run lint
 
   test:
-    name: Test
+    name: ${{ github.event.pull_request.draft && 'Test (черновик)' || 'Test' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    if: github.event_name == 'pull_request'
+    if: ${{ !github.event.pull_request.draft }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-node
@@ -57,10 +65,10 @@ jobs:
         run: bash scripts/__tests__/nginx-5xx-summary.test.sh
 
   typecheck:
-    name: TypeScript Check
+    name: ${{ github.event.pull_request.draft && 'TypeScript Check (черновик)' || 'TypeScript Check' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    if: github.event_name == 'pull_request'
+    if: ${{ !github.event.pull_request.draft }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-node
@@ -72,11 +80,13 @@ jobs:
   # Миграции == schema.prisma (issue #590). Прогоняет всю историю
   # prisma/migrations на пустой shadow-БД и сравнивает со схемой. Любое
   # расхождение (таблица через db push без migration.sql и т.п.) роняет job.
+  # Идёт, только если PR трогает prisma/, зависимости или сам CI.
   migrations-drift:
     name: Prisma migrations match schema
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    if: github.event_name == 'pull_request'
+    needs: lint
+    if: needs.lint.outputs.migrations != 'false'
     services:
       postgres:
         image: postgres:16-alpine
@@ -113,12 +123,15 @@ jobs:
   # Критические флоу против живого стека (issue #572): роутинг, RSC-границы,
   # реальные Prisma-запросы и битые клиентские бандлы не проверяет ни один
   # другой job — unit-тесты мокают DB/Redis, build только компилирует.
+  # Самый долгий job: стартует после быстрых проверок, чтобы не жечь минуты на
+  # коде, который и так не пройдёт.
   e2e:
     name: E2E (Playwright)
     # Match the Playwright noble image; do not follow ubuntu-latest OS upgrades.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    if: github.event_name == 'pull_request'
+    needs: [lint, test, typecheck]
+    if: needs.lint.outputs.code != 'false'
     services:
       postgres:
         image: postgres:16-alpine
@@ -207,76 +220,31 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # Проверяет, что прод-образ собирается; никуда не публикуется.
+  # PR без кода всё равно отчитывается (имя обязательное), но без сборки.
   build:
-    name: Build Docker Image
+    name: ${{ github.event.pull_request.draft && 'Build Docker Image (черновик)' || 'Build Docker Image' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: [lint, test, typecheck]
-    # Run when upstream gates pass (PR) OR when they were skipped (main push).
-    # `!failure() && !cancelled()` treats "skipped" as satisfied.
-    if: ${{ !failure() && !cancelled() }}
-    permissions:
-      contents: read
-      packages: write
     steps:
+      - name: Сборка не нужна — в PR нет кода
+        if: needs.lint.outputs.code == 'false'
+        run: echo "Изменены только документы — образ не меняется."
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.lint.outputs.code != 'false'
 
       - name: Set up Docker Buildx
+        if: needs.lint.outputs.code != 'false'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Log in to GHCR
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      # On main push: build once and push sha-tagged image.
-      # Staging and production jobs retag this image — no rebuilds needed.
-      - name: Build and push sha image (main)
-        id: build_push_main
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-        continue-on-error: true
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          push: true
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-          build-args: |
-            GIT_SHA=${{ github.sha }}
-            BUILD_TIME=${{ github.event.head_commit.timestamp }}
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
-
-      # GHCR intermittently returns a transient secondary rate limit or a
-      # broken push/pull stream (see issue #689: 4 ci-failure incidents in 7
-      # days, all self-healing on the next merge). One retry after a short
-      # backoff clears it without needing a manual re-run.
-      - name: Wait before push retry
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && steps.build_push_main.outcome == 'failure'
-        run: sleep 30
-
-      - name: Build and push sha image (main) — retry on transient GHCR error
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && steps.build_push_main.outcome == 'failure'
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          push: true
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-          build-args: |
-            GIT_SHA=${{ github.sha }}
-            BUILD_TIME=${{ github.event.head_commit.timestamp }}
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
-
-      # On PRs: build locally only — no push needed, just validate the image builds.
-      - name: Build image locally (PR)
-        if: github.event_name == 'pull_request'
+      # Без type=gha: выгрузка кэша стоила 60–350 с на сборку, а попадания
+      # экономили не больше 75 с.
+      - name: Build image (без публикации)
+        if: needs.lint.outputs.code != 'false'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           push: false
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
           tags: platform-delovoy:ci-${{ github.sha }}

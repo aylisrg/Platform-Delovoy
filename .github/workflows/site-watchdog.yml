@@ -2,8 +2,10 @@ name: Site Watchdog
 
 # Внешний надзор за доступностью delovoy-park.ru + авто-восстановление.
 #
-# Каждые ~5 минут проверяет сайт с раннера GitHub (внешняя точка обзора —
-# внутренний поллер бесполезен, когда лежит сам сервер). При недоступности:
+# Проверяет сайт с раннера GitHub (внешняя точка обзора — внутренний поллер
+# бесполезен, когда лежит сам сервер). Расписание — раз в 30 минут, но GitHub
+# исполняет cron «по возможности», на деле раз в несколько часов. Поминутный
+# надзор даёт scripts/local-watchdog.sh на VPS. При недоступности:
 #   1. SSH на VPS → scripts/watchdog-remediate.sh (диагностика + ступенчатое
 #      восстановление: зомби-контейнеры → nginx → restart app → compose up)
 #   2. Telegram-алерт с диагностикой
@@ -16,7 +18,8 @@ name: Site Watchdog
 
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    # Не в :00/:30 — в эти минуты GitHub чаще всего пропускает cron.
+    - cron: "11,41 * * * *"
   workflow_dispatch:
     inputs:
       mode:
@@ -40,17 +43,17 @@ env:
   SITE_URL: "https://delovoy-park.ru"
 
 jobs:
+  # Все проверки живого сайта — в одном job: каждый отдельный job стоит минимум
+  # одну оплачиваемую минуту, а работы здесь на секунды. Отдельно только
+  # remediate — он нужен, когда сайт лежит.
   probe:
     name: External health probe
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     outputs:
       healthy: ${{ steps.check.outputs.healthy }}
-      slow: ${{ steps.check.outputs.slow }}
       detail: ${{ steps.check.outputs.detail }}
       mode: ${{ steps.mode.outputs.mode }}
-      notif_ok: ${{ steps.notif.outputs.notif_ok }}
-      notif_code: ${{ steps.notif.outputs.notif_code }}
     steps:
       - name: Resolve mode
         id: mode
@@ -134,24 +137,18 @@ jobs:
             echo "notif_ok=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # Сайт жив, но главная отвечает дольше порога — предупреждение без
-  # ремедиации (рестарт здорового приложения сам создаёт даунтайм).
-  notify-slow:
-    name: Degradation alert
-    runs-on: ubuntu-latest
-    timeout-minutes: 3
-    needs: probe
-    if: >
-      needs.probe.outputs.healthy == 'true'
-      && needs.probe.outputs.slow == 'true'
-      && needs.probe.outputs.mode != 'force-remediate'
-    steps:
-      - name: Telegram warning
+      # Сайт жив, но главная отвечает дольше порога — предупреждение без
+      # ремедиации (рестарт здорового приложения сам создаёт даунтайм).
+      - name: Degradation alert
+        if: >
+          steps.check.outputs.healthy == 'true'
+          && steps.check.outputs.slow == 'true'
+          && steps.mode.outputs.mode != 'force-remediate'
         continue-on-error: true
         env:
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID }}
-          PROBE_DETAIL: ${{ needs.probe.outputs.detail }}
+          PROBE_DETAIL: ${{ steps.check.outputs.detail }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           if [ -z "$BOT_TOKEN" ] || [ -z "$CHAT_ID" ]; then
@@ -170,25 +167,19 @@ jobs:
             --data-urlencode "text=${TEXT}" \
             -o /dev/null || true
 
-  # Сайт жив, но пайплайн уведомлений сломан (503 от notifications/health).
-  # Ремедиация не нужна — нужен алерт (в канал, который ещё работает: раннер
-  # GitHub вне РФ шлёт в Telegram напрямую).
-  notify-notifications-down:
-    name: Notifications pipeline alert
-    runs-on: ubuntu-latest
-    timeout-minutes: 4
-    needs: probe
-    if: >
-      needs.probe.outputs.healthy == 'true'
-      && needs.probe.outputs.notif_ok == 'false'
-      && needs.probe.outputs.mode != 'force-remediate'
-    steps:
-      - name: Telegram alert
+      # Сайт жив, но пайплайн уведомлений сломан (503 от notifications/health).
+      # Ремедиация не нужна — нужен алерт (в канал, который ещё работает: раннер
+      # GitHub вне РФ шлёт в Telegram напрямую).
+      - name: Notifications pipeline alert
+        if: >
+          steps.check.outputs.healthy == 'true'
+          && steps.notif.outputs.notif_ok == 'false'
+          && steps.mode.outputs.mode != 'force-remediate'
         continue-on-error: true
         env:
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID }}
-          NOTIF_CODE: ${{ needs.probe.outputs.notif_code }}
+          NOTIF_CODE: ${{ steps.notif.outputs.notif_code }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           if [ -z "$BOT_TOKEN" ] || [ -z "$CHAT_ID" ]; then
@@ -206,20 +197,14 @@ jobs:
             --data-urlencode "text=${TEXT}" \
             -o /dev/null || true
 
-  # «Снаружи зелено, а у пользователей ошибки»: пробы GitHub-раннеров живут
-  # вне РФ и не видят RU-mobile проблемы. Спайк client-beacon событий при
-  # зелёных внешних пробах — сигнал сетевой деградации на стороне клиентов.
-  beacon-divergence:
-    name: Client-beacon divergence check
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    needs: probe
-    if: >
-      needs.probe.outputs.healthy == 'true'
-      && needs.probe.outputs.mode != 'force-remediate'
-    steps:
+      # «Снаружи зелено, а у пользователей ошибки»: пробы GitHub-раннеров живут
+      # вне РФ и не видят RU-mobile проблемы. Спайк client-beacon событий при
+      # зелёных внешних пробах — сигнал сетевой деградации на стороне клиентов.
       - name: Count recent client-beacon events (SSH → psql)
         id: count
+        if: >
+          steps.check.outputs.healthy == 'true'
+          && steps.mode.outputs.mode != 'force-remediate'
         continue-on-error: true
         uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
@@ -233,7 +218,8 @@ jobs:
               'SELECT count(*) FROM "SystemEvent" WHERE source = $$client-beacon$$ AND "createdAt" > now() - make_interval(mins => 30);' \
               2>/dev/null || echo "psql-failed"
 
-      - name: Alert on spike
+      - name: Alert on client-beacon spike
+        if: steps.count.outcome == 'success'
         continue-on-error: true
         env:
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}

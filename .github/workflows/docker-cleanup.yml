@@ -18,6 +18,8 @@ permissions:
 
 jobs:
   cleanup:
+    # Отменённый pending-ран деплой-трейна образов на сервер не привозил.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'cancelled'
     runs-on: ubuntu-latest
     steps:
       - name: Clean Docker on VPS

@@ -1,27 +1,23 @@
 name: Deploy to Production
 
 on:
-  # Auto-deploy: triggers when CI passes on main. Runs immediately — no wait timer.
-  # If you need a cooldown in the future, configure it per-environment in
-  # GitHub Settings → Environments → production → Wait timer.
-  workflow_run:
-    workflows: ["CI \u2014 Lint, Test, Build"]
-    types: [completed]
-    branches: [main]
-
-  # Fallback trigger: if workflow_run doesn't fire (release-please rewrites
-  # main HEAD, paths-ignore on CI, race with concurrency group, etc.), the
-  # plain push trigger guarantees we still deploy. The build-and-push job's
-  # "retag from sha image" step finds the CI-pushed image when present
-  # (~30s); the "Build and push (fallback)" step rebuilds from GHA cache
-  # otherwise (~3-5 min). Concurrency group on commit SHA prevents double
-  # deploys when both triggers fire.
+  # Единственный автоматический триггер. CI уже прошёл на PR (branch protection),
+  # поэтому здесь образ собирается один раз и сразу выкатывается. Раньше был ещё
+  # workflow_run от CI: образ собирали дважды, а прод выкатывали по два раза.
+  #
+  # Исключено то, чего нет в образе (.dockerignore) и что не меняет сервер.
+  # deploy.yml — исключение: он сам раскладывает секреты, compose и cron-ы.
+  # Тексты оферт (content/legal/*.md) попадают в образ и выкатываются.
   push:
     branches: [main]
-    paths-ignore:
-      - "**.md"
-      - "docs/**"
-      - ".github/ISSUE_TEMPLATE/**"
+    paths:
+      - "**"
+      - "!*.md"
+      - "!docs/**"
+      - "!e2e/**"
+      - "!.claude/**"
+      - "!.github/**"
+      - ".github/workflows/deploy.yml"
 
   # Manual trigger for hotfixes, emergency re-deploys, or targeted rollouts.
   # Fast path retags an existing sha-<SHA> image from GHCR — no rebuild.
@@ -59,12 +55,7 @@ concurrency:
   # workflow_dispatch с ЯВНЫМ sha (hotfix, авто-откат error-budget) — отдельная
   # группа: он не должен стоять в очереди за трейном; dispatch без sha деплоит
   # HEAD и едет общим трейном.
-  # workflow_run от НЕуспешного CI (cancelled/failure: ci.yml отменяет старый
-  # main-CI при новом пуше) ничего не деплоит (гейт build-and-push), но раньше
-  # входил в трейн и вытеснял настоящий pending-ран (push-фолбэк) — так мерж
-  # 9072f51 не доехал до прода. Такие раны уходят в одноразовую группу
-  # noop-<run_id> и трейн не трогают.
-  group: ${{ (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'success') && format('deploy-noop-{0}', github.run_id) || format('deploy-production-{0}', (github.event_name == 'workflow_dispatch' && inputs.sha != '') && format('manual-{0}', github.run_id) || 'train') }}
+  group: ${{ format('deploy-production-{0}', (github.event_name == 'workflow_dispatch' && inputs.sha != '') && format('manual-{0}', github.run_id) || 'train') }}
   cancel-in-progress: false  # Never cancel a deploy in progress
 
 env:
@@ -78,14 +69,10 @@ jobs:
   # Guard трейна: resolve-to-HEAD + дедуп уже задеплоенного.
   #
   # Любой не-dispatch ран деплоит ТЕКУЩИЙ HEAD main, а не SHA своего события.
-  # Почему так: события приходят out-of-order (workflow_run старого коммита
-  # создаётся ПОЗЖЕ push-рана нового и вытесняет его из pending-слота — #525
-  # наблюдал обратный порядок триггеров), и ран, привязанный к SHA события,
-  # мог бы выкатить старьё или молча не выкатить ничего, если у новейшего
-  # коммита упал CI. Resolve-to-HEAD снимает оба случая: доехавший ран всегда
-  # выкатывает новейшее; это не слабее прежнего поведения — push-триггер и
-  # раньше деплоил, не дожидаясь CI (блокирующие smoke/health и авто-откат
-  # остаются последней линией).
+  # Почему так: при серии мержей GitHub оставляет один pending-ран, и какой
+  # именно — не гарантировано. Resolve-to-HEAD снимает вопрос: доехавший ран
+  # всегда выкатывает новейшее, а не SHA своего события. Последняя линия
+  # защиты — блокирующие smoke/health и авто-откат.
   #
   # Дедуп по последней подтверждённой записи GitHub Deployments: так схлопывается хвост pending
   # рана после того, как бегущий уже выкатил тот же HEAD. Сбой API — fail-open
@@ -120,7 +107,7 @@ jobs:
           HEAD_SHA=$(gh api "repos/${{ github.repository }}/git/ref/heads/main" --jq .object.sha || echo "")
           if [ -z "$HEAD_SHA" ]; then
             # API недоступен — fail-open: деплоим SHA события, как раньше.
-            HEAD_SHA="${{ github.event.workflow_run.head_sha || github.sha }}"
+            HEAD_SHA="${{ github.sha }}"
             echo "::warning::не смог прочитать HEAD main — деплою SHA события ${HEAD_SHA}"
           fi
           echo "sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
@@ -130,7 +117,7 @@ jobs:
           fi
           DEPLOYED=$(bash scripts/deploy-state.sh get current || echo "")
           # SHA не секрет: печатаем оба значения, чтобы skip/не-skip было видно в логе.
-          echo "HEAD main: ${HEAD_SHA}; deployed: ${DEPLOYED:-<не прочитан>}; event: ${{ github.event_name }} ${{ github.event.workflow_run.conclusion }}"
+          echo "HEAD main: ${HEAD_SHA}; deployed: ${DEPLOYED:-<не прочитан>}; event: ${{ github.event_name }}"
           # Skip только при точном совпадении полного SHA (40 hex). Пустое,
           # нечитаемое или устаревшее значение = деплоим (fail-open).
           if [[ "$DEPLOYED" =~ ^[0-9a-f]{40}$ ]] && [ "$DEPLOYED" = "$HEAD_SHA" ]; then
@@ -140,16 +127,10 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # Gate: only run when triggered by a successful CI run, manual dispatch,
-  # or a push to main (fallback when workflow_run doesn't fire).
   build-and-push:
     needs: guard
-    if: >
-      needs.guard.outputs.skip != 'true' && (
-        github.event_name == 'workflow_dispatch' ||
-        github.event_name == 'push' ||
-        github.event.workflow_run.conclusion == 'success' )
-    name: Tag Production Image
+    if: needs.guard.outputs.skip != 'true'
+    name: Build Production Image
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -167,8 +148,6 @@ jobs:
             echo "sha=${{ needs.guard.outputs.sha }}" >> "$GITHUB_OUTPUT"
           elif [ -n "${{ github.event.inputs.sha }}" ]; then
             echo "sha=${{ github.event.inputs.sha }}" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event_name }}" = "workflow_run" ]; then
-            echo "sha=${{ github.event.workflow_run.head_sha }}" >> "$GITHUB_OUTPUT"
           else
             echo "sha=${{ github.sha }}" >> "$GITHUB_OUTPUT"
           fi
@@ -191,36 +170,75 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      # Fast path: retag sha image already built by CI — no rebuild.
-      # Works for auto-deploy AND hotfix-dispatch (if the SHA was built by CI).
-      - name: Retag sha image as production
+      # Откат и повторная выкатка: образ этого SHA уже есть в GHCR, достаточно
+      # переставить теги. На обычном мерже образа ещё нет — собираем ниже.
+      - name: Retag existing sha image
         id: retag
-        continue-on-error: true
         run: |
+          IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}"
           TARGET_SHA="${{ steps.resolve.outputs.sha }}"
-          SHORT_SHA=$(echo "$TARGET_SHA" | cut -c1-7)
-          docker buildx imagetools create \
-            --tag ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest \
-            --tag ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${SHORT_SHA} \
-            --tag ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.version }} \
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${TARGET_SHA}
+          if ! docker buildx imagetools inspect "${IMAGE}:sha-${TARGET_SHA}" >/dev/null 2>&1; then
+            echo "Образа sha-${TARGET_SHA} нет в GHCR — собираем"
+            echo "done=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if docker buildx imagetools create \
+            --tag "${IMAGE}:latest" \
+            --tag "${IMAGE}:${TARGET_SHA:0:7}" \
+            --tag "${IMAGE}:${{ steps.version.outputs.version }}" \
+            "${IMAGE}:sha-${TARGET_SHA}"; then
+            echo "done=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "done=false" >> "$GITHUB_OUTPUT"
+          fi
 
-      # Slow path (fallback): full rebuild when sha image is missing from GHCR.
-      - name: Build and push (fallback)
-        if: steps.retag.outcome == 'failure'
+      - name: Image tags
+        id: tags
+        if: steps.retag.outputs.done != 'true'
+        run: |
+          IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}"
+          TARGET_SHA="${{ steps.resolve.outputs.sha }}"
+          {
+            echo "list<<EOF"
+            echo "${IMAGE}:latest"
+            echo "${IMAGE}:${TARGET_SHA:0:7}"
+            echo "${IMAGE}:${{ steps.version.outputs.version }}"
+            echo "${IMAGE}:sha-${TARGET_SHA}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      # Без type=gha: выгрузка кэша стоила 60–350 с на сборку, а попадания
+      # экономили не больше 75 с.
+      - name: Build and push
+        id: build_push
+        if: steps.retag.outputs.done != 'true'
+        continue-on-error: true
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           push: true
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
           build-args: |
             GIT_SHA=${{ steps.resolve.outputs.sha }}
-            BUILD_TIME=${{ github.event.workflow_run.head_commit.timestamp || github.event.head_commit.timestamp }}
-          tags: |
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.version }}
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ steps.resolve.outputs.sha }}
+            BUILD_TIME=${{ github.event.head_commit.timestamp }}
+          tags: ${{ steps.tags.outputs.list }}
+
+      # GHCR периодически отдаёт secondary rate limit или рвёт поток (issue
+      # #689). Слои уже в buildx этого раннера, поэтому повтор — это, как
+      # правило, только публикация. Второй сбой роняет деплой.
+      - name: Wait before retry
+        if: steps.build_push.outcome == 'failure'
+        run: sleep 30
+
+      - name: Build and push — retry
+        if: steps.build_push.outcome == 'failure'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: true
+          build-args: |
+            GIT_SHA=${{ steps.resolve.outputs.sha }}
+            BUILD_TIME=${{ github.event.head_commit.timestamp }}
+          tags: ${{ steps.tags.outputs.list }}
 
   deploy:
     name: Deploy to Timeweb VPS
