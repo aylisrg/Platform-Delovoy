@@ -1,19 +1,18 @@
 import { NextRequest } from "next/server";
-import { apiResponse, apiServerError, apiUnauthorized } from "@/lib/api-response";
+import { apiForbidden, apiResponse, apiServerError, apiUnauthorized } from "@/lib/api-response";
 import { auth } from "@/lib/auth";
-import { hasRole } from "@/lib/permissions";
 import { prisma } from "@/lib/db";
 
 /**
  * GET /api/notifications — get upcoming bookings that need reminders
- * Admin-only endpoint for monitoring notification state.
+ * Monitoring endpoint, SUPERADMIN only: в списке брони всех направлений
+ * с контактами клиентов.
  */
 export async function GET(request: NextRequest) {
   try {
     const session = await auth();
-    if (!session?.user || !hasRole(session.user, "MANAGER")) {
-      return apiUnauthorized();
-    }
+    if (!session?.user) return apiUnauthorized();
+    if (session.user.role !== "SUPERADMIN") return apiForbidden();
 
     const now = new Date();
     const oneHourLater = new Date(now.getTime() + 60 * 60 * 1000);
@@ -27,7 +26,20 @@ export async function GET(request: NextRequest) {
           lte: oneHourLater,
         },
       },
-      include: {
+      // Явный select: в строке брони лежат хеш токена управления и следы
+      // акцепта оферты (IP, User-Agent) — наружу они не нужны.
+      select: {
+        id: true,
+        moduleSlug: true,
+        resourceId: true,
+        userId: true,
+        date: true,
+        startTime: true,
+        endTime: true,
+        status: true,
+        clientName: true,
+        clientPhone: true,
+        createdAt: true,
         user: { select: { name: true, email: true } },
       },
       orderBy: { startTime: "asc" },

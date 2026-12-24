@@ -26,6 +26,16 @@ function bookingCancelled(park: string): BrowserTemplateFn {
   return (d) => ({ title: `${park}: бронь отменена`, body: bookingBody(d) });
 }
 
+const contractExpiring = (title: string): BrowserTemplateFn => (d) => ({
+  title,
+  body: `${d.tenantName}, офис ${d.officeNumber}${Number.isFinite(Number(d.daysLeft)) ? ` — через ${pluralDays(Number(d.daysLeft))}` : ""}`,
+});
+
+const rentalInquiry = (title: string): BrowserTemplateFn => (d) => ({
+  title,
+  body: `${d.name}, ${d.phone}${d.officeNumber ? ` — офис ${d.officeNumber}` : ""}`,
+});
+
 const templates: Record<string, Record<string, BrowserTemplateFn>> = {
   gazebos: {
     "booking.created": bookingCreated("Барбекю Парк"),
@@ -56,14 +66,16 @@ const templates: Record<string, Record<string, BrowserTemplateFn>> = {
     }),
   },
   rental: {
-    "contract.expiring": (d) => ({
-      title: "Договор аренды заканчивается",
-      body: `${d.tenantName}, офис ${d.officeNumber}${Number.isFinite(Number(d.daysLeft)) ? ` — через ${pluralDays(Number(d.daysLeft))}` : ""}`,
-    }),
-    "inquiry.created": (d) => ({
-      title: "Новая заявка на аренду офиса",
-      body: `${d.name}, ${d.phone}${d.officeNumber ? ` — офис ${d.officeNumber}` : ""}`,
-    }),
+    "contract.expiring": contractExpiring("Договор аренды заканчивается"),
+    "inquiry.created": rentalInquiry("Новая заявка на аренду офиса"),
+  },
+  nedelovoy: {
+    "contract.expiring": contractExpiring("НеДеловой: договор аренды заканчивается"),
+    "inquiry.created": rentalInquiry("НеДеловой: новая заявка на аренду офиса"),
+  },
+  // Заявка с сайта приходит со своим slug — это отдельный чат, а не раздел.
+  "rental-inquiry": {
+    "inquiry.created": rentalInquiry("Новая заявка на аренду офиса"),
   },
 };
 

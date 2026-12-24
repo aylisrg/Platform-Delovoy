@@ -74,3 +74,24 @@ describe("cafe_cat callback — экранирование меню (#534)", () 
     expect(text).not.toContain("<script>alert(1)</script>");
   });
 });
+
+describe("/cafe — клавиатура категорий", () => {
+  it("callback_data укладывается в 64 байта и открывает ту же категорию", async () => {
+    const item = { id: "i-1", name: "Лимонад", price: 200, category: "Охлаждённые напитки", isAvailable: true };
+    vi.mocked(fetch).mockResolvedValue(jsonResponse({ success: true, data: [item] }));
+    const { commands, callbacks } = collectHandlers();
+
+    const ctx = makeCtx();
+    await commands.get("cafe")!(ctx);
+    const [, opts] = (ctx.reply as ReturnType<typeof vi.fn>).mock.calls[0];
+    const data = opts.reply_markup.inline_keyboard
+      .flat()
+      .find((b: { text: string }) => b.text.includes("Охлаждённые")).callback_data as string;
+    expect(Buffer.byteLength(data)).toBeLessThanOrEqual(64);
+
+    const { pattern, handler } = callbacks.find((c) => c.pattern instanceof RegExp && c.pattern.test(data))!;
+    const opened = makeCtx({ match: data.match(pattern as RegExp) });
+    await handler(opened);
+    expect((opened.editMessageText as ReturnType<typeof vi.fn>).mock.calls[0][0]).toContain("Лимонад");
+  });
+});

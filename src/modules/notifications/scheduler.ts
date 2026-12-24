@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/db";
-import { formatTime } from "@/lib/format";
+import { formatTime, toISODate } from "@/lib/format";
 import { enqueueNotification } from "./queue";
 import { processTelephonyDailySummaries } from "@/modules/telephony/daily-summary-service";
 import { processTelephonyTelegramSummaries } from "@/modules/telephony/daily-summary-telegram";
@@ -7,8 +7,10 @@ import { runNotificationHousekeeping } from "./housekeeping";
 import { processMonthlyBusinessReports, processWeeklyBusinessReports } from "@/modules/analytics/business-reports";
 import { processWeeklyDigest } from "./weekly-digest";
 import { processBusinessOverviewAnnouncement } from "./business-overview-announcement";
-import { processStaffLaunchAnnouncement } from "./staff-launch-announcement";
 import { getSessionAlertMinutes } from "@/modules/ps-park/service";
+
+const REMINDER_WINDOW_MS = 60 * 60 * 1000;
+const CONTRACT_ALERT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 
 /**
  * Process all scheduled notifications.
@@ -28,10 +30,6 @@ export async function processScheduledNotifications(): Promise<void> {
     }),
     processBusinessOverviewAnnouncement().catch(() => {
       console.error("[Scheduler] Business overview announcement processing failed");
-    }),
-    processStaffLaunchAnnouncement().catch(() => {
-      // One-off staff announcement; claims make the next run safe.
-      console.error("[Scheduler] Staff launch announcement failed");
     }),
     processBookingReminders(),
     processEndingSoonReminders(),
@@ -144,11 +142,11 @@ async function processEndingSoonReminders(): Promise<void> {
 
 /**
  * Send reminders for confirmed bookings starting within the next hour.
- * Idempotent: checks NotificationLog to avoid duplicate sends.
+ * Idempotent: one claim per booking and start time.
  */
 async function processBookingReminders(): Promise<void> {
   const now = new Date();
-  const oneHourFromNow = new Date(now.getTime() + 60 * 60 * 1000);
+  const oneHourFromNow = new Date(now.getTime() + REMINDER_WINDOW_MS);
 
   try {
     const bookings = await prisma.booking.findMany({
@@ -165,12 +163,14 @@ async function processBookingReminders(): Promise<void> {
     });
 
     for (const booking of bookings) {
-      // Check if reminder already sent
+      // Напоминание об этом же времени могло уйти только в последний час;
+      // более раннее относится ко времени до переноса и не считается.
       const alreadySent = await prisma.notificationLog.findFirst({
         where: {
           entityId: booking.id,
           eventType: "booking.reminder",
           status: "SENT",
+          createdAt: { gte: new Date(booking.startTime.getTime() - REMINDER_WINDOW_MS) },
         },
       });
       if (alreadySent) continue;
@@ -188,6 +188,25 @@ async function processBookingReminders(): Promise<void> {
         endTime: formatTime(booking.endTime),
       };
 
+      // Маркер ставим до отправки и для любой брони: у клиента, отключившего
+      // напоминания или заблокировавшего бота, SENT-лога не будет, и канал смены
+      // получал бы тот же пост каждые 5 минут весь час.
+      const claim = await prisma.notificationLog.createMany({
+        data: {
+          id: `booking:reminder:${booking.id}:${booking.startTime.toISOString()}`,
+          channel: "TELEGRAM",
+          eventType: "booking.reminder",
+          moduleSlug: booking.moduleSlug,
+          entityId: booking.id,
+          recipient: booking.userId ? "scheduler" : "module-channel",
+          message: `Напоминание: ${data.resourceName}, ${data.date} ${data.startTime}–${data.endTime}`,
+          status: "SENT",
+          sentAt: now,
+        },
+        skipDuplicates: true,
+      });
+      if (!claim.count) continue;
+
       enqueueNotification({
         type: "booking.reminder",
         moduleSlug: booking.moduleSlug,
@@ -195,24 +214,6 @@ async function processBookingReminders(): Promise<void> {
         userId: booking.userId ?? undefined,
         data,
       });
-
-      // Guest bookings have no client delivery to write a SENT log, so mark
-      // the reminder here — otherwise the module Telegram channel would get a
-      // duplicate on every scheduler run within the hour window.
-      if (!booking.userId) {
-        await prisma.notificationLog.create({
-          data: {
-            channel: "TELEGRAM",
-            eventType: "booking.reminder",
-            moduleSlug: booking.moduleSlug,
-            entityId: booking.id,
-            recipient: "module-channel",
-            message: `Напоминание: ${data.resourceName}, ${data.date} ${data.startTime}–${data.endTime}`,
-            status: "SENT",
-            sentAt: new Date(),
-          },
-        });
-      }
     }
   } catch (err) {
     console.error("[Scheduler] Booking reminders failed:", err);
@@ -221,14 +222,13 @@ async function processBookingReminders(): Promise<void> {
 
 /**
  * Send alerts for contracts expiring within 30 days.
- * Идемпотентно: не больше одного раза на договор, с учётом и NotificationLog
- * (групповой чат), и OutgoingNotification (очередь dispatch).
+ * Идемпотентно: не больше одного раза на срок договора, с учётом и
+ * NotificationLog (групповой чат), и OutgoingNotification (очередь dispatch).
+ * Продлённый договор — новый срок, о нём предупреждаем заново.
  */
 async function processContractExpiryAlerts(): Promise<void> {
   const now = new Date();
-  const thirtyDaysFromNow = new Date(
-    now.getTime() + 30 * 24 * 60 * 60 * 1000
-  );
+  const thirtyDaysFromNow = new Date(now.getTime() + CONTRACT_ALERT_WINDOW_MS);
 
   try {
     const contracts = await prisma.rentalContract.findMany({
@@ -243,11 +243,15 @@ async function processContractExpiryAlerts(): Promise<void> {
     });
 
     for (const contract of contracts) {
+      // Алерт об этом сроке мог появиться только в последние 30 дней до него:
+      // более ранний относится к сроку до продления.
+      const alertWindowStart = { gte: new Date(contract.endDate.getTime() - CONTRACT_ALERT_WINDOW_MS) };
       const alreadySent = await prisma.notificationLog.findFirst({
         where: {
           entityId: contract.id,
           eventType: "contract.expiring",
           status: "SENT",
+          createdAt: alertWindowStart,
         },
       });
       if (alreadySent) continue;
@@ -263,10 +267,29 @@ async function processContractExpiryAlerts(): Promise<void> {
           entityId: contract.id,
           eventType: "contract.expiring",
           status: { in: ["PENDING", "DEFERRED", "SENT", "FAILED"] },
+          createdAt: alertWindowStart,
         },
         select: { id: true },
       });
       if (alreadyQueued) continue;
+
+      const moduleSlug = contract.parkSlug === "nedelovoy" ? "nedelovoy" : "rental";
+      // Получателей может не быть или чат мог не ответить — тогда ни одной из
+      // записей выше нет. Пробуем снова не чаще раза в день, а не каждые 5 минут.
+      const claim = await prisma.notificationLog.createMany({
+        data: {
+          id: `contract:expiring:${contract.id}:${toISODate(contract.endDate)}:${toISODate(now)}`,
+          channel: "TELEGRAM",
+          eventType: "contract.expiring",
+          moduleSlug,
+          entityId: contract.id,
+          recipient: "scheduler",
+          message: "contract expiring claim",
+          status: "PENDING",
+        },
+        skipDuplicates: true,
+      });
+      if (!claim.count) continue;
 
       const daysLeft = Math.ceil(
         (contract.endDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)
@@ -274,7 +297,7 @@ async function processContractExpiryAlerts(): Promise<void> {
 
       enqueueNotification({
         type: "contract.expiring",
-        moduleSlug: "rental",
+        moduleSlug,
         entityId: contract.id,
         data: {
           tenantName: contract.tenant.companyName,

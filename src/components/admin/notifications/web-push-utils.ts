@@ -115,6 +115,13 @@ export const defaultWebPushApi: WebPushApi = {
 };
 
 /**
+ * getRegistration() ищет по адресу страницы, а не скрипта: для "/sw.js" вне
+ * scope он всегда отвечал «нет», и включённые уведомления выглядели
+ * выключенными, а отписка ничего не делала.
+ */
+export const SW_SCOPE = "/admin";
+
+/**
  * Полный flow подписки: SW.register → permission → subscribe → POST.
  * Принимает API/registration/permissionFn инъекциями для тестов.
  */
@@ -134,9 +141,9 @@ export async function performSubscribe(deps: {
   }
 
   // Регистрация SW (idempotent — браузер вернёт существующую если уже).
-  // scope: "/admin" — принцип минимальных привилегий (ADR §Безопасность).
+  // SW_SCOPE — принцип минимальных привилегий (ADR §Безопасность).
   // SW не контролирует B2C-страницы.
-  const registration = await deps.serviceWorker.register("/sw.js", { scope: "/admin" });
+  const registration = await deps.serviceWorker.register("/sw.js", { scope: SW_SCOPE });
 
   // Получение VAPID ключа.
   const publicKey = await deps.api.getVapidPublicKey();
@@ -171,7 +178,7 @@ export async function performUnsubscribe(deps: {
   api: WebPushApi;
   serviceWorker: ServiceWorkerContainer;
 }): Promise<{ alreadyUnsubscribed: boolean }> {
-  const registration = await deps.serviceWorker.getRegistration("/sw.js");
+  const registration = await deps.serviceWorker.getRegistration(SW_SCOPE);
   if (!registration) return { alreadyUnsubscribed: true };
   const sub = await registration.pushManager.getSubscription();
   if (!sub) return { alreadyUnsubscribed: true };

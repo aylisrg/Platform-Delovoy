@@ -3,6 +3,7 @@ import { apiResponse, apiError, apiValidationError, apiServerError } from "@/lib
 import { verifyBotRequest } from "@/lib/bot-auth";
 import { prisma } from "@/lib/db";
 import { logAudit } from "@/lib/logger";
+import { slotRequestSchema } from "@/modules/booking/validation";
 import { createBooking, BookingError } from "@/modules/gazebos/service";
 import { createBooking as createPSBooking, PSBookingError } from "@/modules/ps-park/service";
 
@@ -31,12 +32,12 @@ export async function POST(request: NextRequest) {
       return apiError("UNAUTHORIZED", "Invalid bot token", 401);
     }
 
-    const body = await request.json();
-    const { telegramId, moduleSlug, resourceId, date, startTime, endTime, telegramUser } = body;
-
-    if (!telegramId || !moduleSlug || !resourceId || !date || !startTime || !endTime) {
-      return apiValidationError("Не все поля заполнены");
-    }
+    const body = await request.json().catch(() => null);
+    const slot = slotRequestSchema.safeParse(body);
+    if (!slot.success) return apiValidationError(slot.error.issues[0].message);
+    const bookingInput = slot.data;
+    const { telegramId, moduleSlug, telegramUser } = body;
+    if (!telegramId) return apiValidationError("Не указан пользователь Telegram");
 
     // Find or create user by telegramId
     let user = await prisma.user.findUnique({
@@ -57,8 +58,6 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    const bookingInput = { resourceId, date, startTime, endTime };
-
     let booking;
     let manageUrl: string | null = null;
     if (moduleSlug === "gazebos") {
@@ -69,16 +68,13 @@ export async function POST(request: NextRequest) {
     } else if (moduleSlug === "ps-park") {
       booking = await createPSBooking(user.id, bookingInput);
     } else {
-      return apiError("INVALID_MODULE", `Модуль ${moduleSlug} не поддерживает бронирование`);
+      return apiError("INVALID_MODULE", "Модуль не поддерживает бронирование");
     }
 
     await logAudit(user.id, "booking.create", "Booking", booking.id, {
       source: "telegram_bot",
       telegramId,
-      resourceId,
-      date,
-      startTime,
-      endTime,
+      ...bookingInput,
     });
 
     return apiResponse({ ...booking, manageUrl }, undefined, 201);

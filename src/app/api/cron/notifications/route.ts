@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { apiResponse, apiServerError } from "@/lib/api-response";
 import { processScheduledNotifications } from "@/modules/notifications/scheduler";
-import { log } from "@/lib/logger";
+import { log, logHeartbeat } from "@/lib/logger";
 import { verifyCronRequest } from "@/lib/cron-auth";
 
 
@@ -20,7 +20,7 @@ export async function GET(request: NextRequest) {
 
   try {
     await processScheduledNotifications();
-    void log.info("cron.notifications", "Scheduled notifications processed");
+    void logHeartbeat("cron.notifications", "Scheduled notifications processed");
     return apiResponse({ processed: true, processedAt: new Date().toISOString() });
   } catch (error) {
     console.error("[Cron] Notification processing error:", error);

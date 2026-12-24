@@ -1,5 +1,6 @@
 import type { Prisma, PrismaClient, Role } from "@prisma/client";
 import { prisma } from "@/lib/db";
+import { STRICT_ACCESS_MODULES } from "@/lib/permissions";
 import { MANAGED_EVENT_TYPES, defaultOnRoles } from "./catalog";
 import {
   AVITO_EVENT,
@@ -168,8 +169,14 @@ export async function resolveGroupChat(
     db.moduleNotificationRecipient.count({ where: { moduleSlug } }),
   ]);
   const chatEnabled = config.telegramAdminChatEnabled !== false;
+  // Общий админ-чат читают сотрудники без доступа к строгому разделу —
+  // подменять им собственный чат такого модуля нельзя.
   const needsGlobal =
-    staffAudience !== "personal" && chatEnabled && listRowCount === 0 && !config.telegramAdminChatId;
+    staffAudience !== "personal" &&
+    chatEnabled &&
+    listRowCount === 0 &&
+    !config.telegramAdminChatId &&
+    !STRICT_ACCESS_MODULES.has(moduleSlug);
   const decision = groupChatDecision({
     staffAudience,
     chatEnabled,

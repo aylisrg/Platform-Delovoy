@@ -44,12 +44,14 @@ vi.mock("../novofon-client", () => ({
 }));
 
 import { prisma } from "@/lib/db";
+import { log, logAudit } from "@/lib/logger";
 import { novofonStartCall, novofonCheckStatus } from "../novofon-client";
 import {
   getTelephonyConfig,
   getPublicPhone,
   initiateCall,
   handleWebhook,
+  initiateDirectCall,
   listCallsByBooking,
   listCalls,
   getRecordingUrl,
@@ -280,6 +282,30 @@ describe("initiateCall", () => {
   });
 });
 
+describe("initiateDirectCall", () => {
+  it.each([
+    ["успех", { success: true, call_id: "ext-1" }],
+    ["отказ", { success: false, error: "busy" }],
+  ])("номер арендатора не попадает ни в журнал событий, ни в аудит (%s)", async (_label, result) => {
+    vi.stubEnv("NOVOFON_DEFAULT_SIP_LINE", "sip-1");
+    mockPrisma.callLog.create.mockResolvedValue({ id: "calllog-1" });
+    mockPrisma.callLog.update.mockResolvedValue({ id: "calllog-1", status: "RINGING" });
+    mockNovofonStartCall.mockResolvedValue(result);
+
+    await initiateDirectCall("manager-1", "79001234567", { tenantId: "t1" }).catch(() => {});
+
+    const logged: unknown[] = [
+      ...vi.mocked(log.info).mock.calls,
+      ...vi.mocked(log.error).mock.calls,
+      ...vi.mocked(logAudit).mock.calls,
+    ];
+    expect(logged.length).toBeGreaterThan(0);
+    expect(JSON.stringify(logged)).toContain("calllog-1");
+    expect(JSON.stringify(logged)).not.toContain("79001234567");
+    vi.unstubAllEnvs();
+  });
+});
+
 describe("handleWebhook", () => {
   it("updates existing CallLog by externalCallId", async () => {
     const existing = {
@@ -304,6 +330,19 @@ describe("handleWebhook", () => {
         data: expect.objectContaining({ status: "COMPLETED", duration: 120 }),
       })
     );
+  });
+
+  it.each([
+    ["COMPLETED", "call.ringing", "COMPLETED"],
+    ["NO_ANSWER", "call.answered", "NO_ANSWER"],
+    ["ANSWERED", "call.ringing", "ANSWERED"],
+    ["RINGING", "call.answered", "ANSWERED"],
+  ])("запоздавший вебхук не откатывает статус: %s + %s → %s", async (status, event, expected) => {
+    mockPrisma.callLog.findFirst.mockResolvedValue({ id: "calllog-1", status, duration: 60, recordingUrl: null });
+
+    await handleWebhook({ event, call_id: "ext-123" });
+
+    expect(mockPrisma.callLog.update.mock.calls[0][0].data).toMatchObject({ status: expected, duration: 60 });
   });
 
   it("creates inbound CallLog with booking attribution", async () => {

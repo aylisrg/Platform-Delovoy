@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 
 import { resolveChannelForUser, getAdapter } from "../channels/index";
 import { telegramAdapter } from "../channels/telegram";
@@ -28,13 +28,13 @@ describe("resolveChannelForUser", () => {
     expect(result).toEqual({ channel: "EMAIL", recipient: "test@example.com" });
   });
 
-  it("returns VK when no TG or email", () => {
+  it("returns null for a VK-only user: sending to VK is not implemented", () => {
     const result = resolveChannelForUser({
       ...fullUser,
       telegramId: null,
       email: null,
     });
-    expect(result).toEqual({ channel: "VK", recipient: "vk-789" });
+    expect(result).toBeNull();
   });
 
   it("returns null when no contact info", () => {
@@ -85,8 +85,8 @@ describe("getAdapter", () => {
     expect(getAdapter("EMAIL")).toBe(emailAdapter);
   });
 
-  it("returns vk adapter", () => {
-    expect(getAdapter("VK")).toBe(vkAdapter);
+  it("returns null for VK (not implemented)", () => {
+    expect(getAdapter("VK")).toBeNull();
   });
 });
 
@@ -125,8 +125,11 @@ describe("vkAdapter", () => {
     expect(vkAdapter.resolveRecipient(fullUser)).toBe("vk-789");
   });
 
-  it("returns success (placeholder)", async () => {
+  it("does not pretend the message was sent and does not log the recipient", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
     const result = await vkAdapter.send("vk-789", "Hello");
-    expect(result.success).toBe(true);
+    expect(result.success).toBe(false);
+    expect(log).not.toHaveBeenCalled();
+    log.mockRestore();
   });
 });

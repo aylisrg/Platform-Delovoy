@@ -23,8 +23,14 @@ const ENTITY_SCOPED_PREFIXES = [
   "system.",
 ];
 const ENTITY_SCOPED_EXACT = ["BROADCAST"];
+/**
+ * Перенос — не состояние, а новое время: второй перенос той же брони внутри
+ * окна обязан дойти, поэтому для него в ключ входит текст.
+ */
+const CONTENT_SCOPED = new Set(["booking.rescheduled"]);
 
 function isEntityScoped(eventType: string): boolean {
+  if (CONTENT_SCOPED.has(eventType)) return false;
   return (
     ENTITY_SCOPED_EXACT.includes(eventType) ||
     ENTITY_SCOPED_PREFIXES.some((prefix) => eventType.startsWith(prefix))

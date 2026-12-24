@@ -168,7 +168,7 @@ export async function GET() {
         type: "users" as const,
         label: "Клиенты",
         connectedCount: clientCount,
-        channelPriority: ["TELEGRAM", "EMAIL", "VK"],
+        channelPriority: ["TELEGRAM", "EMAIL"],
         status: "active" as EventStatus,
       },
     };

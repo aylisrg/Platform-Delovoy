@@ -12,20 +12,27 @@ export const telegramAdapter: ChannelAdapter = {
   async send(recipient, message, options) {
     const token = options?.botToken || process.env.TELEGRAM_BOT_TOKEN;
     if (!token) {
-      return { success: false, error: "Telegram bot token not configured" };
+      return { success: false, error: "Telegram bot token not configured", notDelivered: true };
     }
 
-    const res = await telegramApi(
-      "sendMessage",
-      { chat_id: recipient, text: message, parse_mode: "HTML" },
-      { botToken: token }
-    );
+    const send = () =>
+      telegramApi(
+        "sendMessage",
+        { chat_id: recipient, text: message, parse_mode: "HTML" },
+        { botToken: token }
+      );
+    let res = await send();
+    // Соединение не открылось — сообщение не ушло, повтор безопасен.
+    if (!res.ok && res.notSubmitted) res = await send();
 
     if (!res.ok) {
       const error = res.transportError
         ? res.description
         : `Telegram API: ${res.status ?? ""} ${res.description}`.replace("  ", " ");
-      return { success: false, error };
+      // 5xx мог вернуть релей уже после отправки, поэтому «точно не доставлено» —
+      // только отказ самого Telegram (4xx) или неоткрытое соединение.
+      const refused = !res.transportError && res.status !== undefined && res.status < 500;
+      return { success: false, error, ...((refused || res.notSubmitted) && { notDelivered: true }) };
     }
 
     return { success: true };

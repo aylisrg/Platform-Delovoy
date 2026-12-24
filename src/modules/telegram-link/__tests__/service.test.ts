@@ -146,7 +146,7 @@ describe("requestLink (US-E3)", () => {
     expect(JSON.parse(stored)).toMatchObject({ targetUserId: "u-mgr", codeHash: sha256(code + TG), attempts: 0 });
     expect(h.redis.set).toHaveBeenCalledWith(`tg-link:otp:${TG}`, stored, "EX", 600);
     expect(prisma.user.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ mergedIntoUserId: null }) }),
+      expect.objectContaining({ where: expect.objectContaining({ mergedIntoUserId: null, email: { not: null } }) }),
     );
     randomInt.mockRestore();
   });
@@ -286,6 +286,31 @@ describe("confirmLink (US-E3 / US-E4)", () => {
     expect(h.redis.set).toHaveBeenCalledWith(`tg-link:block:${TG}`, "1", "EX", 900);
     expect(h.store.has(`tg-link:otp:${TG}`)).toBe(false);
     await expect(confirmLink(TG, code)).rejects.toMatchObject({ code: "LINK_BLOCKED" });
+  });
+
+  it("параллельная пачка сверяет не больше 3 кодов, верный среди лишних не проходит", async () => {
+    const code = await requestCode();
+    const wrong = code === "000000" ? "999999" : "000000";
+    vi.mocked(prisma.user.findUnique).mockClear();
+
+    const results = await Promise.allSettled(
+      [wrong, wrong, wrong, code, code].map((attempt) => confirmLink(TG, attempt)),
+    );
+
+    expect(results.every((r) => r.status === "rejected")).toBe(true);
+    expect(prisma.user.findUnique).not.toHaveBeenCalled();
+    expect(h.store.has(`tg-link:block:${TG}`)).toBe(true);
+  });
+
+  it("новый код начинает счёт попыток заново", async () => {
+    const first = await requestCode();
+    const wrong = first === "000000" ? "999999" : "000000";
+    await expect(confirmLink(TG, wrong)).rejects.toMatchObject({ code: "INVALID_CODE" });
+    await expect(confirmLink(TG, wrong)).rejects.toMatchObject({ code: "INVALID_CODE" });
+
+    const second = await requestCode();
+    const wrong2 = second === "000000" ? "999999" : "000000";
+    await expect(confirmLink(TG, wrong2)).rejects.toMatchObject({ code: "INVALID_CODE" });
   });
 
   it("no code requested / expired → 410", async () => {

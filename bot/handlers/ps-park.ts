@@ -1,10 +1,13 @@
 import { Bot, InlineKeyboard } from "grammy";
 import type { Context } from "grammy";
 
-import { botFetch, API_URL } from "../lib/api";
+import { publicFetch } from "../lib/api";
+import { formatDayLong as formatDate, upcomingDates } from "../lib/dates";
 import { escapeHtml } from "@/lib/telegram/escape";
 
 type BotContext = Context;
+
+const ONLINE_BOOKING_URL = "https://delovoy-park.ru/ps-park#booking";
 
 /**
  * Register Плей Парк booking handlers.
@@ -23,19 +26,9 @@ export function registerPSParkHandlers(bot: Bot<BotContext>) {
     const resourceId = ctx.match[1];
     await ctx.answerCallbackQuery();
 
-    const today = new Date();
     const keyboard = new InlineKeyboard();
-
-    for (let i = 0; i < 7; i++) {
-      const date = new Date(today);
-      date.setDate(date.getDate() + i);
-      const dateStr = date.toISOString().split("T")[0];
-      const label = date.toLocaleDateString("ru-RU", {
-        weekday: "short",
-        day: "numeric",
-        month: "short",
-      });
-      keyboard.text(label, `ps_date:${resourceId}:${dateStr}`).row();
+    for (const { value, label } of upcomingDates(7)) {
+      keyboard.text(label, `ps_date:${resourceId}:${value}`).row();
     }
     keyboard.text("← Назад", "pspark:list");
 
@@ -49,8 +42,8 @@ export function registerPSParkHandlers(bot: Bot<BotContext>) {
     await ctx.answerCallbackQuery();
 
     try {
-      const res = await fetch(
-        `${API_URL}/api/ps-park/availability?date=${date}&resourceId=${resourceId}`
+      const res = await publicFetch(
+        `/api/ps-park/availability?date=${date}&resourceId=${resourceId}`
       );
       const data = await res.json();
 
@@ -102,91 +95,31 @@ export function registerPSParkHandlers(bot: Bot<BotContext>) {
     }
   });
 
-  // Confirm slot
-  bot.callbackQuery(/^ps_slot:(.+):(.+):(.+):(.+)$/, async (ctx) => {
-    const resourceId = ctx.match[1];
-    const date = ctx.match[2];
-    const startTime = ctx.match[3];
-    const endTime = ctx.match[4];
-    await ctx.answerCallbackQuery();
+  // Бронь Плей Парка — только со 100% предоплатой и акцептом оферты, а это умеет
+  // страница на сайте. Из бота бронь не создаём, чтобы не открыть обход оплаты.
+  // `ps_book` — кнопки «Подтвердить» в старых сообщениях.
+  bot.callbackQuery(
+    /^ps_(?:slot|book):[^:]+:(\d{4}-\d{2}-\d{2}):(\d{2}:\d{2}):(\d{2}:\d{2})$/,
+    async (ctx) => {
+      const [, date, startTime, endTime] = ctx.match;
+      await ctx.answerCallbackQuery();
 
-    await ctx.editMessageText(
-      `📋 <b>Подтвердите бронирование</b>\n\n` +
-        `🎮 Плей Парк\n` +
-        `📅 ${formatDate(date)}\n` +
-        `🕐 ${startTime} — ${endTime}\n\n` +
-        `Забронировать?`,
-      {
-        parse_mode: "HTML",
-        reply_markup: new InlineKeyboard()
-          .text("✅ Подтвердить", `ps_book:${resourceId}:${date}:${startTime}:${endTime}`)
-          .text("❌ Отмена", "pspark:list"),
-      }
-    );
-  });
-
-  // Create booking
-  bot.callbackQuery(/^ps_book:(.+):(.+):(.+):(.+)$/, async (ctx) => {
-    const resourceId = ctx.match[1];
-    const date = ctx.match[2];
-    const startTime = ctx.match[3];
-    const endTime = ctx.match[4];
-    await ctx.answerCallbackQuery("Создаём бронирование...");
-
-    const telegramId = ctx.from?.id?.toString();
-    if (!telegramId) {
-      await ctx.editMessageText("Ошибка: не удалось определить пользователя.", {
-        reply_markup: backToPS(),
-      });
-      return;
+      await ctx.editMessageText(
+        `🎮 <b>Плей Парк</b>\n\n` +
+          `📅 ${formatDate(date)}\n` +
+          `🕐 ${startTime} — ${endTime}\n\n` +
+          `Бронь оформляется на сайте с онлайн-оплатой: выберите там это же время.`,
+        {
+          parse_mode: "HTML",
+          reply_markup: new InlineKeyboard()
+            .url("💳 Забронировать на сайте", ONLINE_BOOKING_URL)
+            .row()
+            .text("← Плей Парк", "pspark:list")
+            .text("← Меню", "menu:main"),
+        }
+      );
     }
-
-    try {
-      const res = await botFetch("/api/bot/book", {
-        method: "POST",
-        body: JSON.stringify({
-          telegramId,
-          moduleSlug: "ps-park",
-          resourceId,
-          date,
-          startTime,
-          endTime,
-          telegramUser: {
-            id: ctx.from.id,
-            first_name: ctx.from.first_name,
-            last_name: ctx.from.last_name,
-            username: ctx.from.username,
-          },
-        }),
-      });
-
-      const data = await res.json();
-
-      if (data.success) {
-        await ctx.editMessageText(
-          `✅ <b>Бронирование создано!</b>\n\n` +
-            `🎮 Плей Парк\n` +
-            `📅 ${formatDate(date)}\n` +
-            `🕐 ${startTime} — ${endTime}\n\n` +
-            `Статус: ожидает подтверждения.\n` +
-            `Мы уведомим вас, когда менеджер подтвердит бронь.`,
-          {
-            parse_mode: "HTML",
-            reply_markup: new InlineKeyboard()
-              .text("📋 Мои брони", "mybookings:list")
-              .text("← Меню", "menu:main"),
-          }
-        );
-      } else {
-        const errorMsg = data.error?.message || "Не удалось создать бронирование";
-        await ctx.editMessageText(`❌ ${errorMsg}`, { reply_markup: backToPS() });
-      }
-    } catch {
-      await ctx.editMessageText("Ошибка сети. Попробуйте позже.", {
-        reply_markup: backToPS(),
-      });
-    }
-  });
+  );
 }
 
 async function loadPSList(ctx: BotContext) {
@@ -196,7 +129,7 @@ async function loadPSList(ctx: BotContext) {
 
 async function showPSList(ctx: BotContext, edit = false) {
   try {
-    const res = await fetch(`${API_URL}/api/ps-park`);
+    const res = await publicFetch("/api/ps-park");
     const data = await res.json();
 
     if (!data.success || data.data.length === 0) {
@@ -208,7 +141,7 @@ async function showPSList(ctx: BotContext, edit = false) {
     }
 
     const keyboard = new InlineKeyboard();
-    keyboard.url("💳 Бронирование с онлайн-оплатой", "https://delovoy-park.ru/ps-park#booking").row();
+    keyboard.url("💳 Бронирование с онлайн-оплатой", ONLINE_BOOKING_URL).row();
     for (const resource of data.data) {
       const price = resource.pricePerHour ? `${Number(resource.pricePerHour)}₽/ч` : "";
       const capacity = resource.capacity ? `${resource.capacity} чел` : "";
@@ -234,12 +167,4 @@ function backToPS() {
   return new InlineKeyboard()
     .text("← Плей Парк", "pspark:list")
     .text("← Меню", "menu:main");
-}
-
-function formatDate(dateStr: string) {
-  return new Date(dateStr).toLocaleDateString("ru-RU", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-  });
 }

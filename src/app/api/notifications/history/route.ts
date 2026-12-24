@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { auth } from "@/lib/auth";
 import {
   apiResponse,
+  apiForbidden,
   apiUnauthorized,
   apiValidationError,
   apiServerError,
@@ -11,12 +12,12 @@ import { historyFilterSchema } from "@/modules/notifications/validation";
 
 /**
  * GET /api/notifications/history
- * Get notification history for current user.
- * Admins can pass ?userId=xxx to view other users' history.
+ * Журнал отправок пользователя (?userId=xxx, без него — свой). Только SUPERADMIN.
  */
 export async function GET(request: NextRequest) {
   const session = await auth();
   if (!session?.user?.id) return apiUnauthorized();
+  if (session.user.role !== "SUPERADMIN") return apiForbidden();
 
   try {
     const params = Object.fromEntries(request.nextUrl.searchParams);
@@ -25,15 +26,7 @@ export async function GET(request: NextRequest) {
       return apiValidationError(parsed.error.issues[0].message);
     }
 
-    // Admins can view other users' logs
-    let userId = session.user.id;
-    const requestedUserId = request.nextUrl.searchParams.get("userId");
-    if (
-      requestedUserId &&
-      (session.user.role === "SUPERADMIN" || session.user.role === "ADMIN" || session.user.role === "MANAGER")
-    ) {
-      userId = requestedUserId;
-    }
+    const userId = request.nextUrl.searchParams.get("userId") || session.user.id;
 
     const { page, limit, moduleSlug, eventType } = parsed.data;
     const skip = (page - 1) * limit;

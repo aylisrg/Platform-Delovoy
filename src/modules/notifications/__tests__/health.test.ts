@@ -148,6 +148,41 @@ describe("notificationsHealth", () => {
     expect(result.checks.queue.failedLastHour).toBe(5);
   });
 
+  it("отказ на стороне адресата (бот заблокирован) — не поломка пайплайна", async () => {
+    setupFetch({ getMe: getMeMock, getChat: getChatMock });
+    // Настоящая семантика фильтра: за час упали BOT_BLOCKED и сбой без кода.
+    const failures: Array<string | null> = ["BOT_BLOCKED"];
+    type Where = { status: unknown; OR?: Array<{ failureCode: null | { notIn: string[] } }> };
+    vi.mocked(prisma.outgoingNotification.count).mockImplementation((async ({ where }: { where: Where }) => {
+      if (where.status !== "FAILED") return 0;
+      return failures.filter(
+        (code) =>
+          !where.OR ||
+          where.OR.some(({ failureCode: f }) => (f === null ? code === null : code !== null && !f.notIn.includes(code)))
+      ).length;
+    }) as never);
+
+    expect((await notificationsHealth()).ok).toBe(true);
+
+    failures.push(null);
+    const broken = await notificationsHealth();
+    expect(broken.ok).toBe(false);
+    expect(broken.checks.queue.failedLastHour).toBe(1);
+  });
+
+  it("heartbeat: берёт строку крона, а до первого прогона после выкладки — старую историю", async () => {
+    setupFetch({ getMe: getMeMock, getChat: getChatMock });
+    const legacy = new Date(Date.now() - 2 * 60_000);
+    vi.mocked(prisma.systemEvent.findFirst).mockImplementation((async ({ where }: { where: { id?: string } }) =>
+      where.id ? null : { id: "legacy", createdAt: legacy }) as never);
+    expect((await notificationsHealth()).checks.cron.lastRunAt).toBe(legacy.toISOString());
+
+    const fresh = new Date();
+    vi.mocked(prisma.systemEvent.findFirst).mockImplementation((async ({ where }: { where: { id?: string } }) =>
+      where.id === "heartbeat:cron.processOutgoing" ? { id: where.id, createdAt: fresh } : { id: "legacy", createdAt: legacy }) as never);
+    expect((await notificationsHealth()).checks.cron.lastRunAt).toBe(fresh.toISOString());
+  });
+
   it("includes cron heartbeat when SystemEvent exists", async () => {
     setupFetch({ getMe: getMeMock, getChat: getChatMock });
     const past = new Date(Date.now() - 3 * 60_000); // 3 minutes ago

@@ -2,6 +2,7 @@ import type { NotificationEvent } from "./types";
 import { EVENT_ROUTING } from "./events";
 import { broadcastAdminEvent } from "@/lib/admin-events";
 import { renderBrowserNotification } from "./browser-templates";
+import { MODULE_ACCESS_ALIAS } from "./catalog";
 
 /**
  * Fire-and-forget notification dispatch.
@@ -23,7 +24,8 @@ export function enqueueNotification(event: NotificationEvent): void {
       broadcastAdminEvent({
         id: `${event.entityId}-${Date.now()}`,
         type: event.type,
-        moduleSlug: event.moduleSlug,
+        // Поток админки фильтрует события по разделам, а не по slug чата.
+        moduleSlug: MODULE_ACCESS_ALIAS[event.moduleSlug] ?? event.moduleSlug,
         entityId: event.entityId,
         title: browser.title,
         body: browser.body,

@@ -54,7 +54,16 @@ export interface ChannelAdapter {
     recipient: string,
     message: string,
     options?: { botToken?: string }
-  ): Promise<{ success: boolean; error?: string }>;
+  ): Promise<{
+    success: boolean;
+    error?: string;
+    /**
+     * Сообщение точно не ушло (отказ канала или соединение не открылось) —
+     * можно слать другим каналом. После таймаута исход неизвестен, флага нет:
+     * повтор дал бы клиенту дубль.
+     */
+    notDelivered?: boolean;
+  }>;
   /** Send with pre-rendered HTML (email only). Falls back to send() if not implemented. */
   sendHtml?(
     recipient: string,

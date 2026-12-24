@@ -3,6 +3,7 @@ import { apiResponse, apiError, apiServerError } from "@/lib/api-response";
 import { verifyBotRequest } from "@/lib/bot-auth";
 import { prisma } from "@/lib/db";
 import { logAudit } from "@/lib/logger";
+import { BOOKING_CHANGED } from "@/modules/booking/write-guard";
 import { cancelBooking, BookingError } from "@/modules/gazebos/service";
 import { cancelBooking as cancelPSBooking, PSBookingError } from "@/modules/ps-park/service";
 
@@ -73,7 +74,7 @@ export async function POST(request: NextRequest) {
     return apiResponse(result.booking);
   } catch (error) {
     if (error instanceof BookingError || error instanceof PSBookingError) {
-      return apiError(error.code, error.message);
+      return apiError(error.code, error.message, error.code === BOOKING_CHANGED ? 409 : 400);
     }
     console.error("[Bot API] Cancel booking error:", error);
     return apiServerError();

@@ -6,9 +6,11 @@ vi.mock("@/modules/notifications/scheduler", () => ({
 }));
 vi.mock("@/lib/logger", () => ({
   log: { info: vi.fn(), error: vi.fn() },
+  logHeartbeat: vi.fn(),
 }));
 
 import { processScheduledNotifications } from "@/modules/notifications/scheduler";
+import { log, logHeartbeat } from "@/lib/logger";
 import { GET } from "../route";
 
 const mockedProcess = vi.mocked(processScheduledNotifications);
@@ -61,6 +63,13 @@ describe("GET /api/cron/notifications", () => {
     const res = await GET(req);
     expect(res.status).toBe(200);
     expect(mockedProcess).toHaveBeenCalledTimes(1);
+  });
+
+  it("прогон отмечается в строке heartbeat, а не новой записью журнала", async () => {
+    await GET(makeReq("test-cron-secret"));
+    expect(logHeartbeat).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(logHeartbeat).mock.calls[0][0]).toBe("cron.notifications");
+    expect(log.info).not.toHaveBeenCalled();
   });
 
   it("returns 500 when scheduler throws", async () => {

@@ -12,6 +12,9 @@ import {
 } from "./service";
 import { isWebPushEnabled, readVapidConfigFromEnv } from "./vapid";
 
+/** Очередь отправляет по одному: зависший push-сервис держал бы остальных. */
+const PUSH_TIMEOUT_MS = 15_000;
+
 type WebPushError = Error & {
   statusCode?: number;
   body?: string;
@@ -104,7 +107,7 @@ export class WebPushChannel implements INotificationChannel {
           keys: { p256dh: sub.p256dh, auth: sub.auth },
         },
         body,
-        { TTL: 60, urgency: "high" },
+        { TTL: 60, urgency: "high", timeout: PUSH_TIMEOUT_MS },
       );
       await recordSuccessfulDelivery(sub.endpoint);
       const externalId =

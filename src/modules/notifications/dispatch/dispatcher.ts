@@ -8,7 +8,9 @@ import { loadEffectivePreference, pickChannel } from "./preferences";
 import type { DeliveryFailureCode, DispatchEvent, DispatchOutcome } from "./types";
 import { log } from "@/lib/logger";
 import { EVENT_SOURCES } from "@/lib/event-sources";
-import { MANAGED_EVENT_TYPES } from "../catalog";
+import { loadStaffSnapshots } from "../audience";
+import { evaluateRoute } from "../audience-rules";
+import { EVENT_MODULE_CONTEXTS, MANAGED_EVENT_TYPES } from "../catalog";
 import { recordSkip, type SkipReason } from "../skips";
 import { ensureLinksForDelivery } from "../tracking/link-service";
 import { recordBotBlocked, recordDeliveryProof } from "@/modules/telegram-link/bot-contact";
@@ -193,6 +195,7 @@ export async function processOutgoing(
   let sent = 0;
   let failed = 0;
   let skipped = 0;
+  let stale = 0;
 
   for (const item of due) {
     // Boundary: exactly OUTGOING_MAX_AGE_MS old is still sent; strictly older is skipped.
@@ -202,6 +205,7 @@ export async function processOutgoing(
         data: { status: "SKIPPED", failureReason: STALE_SKIP_REASON, failureCode: "STALE" },
       });
       skipped++;
+      stale++;
       continue;
     }
     const claimed = await prisma.outgoingNotification.updateMany({
@@ -209,9 +213,15 @@ export async function processOutgoing(
       data: { scheduledFor: new Date(Date.now() + OUTGOING_CLAIM_LEASE_MS) },
     });
     if (claimed.count === 0) continue; // занята параллельным прогоном
-    let result: "sent" | "failed" | "retry";
+    let result: "sent" | "failed" | "retry" | "withdrawn";
     try {
-      result = await deliverOne(item);
+      result = (await isWithdrawn(item)) ? "withdrawn" : await deliverOne(item);
+      if (result === "withdrawn") {
+        await prisma.outgoingNotification.update({
+          where: { id: item.id },
+          data: { status: "SKIPPED", failureReason: "access or subscription withdrawn before delivery", failureCode: "WITHDRAWN" },
+        });
+      }
     } catch (err) {
       // Не роняем весь батч из-за одной записи: она вернётся после аренды.
       failed++;
@@ -223,12 +233,13 @@ export async function processOutgoing(
     }
     if (result === "sent") sent++;
     else if (result === "failed") failed++;
+    else if (result === "withdrawn") skipped++;
   }
 
-  if (skipped > 0) {
+  if (stale > 0) {
     await log.warn(
       EVENT_SOURCES.NOTIFICATIONS,
-      `processOutgoing: skipped ${skipped} stale notification(s) older than 24h`
+      `processOutgoing: skipped ${stale} stale notification(s) older than 24h`
     );
   }
 
@@ -238,6 +249,29 @@ export async function processOutgoing(
 type ItemWithChannel = OutgoingNotification & {
   channel: UserNotificationChannel;
 };
+
+/** Отказы, не зависящие от раздела события. */
+const ROLE_LEVEL_DENIALS = new Set(["NOT_STAFF", "SUPERADMIN_ONLY", "ROLE_NOT_ALLOWED"]);
+
+/**
+ * Служебное сообщение, пролежавшее тихие часы или повторы: за это время
+ * человека могли исключить из команды, снять с раздела, или он сам отключил
+ * событие. Имена и телефоны клиентов ему уже не шлём.
+ */
+async function isWithdrawn(item: ItemWithChannel): Promise<boolean> {
+  if (!MANAGED.has(item.eventType)) return false;
+  if (Date.now() - item.createdAt.getTime() < OUTGOING_CLAIM_LEASE_MS) return false;
+
+  const [snapshot] = await loadStaffSnapshots({ userIds: [item.userId] });
+  if (!snapshot) return true;
+  // notifyAdmin кладёт в entityType раздел события; у остальных источников
+  // («Task», «Release») раздел неизвестен — судим только по роли.
+  const contexts = EVENT_MODULE_CONTEXTS[item.eventType] ?? [];
+  const moduleSlug = item.entityType && contexts.includes(item.entityType) ? item.entityType : null;
+  const { optedOut, access } = evaluateRoute(snapshot, item.eventType, moduleSlug);
+  if (optedOut) return true;
+  return !access.ok && (moduleSlug !== null || ROLE_LEVEL_DENIALS.has(access.reason));
+}
 
 async function deliverOne(item: ItemWithChannel): Promise<"sent" | "failed" | "retry"> {
   const channel = ChannelRegistry.get(item.channel.kind);

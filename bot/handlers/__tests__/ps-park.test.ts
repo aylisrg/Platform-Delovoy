@@ -66,3 +66,24 @@ describe("ps_date callback — экранирование resource.name (#534)",
     expect(text).not.toContain("<script>alert(1)</script>");
   });
 });
+
+// Плей Парк бронируется только со 100% предоплатой: бот не создаёт бронь в обход.
+describe("выбор времени — бронь на сайте, а не через /api/bot/book", () => {
+  it.each(["ps_slot", "ps_book"])("%s: показывает выбранное время и ссылку на сайт, бронь не создаёт", async (action) => {
+    const data = `${action}:cmabcdefghijklmnopqrstuvw:2026-12-25:10:00:11:00`;
+    const { callbacks } = collectHandlers();
+    const { handler, match } = callbacks
+      .map((c) => ({ handler: c.handler, match: typeof c.pattern === "string" ? null : data.match(c.pattern) }))
+      .find((c) => c.match)!;
+    const ctx = makeCtx({ match, from: { id: 42 } });
+
+    await handler(ctx);
+
+    expect(fetch).not.toHaveBeenCalled();
+    const [text, opts] = (ctx.editMessageText as ReturnType<typeof vi.fn>).mock.calls[0];
+    expect(text).toContain("25 декабря");
+    expect(text).toContain("10:00 — 11:00");
+    const buttons = opts.reply_markup.inline_keyboard.flat() as Array<{ url?: string }>;
+    expect(buttons.some((b) => b.url === "https://delovoy-park.ru/ps-park#booking")).toBe(true);
+  });
+});

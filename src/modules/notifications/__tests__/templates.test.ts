@@ -92,6 +92,34 @@ describe("renderClientMessage", () => {
     expect(msg).not.toContain("2026-10-10");
   });
 
+  it.each([
+    ["gazebos", {}, "Деньги вернёт администратор: +7 (926) 900-81-20."],
+    ["ps-park", {}, "Деньги вернёт администратор: +7 (985) 244-46-24."],
+    // Предоплату Плей Парка по правилам переносят — так же говорит страница оплаты.
+    ["ps-park", { paymentPurpose: "reservation" }, "поможет с переносом: +7 (985) 244-46-24."],
+  ])("оплата уже отменённой брони (%s %o) не звучит как «всё в порядке»", (slug, extra, next) => {
+    const msg = renderClientMessage(slug, "payment.succeeded", {
+      amount: "4 000,00",
+      description: "Беседка: Беседка №1, 2026-10-10 16:00–22:00",
+      bookingStatus: "CANCELLED",
+      ...extra,
+    })!;
+    expect(msg).toContain("бронь отменена");
+    expect(msg).toContain("4 000,00 ₽");
+    expect(msg).toContain(next);
+    expect(msg).not.toContain("Оплата прошла");
+  });
+
+  it("booking.rescheduled без прежнего времени не печатает «Было»", () => {
+    for (const msg of [
+      renderClientMessage("gazebos", "booking.rescheduled", slot),
+      renderAdminMessage("gazebos", "booking.rescheduled", slot),
+    ]) {
+      expect(msg).toContain("Новое время: сб, 10 октября · 16:00–22:00");
+      expect(msg).not.toMatch(/Было|undefined/);
+    }
+  });
+
   it("booking.cancelled за неоплату объясняет причину", () => {
     const msg = renderClientMessage("gazebos", "booking.cancelled", {
       ...slot,
@@ -110,6 +138,16 @@ describe("renderClientMessage", () => {
     });
     expect(msg).toContain("Было: пт, 9 октября · 12:00–18:00");
     expect(msg).toContain("Стало: сб, 10 октября · 16:00–22:00");
+  });
+
+  it.each([
+    [1500, "Стало дороже на 1 500 ₽"],
+    [-1500, "верните разницу"],
+    [undefined, null],
+  ])("booking.rescheduled: администратор видит разницу в цене (%s)", (priceDelta, expected) => {
+    const msg = renderAdminMessage("gazebos", "booking.rescheduled", { ...slot, priceDelta })?.replace(/\s/g, " ");
+    if (expected) expect(msg).toContain(expected);
+    else expect(msg).not.toContain("💳");
   });
 
   it("booking.reminder понимает дату из планировщика (DD.MM.YYYY)", () => {
@@ -268,6 +306,12 @@ describe("renderAdminMessage", () => {
     expect(msg).toContain("заканчивается через 22 дня");
     expect(msg).toContain("ООО Тест");
     expect(msg).toContain("10 мая 2026");
+  });
+
+  it("договор «НеДелового» приходит с тем же текстом и подписью парка", () => {
+    const data = { tenantName: "ООО Тест", officeNumber: "7", endDate: "2026-12-31", daysLeft: 3 };
+    const own = renderAdminMessage("nedelovoy", "contract.expiring", data);
+    expect(own).toBe(`${renderAdminMessage("rental", "contract.expiring", data)}\n\nПарк: «НеДеловой»`);
   });
 
   it("rental contract.expiring без числа дней не печатает «NaN»", () => {

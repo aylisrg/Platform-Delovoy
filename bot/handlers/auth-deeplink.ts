@@ -181,6 +181,16 @@ export async function handleAuthContact(ctx: Context): Promise<boolean> {
           : Promise.resolve(null),
       ]);
 
+      // `phone` уникален и без phoneNormalized: номер мог вписать в кабинете
+      // другой человек. Владение он не доказал, поэтому в его аккаунт не
+      // пускаем, но и записать номер вторым нельзя — раньше вход здесь падал.
+      const phoneTaken = phoneNormalized
+        ? await tx.user.findFirst({
+            where: { phone: phoneNormalized, mergedIntoUserId: null },
+            select: { id: true },
+          })
+        : null;
+
       const candidates: Array<{ id: string; role: string; matchedBy: "phone" | "telegramId" }> = [];
 
       let survivor: { id: string; role: string } | null = null;
@@ -214,7 +224,7 @@ export async function handleAuthContact(ctx: Context): Promise<boolean> {
         const created = await tx.user.create({
           data: {
             telegramId,
-            phone: phoneNormalized,
+            phone: phoneTaken ? null : phoneNormalized,
             phoneNormalized: phoneNormalized,
             name: fullName,
             source: "telegram_bot",
@@ -232,8 +242,12 @@ export async function handleAuthContact(ctx: Context): Promise<boolean> {
         });
         const updates: Record<string, unknown> = { lastSeenAt: new Date() };
         if (!existing?.telegramId) updates.telegramId = telegramId;
-        if (!existing?.phone && phoneNormalized) updates.phone = phoneNormalized;
-        if (!existing?.phoneNormalized && phoneNormalized) {
+        // Номер, занятый другим аккаунтом, перейдёт сюда при слиянии.
+        const ownedByOther = byPhone !== null && byPhone.id !== survivor.id;
+        if (!existing?.phone && phoneNormalized && !phoneTaken && !ownedByOther) {
+          updates.phone = phoneNormalized;
+        }
+        if (!existing?.phoneNormalized && phoneNormalized && !ownedByOther) {
           updates.phoneNormalized = phoneNormalized;
         }
         if (!existing?.name && fullName) updates.name = fullName;

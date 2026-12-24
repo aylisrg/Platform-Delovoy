@@ -2,18 +2,17 @@ import { NextRequest } from "next/server";
 import {
   apiResponse,
   apiUnauthorized,
-  apiForbidden,
   apiNotFound,
   apiError,
   apiServerError,
+  requireAdminSection,
 } from "@/lib/api-response";
 import { auth } from "@/lib/auth";
-import { hasRole } from "@/lib/permissions";
 import { getCallLog, getRecordingUrl } from "@/modules/telephony/service";
 
 /**
  * GET /api/telephony/calls/:id/recording — get recording URL for a call
- * RBAC: SUPERADMIN or MANAGER only. USER is forbidden.
+ * RBAC: раздел «Звонки», как у страницы /admin/telephony.
  */
 export async function GET(
   _request: NextRequest,
@@ -23,12 +22,8 @@ export async function GET(
     const session = await auth();
     if (!session?.user?.id) return apiUnauthorized();
 
-    const user = session.user as { id: string; role: import("@prisma/client").Role };
-
-    // USER cannot access recordings
-    if (!hasRole(user, "MANAGER")) {
-      return apiForbidden("Нет доступа к записям звонков");
-    }
+    const denied = await requireAdminSection(session, "telephony");
+    if (denied) return denied;
 
     const { id } = await params;
     const callLog = await getCallLog(id);

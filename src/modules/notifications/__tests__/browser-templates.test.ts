@@ -83,6 +83,17 @@ describe("renderBrowserNotification", () => {
     expect(result!.body).toContain("B-5");
   });
 
+  it("заявка с сайта (slug rental-inquiry) тоже звенит в колокольчике", () => {
+    const result = renderBrowserNotification("rental-inquiry", "inquiry.created", { name: "Петров", phone: "+7 900 000-00-00" });
+    expect(result!.body).toBe("Петров, +7 900 000-00-00");
+  });
+
+  it("договор «НеДелового» подписан своим парком", () => {
+    const result = renderBrowserNotification("nedelovoy", "contract.expiring", { tenantName: "ООО Тест", officeNumber: "7", daysLeft: 3 });
+    expect(result!.title).toContain("НеДеловой");
+    expect(result!.body).toBe("ООО Тест, офис 7 — через 3 дня");
+  });
+
   it("оплата брони беседки звенит в колокольчике (до оплаты бронь персоналу не видна)", () => {
     const result = renderBrowserNotification("gazebos", "payment.succeeded", {
       amount: "4 000,00",

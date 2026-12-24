@@ -170,7 +170,8 @@ describe("WebPushChannel", () => {
       // sw.js opens data.url — the first action, not the dashboard (ADR 2026-10-25 §Q4)
       expect(parsed.url).toBe("/admin/ps-park");
       expect(parsed.target).toBeUndefined();
-      expect(opts).toEqual({ TTL: 60, urgency: "high" });
+      // Предел ожидания: очередь отправляет сообщения по одному.
+      expect(opts).toEqual({ TTL: 60, urgency: "high", timeout: 15_000 });
 
       // recordSuccessfulDelivery
       expect(updateMock).toHaveBeenCalledWith(

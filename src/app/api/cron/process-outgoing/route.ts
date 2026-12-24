@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { apiResponse, apiServerError } from "@/lib/api-response";
 import { processOutgoing } from "@/modules/notifications/dispatch/dispatcher";
-import { log } from "@/lib/logger";
+import { log, logHeartbeat } from "@/lib/logger";
 import { verifyCronRequest } from "@/lib/cron-auth";
 
 
@@ -11,7 +11,7 @@ export async function GET(request: NextRequest) {
 
   try {
     const result = await processOutgoing(100);
-    void log.info("cron.processOutgoing", "Outgoing batch processed", result);
+    void logHeartbeat("cron.processOutgoing", "Outgoing batch processed", result);
     return apiResponse({
       processedAt: new Date().toISOString(),
       ...result,

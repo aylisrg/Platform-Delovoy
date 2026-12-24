@@ -191,7 +191,10 @@ describe("web-push service", () => {
             address: ENDPOINT,
             priority: 100,
             isActive: true,
+            // pickChannel берёт только подтверждённые каналы.
+            verifiedAt: expect.any(Date),
           }),
+          update: expect.objectContaining({ isActive: true, verifiedAt: expect.any(Date) }),
         }),
       );
       expect(upsertMock).toHaveBeenCalledWith(

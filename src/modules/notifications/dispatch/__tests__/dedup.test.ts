@@ -153,4 +153,9 @@ describe("computeDedupKey — entity-scoped events", () => {
     const { first, second } = twoBodies("systemic.alert", "e-1");
     expect(first).not.toBe(second);
   });
+
+  it("booking.rescheduled: второй перенос той же брони — новое время, а не дубль", () => {
+    const { first, second } = twoBodies("booking.rescheduled", "bk-1");
+    expect(first).not.toBe(second);
+  });
 });

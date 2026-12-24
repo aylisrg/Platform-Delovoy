@@ -146,6 +146,35 @@ describe("processWeeklyDigest", () => {
     expect(mocks.proof).toHaveBeenCalledWith("101");
   });
 
+  it("ночью не шлёт: бота запустили в три часа — подсказки придут утром", async () => {
+    mocks.users.mockResolvedValue([{ id: "u1", role: "USER", telegramId: "101", adminPermissions: [], notificationEventPrefs: [] }]);
+    mocks.contacts.mockResolvedValue(new Map([["101", started]]));
+
+    for (const night of ["2026-11-12T00:10:00Z", "2026-11-12T18:00:00Z"]) { // 03:10 и 21:00 МСК
+      expect(await processWeeklyDigest(new Date(night))).toMatchObject({ sent: 0 });
+    }
+    expect(mocks.telegram).not.toHaveBeenCalled();
+    expect(await processWeeklyDigest(new Date("2026-11-12T06:00:00Z"))).toMatchObject({ sent: 1 }); // 09:00 МСК
+  });
+
+  it("«Не беспокоить» и личные тихие часы: ждём, недельный claim не тратим", async () => {
+    const quiet = { timezone: "Europe/Moscow", quietHoursFrom: null, quietHoursTo: null, dndUntil: null };
+    const person = (id: string, telegramId: string, pref: object) => ({
+      id, telegramId, role: "USER", adminPermissions: [], notificationEventPrefs: [], notificationGlobalPref: { ...quiet, ...pref },
+    });
+    mocks.users.mockResolvedValue([
+      person("dnd", "101", { dndUntil: new Date(TUESDAY_AFTER.getTime() + 3_600_000) }),
+      person("quiet", "102", { quietHoursFrom: "12:30", quietHoursTo: "14:00" }),
+      person("ok", "103", { quietHoursFrom: "22:00", quietHoursTo: "08:00" }),
+    ]);
+    mocks.contacts.mockResolvedValue(new Map([["101", started], ["102", started], ["103", started]]));
+
+    await processWeeklyDigest(TUESDAY_AFTER); // 13:00 МСК
+
+    expect(mocks.telegram.mock.calls.map((c) => c[1].chat_id)).toEqual(["103"]);
+    expect(mocks.logCreate).toHaveBeenCalledTimes(1);
+  });
+
   it("гонка параллельных прогонов: занятый claim — пропуск без отправки", async () => {
     mocks.users.mockResolvedValue([{ id: "u1", role: "USER", telegramId: "101", adminPermissions: [], notificationEventPrefs: [] }]);
     mocks.contacts.mockResolvedValue(new Map([["101", started]]));

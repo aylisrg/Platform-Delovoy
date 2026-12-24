@@ -132,11 +132,15 @@ export async function subscribeUser(
         label: userAgent ?? null,
         priority: nextPriority,
         isActive: true,
+        // Разрешение дано в этом же браузере — отдельного подтверждения нет, а
+        // без отметки диспетчер такой канал не выбирает.
+        verifiedAt: new Date(),
       },
       update: {
         // Реактивация: ставим isActive=true, обновляем label на свежий userAgent.
         // priority сохраняем существующий — пользователь мог его перенастроить.
         isActive: true,
+        verifiedAt: new Date(),
         ...(userAgent ? { label: userAgent } : {}),
       },
     });

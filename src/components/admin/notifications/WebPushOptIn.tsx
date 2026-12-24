@@ -25,6 +25,7 @@ import {
   detectSupport,
   performSubscribe,
   performUnsubscribe,
+  SW_SCOPE,
   type SupportState,
 } from "./web-push-utils";
 
@@ -61,7 +62,7 @@ export function WebPushOptIn() {
       }
       // Проверим, нет ли уже активной подписки.
       try {
-        const reg = await navigator.serviceWorker.getRegistration("/sw.js");
+        const reg = await navigator.serviceWorker.getRegistration(SW_SCOPE);
         const existing = reg ? await reg.pushManager.getSubscription() : null;
         if (existing && permission === "granted") {
           if (!cancelled) setState({ kind: "subscribed" });

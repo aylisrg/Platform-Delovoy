@@ -112,83 +112,97 @@ async function notifyClient(event: NotificationEvent): Promise<void> {
       return;
     }
 
-    // Get adapter
-    const adapter = getAdapter(resolved.channel);
-    if (!adapter) return;
+    const { notDelivered } = await deliverToClient(event, event.userId, resolved);
 
-    // ── Email: use HTML template with dedup guard ──────────────────────────
-    if (resolved.channel === "EMAIL" && adapter.sendHtml) {
-      // Dedup: skip if this exact event was already emailed successfully
-      const alreadySent = await prisma.notificationLog.findFirst({
-        where: {
-          entityId: event.entityId,
-          eventType: event.type,
-          channel: "EMAIL",
-          status: "SENT",
-        },
-      });
-      if (alreadySent) return;
-
-      const emailTemplate = renderEmailTemplate(
-        event.moduleSlug,
-        event.type,
-        event.data
-      );
-
-      if (emailTemplate) {
-        const result = await adapter.sendHtml(
-          resolved.recipient,
-          emailTemplate.subject,
-          emailTemplate.html,
-          emailTemplate.text
-        );
-        await logNotification({
-          userId: event.userId,
-          channel: resolved.channel,
-          eventType: event.type,
-          moduleSlug: event.moduleSlug,
-          entityId: event.entityId,
-          recipient: resolved.recipient,
-          message: emailTemplate.text,
-          status: result.success ? "SENT" : "FAILED",
-          error: result.error,
-        });
-        return;
-      }
-      // No HTML template → fall through to plain-text path
+    // Бот заблокирован или не запущен, соединение не открылось: Telegram точно
+    // ничего не доставил, поэтому письмо не будет дублем.
+    if (notDelivered && resolved.channel === "TELEGRAM" && user.email) {
+      await deliverToClient(event, event.userId, { channel: "EMAIL", recipient: user.email });
     }
+  } catch (err) {
+    console.error("[Notifications] Client notification failed:", err);
+  }
+}
 
-    // ── Plain text (Telegram, WhatsApp, etc.) ─────────────────────────────
-    const message = renderClientMessage(
-      event.moduleSlug,
-      event.type,
-      event.data
-    );
-    if (!message) return;
+/**
+ * События, которые по одной брони законно повторяются с новым временем.
+ * Остальные письма шлются один раз на сущность.
+ */
+const REPEATABLE_EMAIL_EVENTS = new Set(["booking.rescheduled", "booking.reminder", "booking.ending_soon"]);
+/** Перенос туда-обратно даёт тот же текст — дублем считаем только близкий повтор. */
+const REPEAT_EMAIL_WINDOW_MS = 10 * 60_000;
 
-    // Get per-module bot token for Telegram
-    let botToken: string | undefined;
-    if (resolved.channel === "TELEGRAM") {
-      const config = await getModuleBotConfig(event.moduleSlug);
-      botToken = config.telegramBotToken;
-    }
+async function isDuplicateEmail(event: NotificationEvent, text: string): Promise<boolean> {
+  const alreadySent = await prisma.notificationLog.findFirst({
+    where: {
+      entityId: event.entityId,
+      eventType: event.type,
+      channel: "EMAIL",
+      status: "SENT",
+      ...(REPEATABLE_EMAIL_EVENTS.has(event.type) && {
+        message: text,
+        createdAt: { gte: new Date(Date.now() - REPEAT_EMAIL_WINDOW_MS) },
+      }),
+    },
+  });
+  return alreadySent !== null;
+}
 
-    const result = await adapter.send(resolved.recipient, message, { botToken });
+/** Одна попытка в один канал с записью в журнал. */
+async function deliverToClient(
+  event: NotificationEvent,
+  userId: string,
+  target: { channel: NotificationChannel; recipient: string }
+): Promise<{ notDelivered: boolean }> {
+  const adapter = getAdapter(target.channel);
+  if (!adapter) return { notDelivered: false };
 
-    await logNotification({
-      userId: event.userId,
-      channel: resolved.channel,
+  const logResult = (message: string, result: { success: boolean; error?: string }) =>
+    logNotification({
+      userId,
+      channel: target.channel,
       eventType: event.type,
       moduleSlug: event.moduleSlug,
       entityId: event.entityId,
-      recipient: resolved.recipient,
+      recipient: target.recipient,
       message,
       status: result.success ? "SENT" : "FAILED",
       error: result.error,
     });
-  } catch (err) {
-    console.error("[Notifications] Client notification failed:", err);
+
+  // ── Email: use HTML template with dedup guard ──────────────────────────
+  if (target.channel === "EMAIL" && adapter.sendHtml) {
+    const emailTemplate = renderEmailTemplate(event.moduleSlug, event.type, event.data);
+    const text = emailTemplate?.text ?? renderClientMessage(event.moduleSlug, event.type, event.data) ?? "";
+    if (await isDuplicateEmail(event, text)) return { notDelivered: false };
+
+    if (emailTemplate) {
+      const result = await adapter.sendHtml(
+        target.recipient,
+        emailTemplate.subject,
+        emailTemplate.html,
+        emailTemplate.text
+      );
+      await logResult(emailTemplate.text, result);
+      return { notDelivered: false };
+    }
+    // No HTML template → fall through to plain-text path
   }
+
+  // ── Plain text (Telegram etc.) ────────────────────────────────────────
+  const message = renderClientMessage(event.moduleSlug, event.type, event.data);
+  if (!message) return { notDelivered: false };
+
+  // Get per-module bot token for Telegram
+  let botToken: string | undefined;
+  if (target.channel === "TELEGRAM") {
+    const config = await getModuleBotConfig(event.moduleSlug);
+    botToken = config.telegramBotToken;
+  }
+
+  const result = await adapter.send(target.recipient, message, { botToken });
+  await logResult(message, result);
+  return { notDelivered: result.notDelivered === true };
 }
 
 const BOOKING_MODULES = new Set(["gazebos", "ps-park"]);
@@ -373,13 +387,12 @@ export async function getUserPreferences(userId: string) {
 
   const user = await prisma.user.findUnique({
     where: { id: userId },
-    select: { email: true, phone: true, telegramId: true, vkId: true },
+    select: { email: true, telegramId: true },
   });
 
   const availableChannels = [
     { channel: "TELEGRAM" as const, connected: !!user?.telegramId },
     { channel: "EMAIL" as const, connected: !!user?.email },
-    { channel: "VK" as const, connected: !!user?.vkId },
   ];
 
   return {
@@ -388,7 +401,8 @@ export async function getUserPreferences(userId: string) {
           enableBooking: preference.enableBooking,
           enableOrder: preference.enableOrder,
           enableReminder: preference.enableReminder,
-          preferredChannel: preference.preferredChannel,
+          // VK больше не предлагаем: отправки в него нет, доставка идёт как AUTO.
+          preferredChannel: preference.preferredChannel === "VK" ? ("AUTO" as const) : preference.preferredChannel,
           enableWeeklyTips: weeklyTips?.enabled ?? true,
         }
       : {

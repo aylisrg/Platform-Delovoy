@@ -19,6 +19,7 @@ export const FAILURE_CODE_LABELS: Record<DeliveryFailureCode, string> = {
   CHANNEL_EXPIRED: "Подписка браузера недействительна",
   CHANNEL_AUTH: "Подписка браузера недействительна",
   STALE: "Не отправлено вовремя",
+  WITHDRAWN: "Доступ или подписка сняты до отправки",
 };
 
 export const SKIP_REASON_LABELS: Record<SkipReason, string> = {
