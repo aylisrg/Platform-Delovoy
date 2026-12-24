@@ -109,25 +109,29 @@ jobs:
             fi
             chmod 600 .env
 
+            # Пересоздавать нужно активный слот blue-green: `up -d app` при слоте b
+            # поднял бы второй экземпляр, а рабочий остался бы со старым .env.
+            APP_SERVICE="app"; APP_PORT=3000
+            if [ "$(cat ACTIVE_SLOT 2>/dev/null || echo a)" = "b" ]; then
+              APP_SERVICE="app-b"; APP_PORT=3001
+            fi
             SERVICES=""
             case "$RESTART" in
-              app) SERVICES="app" ;;
+              app) SERVICES="$APP_SERVICE" ;;
               bot) SERVICES="bot" ;;
-              app-and-bot) SERVICES="app bot" ;;
+              app-and-bot) SERVICES="$APP_SERVICE bot" ;;
             esac
             if [ -n "$SERVICES" ]; then
               # env_file читается только при пересоздании контейнера;
               # docker restart НЕ подхватывает новые значения.
-              docker compose up -d --force-recreate --no-deps $SERVICES
+              docker compose --profile bluegreen up -d --force-recreate --no-deps $SERVICES
               echo "Пересозданы: $SERVICES"
               sleep 20
               for S in $SERVICES; do
                 C="delovoy-$S"
-                [ "$S" = "app" ] && C="delovoy-app"
-                [ "$S" = "bot" ] && C="delovoy-bot"
                 PRESENT=$(docker exec "$C" sh -c "env | grep -c \"^${ENV_KEY}=\"" 2>/dev/null || echo 0)
                 echo "$C: ${ENV_KEY} в env контейнера: $([ "$PRESENT" -ge 1 ] && echo SET || echo UNSET)"
               done
               echo "--- Health app ---"
-              curl -s --max-time 15 http://127.0.0.1:3000/api/health | head -c 300 || echo "(health не ответил)"
+              curl -s --max-time 15 "http://127.0.0.1:${APP_PORT}/api/health" | head -c 300 || echo "(health не ответил)"
             fi

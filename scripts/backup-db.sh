@@ -13,6 +13,7 @@
 #   BACKUP_TYPE         — DAILY (default) | WEEKLY | MONTHLY | MANUAL
 #   BACKUP_KIND_DIR     — префикс в S3 (default соответствует BACKUP_TYPE)
 #   DB_NAME             — имя БД (default delovoy_park)
+#   UPLOADS_DIR         — загрузки приложения (по умолчанию /var/www/delovoy/uploads)
 #   BACKUP_NOTIFY_ON_SUCCESS — "true"|"false" (default false — TG только на fail)
 #   TELEGRAM_BOT_TOKEN, TELEGRAM_ADMIN_CHAT_ID — для алертов
 #   BACKUPLOG_API_URL   — опционально, POST для записи BackupLog через приложение
@@ -211,6 +212,48 @@ if [ "$BACKUP_TYPE" = "DAILY" ]; then
   find "${BACKUP_DIR}/daily"   -name "*.dump" -mtime +7  -delete 2>/dev/null || true
   find "${BACKUP_DIR}/weekly"  -name "*.dump" -mtime +28 -delete 2>/dev/null || true
   find "${BACKUP_DIR}/monthly" -name "*.dump" -mtime +90 -delete 2>/dev/null || true
+fi
+
+# --- Загрузки (фото меню, скриншоты обращений) ---
+# В БД лежат только имена файлов, поэтому без этого архива восстановленная база
+# ссылалась бы в пустоту. Сбой здесь не портит статус дампа БД — только алерт.
+# Архив пишем, лишь когда состав файлов изменился: отпечаток стоит в имени.
+backup_uploads() {
+  local dir="${UPLOADS_DIR:-/var/www/delovoy/uploads}"
+  local dest="${BACKUP_DIR}/uploads" sudo_cmd="" fingerprint latest file
+  [ "$(id -u)" != "0" ] && sudo_cmd="sudo -n"
+  if [ -z "$($sudo_cmd find "$dir" -type f -print -quit 2>/dev/null)" ]; then
+    log "Uploads: nothing to archive in ${dir}"
+    return 0
+  fi
+  mkdir -p "$dest" && chmod 700 "$dest" || return 1
+  fingerprint="$($sudo_cmd find "$dir" -type f -printf '%P %s %T@\n' | sort | sha256sum | cut -c1-12)" || return 1
+  latest="$(find "$dest" -maxdepth 1 -type f -name 'uploads_*.tar' | sort | tail -n 1)"
+  case "$latest" in
+    *"_${fingerprint}.tar") log "Uploads: unchanged since $(basename "$latest")"; return 0 ;;
+  esac
+  file="${dest}/uploads_${TIMESTAMP}_${fingerprint}.tar"
+  if ! (umask 077; $sudo_cmd tar -C "$dir" -cf - . > "${file}.part"); then
+    rm -f "${file}.part"
+    return 1
+  fi
+  mv "${file}.part" "$file" || return 1
+  log "Uploads archived: ${file} ($(du -h "$file" | cut -f1))"
+  # По числу, а не по возрасту: давно не менявшиеся файлы живут в одном старом архиве.
+  find "$dest" -maxdepth 1 -type f -name 'uploads_*.tar' | sort -r | tail -n +8 \
+    | while IFS= read -r old; do rm -f -- "$old"; done
+  if [ "$S3_ATTEMPTED" = "true" ]; then
+    AWS_ACCESS_KEY_ID="$S3_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$S3_SECRET_KEY" \
+      aws s3 cp "$file" "s3://${S3_BUCKET}/uploads/$(basename "$file")" \
+        --endpoint-url "$S3_ENDPOINT" --quiet && return 0
+    # Имя без отпечатка: завтра архив снимется заново и снова уйдёт в S3.
+    mv "$file" "${dest}/uploads_${TIMESTAMP}_local.tar"
+    return 1
+  fi
+}
+if [ "$BACKUP_TYPE" = "DAILY" ] && ! backup_uploads; then
+  log "WARN: uploads backup failed"
+  tg_alert "⚠️ WARNING:" "Дамп БД снят, но архив загрузок (фото меню, скриншоты) не удался"
 fi
 
 DURATION_MS=$(( (SECONDS - START_TIME) * 1000 ))

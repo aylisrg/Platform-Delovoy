@@ -30,5 +30,8 @@ jobs:
             set -e
             cd /opt/delovoy-park
             echo "=== Running unified seed pipeline ==="
-            docker compose exec -T app npx tsx scripts/seed.ts
+            # Рабочий контейнер зависит от активного слота blue-green.
+            CONTAINER=delovoy-app
+            [ "$(cat ACTIVE_SLOT 2>/dev/null || echo a)" = "b" ] && CONTAINER=delovoy-app-b
+            docker exec "$CONTAINER" npx tsx scripts/seed.ts
             echo "=== Done ==="

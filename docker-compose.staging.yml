@@ -1,5 +1,6 @@
 # Staging environment — тот же VPS, отдельный compose stack, отдельная БД.
-# Nginx proxy: https://staging.delovoy-park.ru → 127.0.0.1:3001
+# Nginx proxy: https://staging.delovoy-park.ru → 127.0.0.1:3002
+# (3000 и 3001 заняты слотами blue-green прода на этом же сервере)
 #
 # Network `delovoy-staging-net` изолирован от прод-сети (`delovoy-net`).
 # Secrets читаются из /opt/delovoy-park-staging/.env.staging
@@ -61,7 +62,10 @@ services:
     container_name: delovoy-staging-app
     restart: on-failure:3
     ports:
-      - "127.0.0.1:3001:3000"
+      - "127.0.0.1:3002:3000"
+    volumes:
+      # /opt/delovoy-park-staging/uploads, владельца 1001 ставит deploy-staging.yml.
+      - ./uploads:/data/uploads
     env_file:
       - .env.staging
     environment:
@@ -73,6 +77,9 @@ services:
       NEXTAUTH_URL: "https://staging.delovoy-park.ru"
       NEXT_PUBLIC_APP_URL: "https://staging.delovoy-park.ru"
       AUTH_TRUST_HOST: "true"
+      # При NODE_ENV=staging код взял бы ./uploads внутри образа — туда нет записи.
+      CAFE_UPLOAD_DIR: "/data/uploads/cafe"
+      FEEDBACK_UPLOAD_DIR: "/data/uploads/feedback"
     networks:
       - staging_net
     depends_on:
@@ -122,6 +129,7 @@ services:
       redis:
         condition: service_healthy
     entrypoint: []
+    user: "1001"
     command: ["npx", "tsx", "bot/index.ts"]
     deploy:
       resources:

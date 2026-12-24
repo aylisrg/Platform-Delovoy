@@ -154,7 +154,7 @@ jobs:
             echo "--- Ошибочные статусы по часам (429|444|499|5xx) ---"
             $SUDO awk '$9 ~ /^(429|444|499|5..)$/ {split($4,a,":"); print a[1]":"a[2], $9}' /var/log/nginx/access.log 2>/dev/null | sort | uniq -c | sort -k2 | tail -40 || true
             echo "--- Топ user-agent на 429/499 ---"
-            $SUDO awk -F'"' '$0 ~ / (429|499) / {print $6}' /var/log/nginx/access.log 2>/dev/null | sort | uniq -c | sort -rn | head -10 || true
+            $SUDO awk -F'"' '$0 ~ / (429|499) / {print $6}' /var/log/nginx/access.log 2>/dev/null | sort | uniq -c | sort -rn | head -10 | sh /opt/delovoy-park/scripts/mask-logs.sh || true
 
             echo ""
             echo "############ 4. .env: presence-only (значения не печатаем) ############"
@@ -201,8 +201,8 @@ jobs:
             echo "############ 8. Резолвер, firewall, cron ############"
             resolvectl status 2>/dev/null | head -25 || cat /etc/resolv.conf 2>/dev/null || true
             $SUDO ufw status verbose 2>/dev/null || true
-            echo "--- crontab ($(whoami)) ---"
-            crontab -l 2>/dev/null || echo "(пусто)"
+            echo "--- crontab ($(whoami), секреты скрыты) ---"
+            crontab -l 2>&1 | sh /opt/delovoy-park/scripts/mask-logs.sh
 
             echo ""
             echo "############ 9. SystemEvent: client-beacon и health за 7 дней ############"
@@ -215,7 +215,7 @@ jobs:
             echo "--- Топ сообщений client-beacon (count|message) ---"
             docker exec delovoy-postgres psql -U delovoy -d delovoy_park -Atc \
               'SELECT count(*), left(message, 140) FROM "SystemEvent" WHERE source = $$client-beacon$$ AND "createdAt" > now() - make_interval(days => 7) GROUP BY 2 ORDER BY 1 DESC LIMIT 20;' \
-              2>/dev/null || echo "(пусто или запрос не прошёл)"
+              2>/dev/null | sh /opt/delovoy-park/scripts/mask-logs.sh
 
             echo ""
             echo "############ 10. Контейнеры ############"

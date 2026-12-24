@@ -115,9 +115,12 @@ jobs:
             WIPE="${{ github.event.inputs.wipe_database }}"
             if [ "$WIPE" = "true" ]; then
               echo "=== Wiping staging DB (requested) ==="
+              # Две -c: одна строка с двумя командами идёт неявной транзакцией, а
+              # DROP/CREATE DATABASE в транзакции запрещены. FORCE рвёт соединения app.
               docker compose -f docker-compose.staging.yml exec -T postgres \
-                psql -U delovoy -d postgres -c \
-                "DROP DATABASE IF EXISTS delovoy_park_staging; CREATE DATABASE delovoy_park_staging;"
+                psql -U delovoy -d postgres -v ON_ERROR_STOP=1 \
+                -c "DROP DATABASE IF EXISTS delovoy_park_staging WITH (FORCE);" \
+                -c "CREATE DATABASE delovoy_park_staging;"
             fi
 
             echo "=== Pull staging image ==="
@@ -125,6 +128,10 @@ jobs:
 
             echo "=== Ensure postgres/redis up ==="
             docker compose -f docker-compose.staging.yml up -d postgres redis
+
+            echo "=== Ensure uploads directory (uid 1001) ==="
+            SUDO=""; [ "$(id -u)" != "0" ] && SUDO="sudo"
+            $SUDO install -d -o 1001 -g 1001 -m 0750 uploads uploads/cafe uploads/feedback
 
             echo "=== Deploy app ==="
             docker compose -f docker-compose.staging.yml up -d --no-deps app
@@ -160,7 +167,7 @@ jobs:
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
           script: |
-            curl -sf http://127.0.0.1:3001/api/health | head -c 200 || true
+            curl -sf http://127.0.0.1:3002/api/health | head -c 200 || true
             echo ""
             docker ps --filter name=delovoy-staging --format "table {{.Names}}\t{{.Status}}"
 

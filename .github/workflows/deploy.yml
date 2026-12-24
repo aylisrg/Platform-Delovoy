@@ -260,17 +260,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.build-and-push.outputs.resolved_sha }}
-
-      # Read capabilities from the exact target checkout. A rollback to an older
-      # image must not attempt to execute a release helper it does not contain.
-      - name: Detect target release hooks
-        id: release_hooks
-        run: |
-          if [ -f scripts/activate-ps-park-release.ts ]; then
-            echo "ps_park=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ps_park=false" >> "$GITHUB_OUTPUT"
-          fi
+          # Полная история с тегами: текст релиза строится по git describe/log.
+          fetch-depth: 0
 
       # Production is the explicitly verified Delovoy VPS. Never pick the
       # first server in a provider account or order an automatic paid snapshot.
@@ -283,7 +274,7 @@ jobs:
             exit 1
           }
 
-      - name: Setup media directory
+      - name: Setup media and upload directories
         uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
           host: ${{ secrets.VPS_HOST }}
@@ -293,6 +284,12 @@ jobs:
             set -eu
             test "$(hostname)" = "7548623-jm024579.twc1.net"
             mkdir -p /var/www/delovoy/media/{gazebos,park,spaces,ps-park}
+            # Загрузки (фото меню, скриншоты обращений) монтируются в app/app-b как
+            # /data/uploads. Каталог создаём до compose: иначе его создаст docker от
+            # root, и приложение (uid 1001) не сможет писать. Содержимое не трогаем.
+            SUDO=""; [ "$(id -u)" != "0" ] && SUDO="sudo"
+            $SUDO install -d -o 1001 -g 1001 -m 0750 /var/www/delovoy/uploads \
+              /var/www/delovoy/uploads/cafe /var/www/delovoy/uploads/feedback
 
       - name: Check Telegram secrets
         env:
@@ -468,7 +465,7 @@ jobs:
           # Скрипты нужны на VPS: cron-backup.sh — для ежедневного бэкапа
           # (шаг регистрации крона ниже), watchdog-remediate.sh — свежая копия
           # для site-watchdog.yml на случай, если SSH-доставка из watchdog не сработает.
-          source: "docker-compose.prod.yml,scripts/cron-backup.sh,scripts/backup-db.sh,scripts/watchdog-remediate.sh,scripts/local-watchdog.sh,scripts/nginx-5xx-summary.sh,scripts/apply-nginx-static-archive.sh,scripts/apply-nginx-vhost.sh,scripts/deploy-bluegreen.sh,scripts/smoke-tests.sh,infra/nginx/delovoy-park.conf,infra/nginx/delovoy-upstream.conf,infra/nginx/edge/delovoy-edge.conf"
+          source: "docker-compose.prod.yml,scripts/cron-backup.sh,scripts/backup-db.sh,scripts/restore-backup.sh,scripts/watchdog-remediate.sh,scripts/local-watchdog.sh,scripts/nginx-5xx-summary.sh,scripts/mask-logs.sh,scripts/apply-nginx-static-archive.sh,scripts/apply-nginx-vhost.sh,scripts/deploy-bluegreen.sh,scripts/smoke-tests.sh,infra/nginx/delovoy-park.conf,infra/nginx/delovoy-upstream.conf,infra/nginx/edge/delovoy-edge.conf"
           target: "/opt/delovoy-park/"
           overwrite: true
 
@@ -495,14 +492,12 @@ jobs:
           SKIP_DB_BACKUP: ${{ inputs.skip_db_backup }}
           FORCE_LEGACY_DEPLOY: ${{ inputs.force_legacy_deploy }}
           SKIP_SMOKE_TESTS: ${{ inputs.skip_smoke_tests }}
-          DEPLOY_EXPECTED_SHA: ${{ needs.build-and-push.outputs.resolved_sha }}
-          PS_PARK_RELEASE_HOOK: ${{ steps.release_hooks.outputs.ps_park }}
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
           command_timeout: 30m
-          envs: SKIP_DB_BACKUP,FORCE_LEGACY_DEPLOY,SKIP_SMOKE_TESTS,DEPLOY_EXPECTED_SHA,PS_PARK_RELEASE_HOOK
+          envs: SKIP_DB_BACKUP,FORCE_LEGACY_DEPLOY,SKIP_SMOKE_TESTS
           script: |
             set -eo pipefail
             test "$(hostname)" = "7548623-jm024579.twc1.net"
@@ -528,10 +523,15 @@ jobs:
               PG_IMAGE=$(docker inspect --format='{{.Image}}' delovoy-postgres)
               RESTORE_CONTAINER="delovoy-deploy-restore-$$"
               trap 'docker rm -f "$RESTORE_CONTAINER" >/dev/null 2>&1 || true' EXIT
-              docker run -d --name "$RESTORE_CONTAINER" --network none --memory 256m \
-                --tmpfs /var/lib/postgresql/data:rw,size=256m \
+              # База лежит в RAM, поэтому у --memory запас сверх tmpfs. Второй слот
+              # app в этот момент не поднят, и 1 ГБ помещается в 4 ГБ сервера даже
+              # при всех лимитах compose (расчёт — DEPLOYMENT.md, правило №4).
+              # WAL ограничен: иначе он занимает в tmpfs почти столько же, сколько данные.
+              docker run -d --name "$RESTORE_CONTAINER" --network none --memory 1g \
+                --tmpfs /var/lib/postgresql/data:rw,size=768m \
                 -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=verify \
-                -e POSTGRES_USER=restore "$PG_IMAGE" >/dev/null
+                -e POSTGRES_USER=restore "$PG_IMAGE" \
+                postgres -c fsync=off -c min_wal_size=32MB -c max_wal_size=64MB >/dev/null
               RESTORE_READY=false
               for attempt in $(seq 1 30); do
                 if docker exec "$RESTORE_CONTAINER" pg_isready -U restore -d verify >/dev/null 2>&1; then
@@ -550,6 +550,13 @@ jobs:
               trap - EXIT
               echo "Backup restore verified: $RESTORED_TABLES tables"
               sha256sum "$BACKUP_FILE"
+              # Имя начинается с UTC-времени, поэтому сортировка по имени — по дате.
+              # Чистим только после проверки свежего дампа и только свои файлы.
+              find "$BACKUP_DIR" -maxdepth 1 -type f -name 'db-[0-9]*T[0-9]*Z-*.dump' \
+                | sort -r | tail -n +11 | while IFS= read -r OLD_DUMP; do
+                  rm -f -- "$OLD_DUMP"
+                  echo "Removed old deploy dump: $(basename "$OLD_DUMP")"
+                done
               # deploy-backup-end
             fi
 
@@ -678,14 +685,6 @@ jobs:
                 && echo "✅ Phone config applied" \
                 || echo "⚠️ set-public-phone.ts failed — check manually"
 
-              # Часы работы беседок → режим из оферты (11:00–22:00). Чинит только
-              # известное расхождение 08–23, уехавшее из формы настроек; на любом
-              # другом значении молчит, поэтому осознанные правки админа переживают
-              # деплой. См. scripts/lib/gazebo-working-hours.ts.
-              docker exec "$APP_CONT" npx tsx scripts/set-gazebo-working-hours.ts \
-                && echo "✅ Gazebo working hours checked" \
-                || echo "⚠️ set-gazebo-working-hours.ts failed — check manually"
-
               echo "=== Bot rolling deploy ==="
               # Бот = отдельный сервис, тот же image. --no-deps чтобы не трогать
               # postgres/redis. `up -d` пересоздаст контейнер: старый получит
@@ -695,75 +694,10 @@ jobs:
               sleep 5
               if ! docker compose ps bot --format '{{.State}}' | grep -q running; then
                 echo "❌ ERROR: bot failed to start"
-                docker compose logs --tail 50 bot || true
+                docker compose logs --tail 50 bot 2>&1 | sh scripts/mask-logs.sh || true
                 exit 1
               fi
               echo "✅ Bot is running"
-
-              # Narrow, once-only product release; uses the existing system
-              # audit actor. Future deploys preserve a manual checkout OFF.
-              if [ "$PS_PARK_RELEASE_HOOK" = "true" ]; then
-                echo "=== Verify and apply Play Park release ==="
-                # ps-park-release-target-begin
-                # Bind the already verified deployment SHA to the container
-                # serving the public nginx upstream. No authenticated HTTP API.
-                RELEASE_CONTAINER_ID=""
-                verify_ps_park_release_target() {
-                  test "$DEPLOY_MODE" = bluegreen \
-                    || { echo "PS_PARK_RELEASE_ERROR VERIFIED_BLUEGREEN_REQUIRED"; return 1; }
-                  RELEASE_SLOT=$(cat /opt/delovoy-park/ACTIVE_SLOT)
-                  case "$RELEASE_SLOT" in
-                    a) RELEASE_CONTAINER=delovoy-app; RELEASE_PORT=3000 ;;
-                    b) RELEASE_CONTAINER=delovoy-app-b; RELEASE_PORT=3001 ;;
-                    *) echo "PS_PARK_RELEASE_ERROR ACTIVE_SLOT_INVALID"; return 1 ;;
-                  esac
-                  test "$APP_CONT" = "$RELEASE_CONTAINER" \
-                    || { echo "PS_PARK_RELEASE_ERROR ACTIVE_CONTAINER_MISMATCH"; return 1; }
-                  # Existing canonical files are synchronized from the exact
-                  # target checkout. Compare only; do not change nginx/security.
-                  if ! cmp -s infra/nginx/delovoy-park.conf /etc/nginx/sites-enabled/delovoy-park; then
-                    # The read-only production probe matched this exact public
-                    # revision (c9198fd): same routing, only the later /r/
-                    # Referrer-Policy map is absent. Preserve installed settings.
-                    RELEASE_VHOST_HASH=$(sha256sum /etc/nginx/sites-enabled/delovoy-park | cut -d ' ' -f 1)
-                    test "$RELEASE_VHOST_HASH" = e6f0147b2778f3686b032f3c944de6ae63cb2972b6a496c2a4595536629c6989 \
-                      || { echo "PS_PARK_RELEASE_ERROR PUBLIC_VHOST_MISMATCH"; return 1; }
-                    echo "PS_PARK_RELEASE_VHOST_VERIFIED c9198fd"
-                  fi
-                  RELEASE_EDGE_EXPECTED=$(sha256sum infra/nginx/edge/delovoy-edge.conf | cut -d ' ' -f 1)
-                  RELEASE_EDGE_ACTUAL=$(docker exec delovoy-edge sha256sum /etc/nginx/conf.d/delovoy-edge.conf | cut -d ' ' -f 1)
-                  test "$RELEASE_EDGE_EXPECTED" = "$RELEASE_EDGE_ACTUAL" \
-                    || { echo "PS_PARK_RELEASE_ERROR PUBLIC_EDGE_MISMATCH"; return 1; }
-                  RELEASE_UPSTREAM=$(cat /etc/nginx/conf.d/delovoy-upstream.conf | tr -d '[:space:]')
-                  # bluegreen writes/checks/reloads this single-server block
-                  # and completes public smoke tests before updating ACTIVE_SLOT.
-                  test "$RELEASE_UPSTREAM" = "upstreamdelovoy_app{server127.0.0.1:$RELEASE_PORT;keepalive32;}" \
-                    || { echo "PS_PARK_RELEASE_ERROR ACTIVE_UPSTREAM_MISMATCH"; return 1; }
-                  test "$(docker inspect --format '{{.State.Running}}' "$APP_CONT")" = true \
-                    || { echo "PS_PARK_RELEASE_ERROR ACTIVE_CONTAINER_STOPPED"; return 1; }
-                  RELEASE_BINDING=$(docker port "$APP_CONT" 3000/tcp)
-                  test "$RELEASE_BINDING" = "127.0.0.1:$RELEASE_PORT" \
-                    || { echo "PS_PARK_RELEASE_ERROR ACTIVE_BINDING_MISMATCH"; return 1; }
-                  RELEASE_CURRENT_ID=$(docker inspect --format '{{.Id}}' "$APP_CONT")
-                  test -n "$RELEASE_CURRENT_ID" \
-                    || { echo "PS_PARK_RELEASE_ERROR ACTIVE_CONTAINER_MISSING"; return 1; }
-                  if [ -n "$RELEASE_CONTAINER_ID" ]; then
-                    test "$RELEASE_CONTAINER_ID" = "$RELEASE_CURRENT_ID" \
-                      || { echo "PS_PARK_RELEASE_ERROR ACTIVE_CONTAINER_CHANGED"; return 1; }
-                  fi
-                  RELEASE_CONTAINER_ID="$RELEASE_CURRENT_ID"
-                  echo "PS_PARK_RELEASE_TARGET_VERIFIED"
-                }
-                verify_ps_park_release_target
-                # ps-park-release-target-end
-                # The CLI independently requires BUILD_GIT_SHA == expected SHA
-                # inside this exact active container before HTTP or DB access.
-                docker exec -w /app "$APP_CONT" ./node_modules/.bin/tsx \
-                  scripts/activate-ps-park-release.ts "$DEPLOY_EXPECTED_SHA" 2>&1 \
-                  | sed -n '/^PS_PARK_RELEASE_/p' \
-                  || { echo "❌ Play Park release verification failed"; exit 1; }
-                verify_ps_park_release_target
-              fi
 
               exit 0
             fi

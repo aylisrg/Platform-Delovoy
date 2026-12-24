@@ -66,11 +66,11 @@ server {
     # /api/health доступен без Basic Auth (для uptime-мониторов)
     location = /api/health {
         auth_basic off;
-        proxy_pass http://127.0.0.1:3001;
+        proxy_pass http://127.0.0.1:3002;
     }
 
     location / {
-        proxy_pass http://127.0.0.1:3001;
+        proxy_pass http://127.0.0.1:3002;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection 'upgrade';
@@ -86,7 +86,7 @@ server {
     }
 
     location /_next/static/ {
-        proxy_pass http://127.0.0.1:3001;
+        proxy_pass http://127.0.0.1:3002;
         expires 365d;
         add_header Cache-Control "public, immutable";
         add_header X-Robots-Tag "noindex, nofollow" always;
@@ -109,6 +109,8 @@ if [ -f "${STAGING_DIR}/.env.staging" ]; then
     log "Поднимаем staging-стек…"
     docker compose -f docker-compose.staging.yml up -d postgres redis
     sleep 10
+    # Владелец 1001 — пользователь приложения; иначе каталог создаст docker от root.
+    sudo install -d -o 1001 -g 1001 -m 0750 uploads uploads/cafe uploads/feedback
     docker compose -f docker-compose.staging.yml up -d app
     log "Применяем миграции в staging БД…"
     docker compose -f docker-compose.staging.yml exec -T app npx prisma migrate deploy || log "WARN: prisma migrate deploy упал — проверь логи"
